@@ -1,6 +1,6 @@
 # Khảo sát giao diện Vanzo Muse Pro
 
-> Bản văn bản của khảo sát gốc. Danh mục cuối bài lưu tên ảnh tham chiếu tại máy khảo sát. [Ảnh Nexus có thể mở trong repo](README.md#anh-minh-hoa).
+> Khảo sát Vanzo 1.4.29 kèm 28 ảnh chụp đã che mã giấy phép và đường dẫn lưu cục bộ. [Xem ảnh Nexus để đối chiếu](README.md#anh-minh-hoa).
 
 **Phiên bản quan sát:** v1.4.29\
 **Ngày:** 29/11/2026\
@@ -226,34 +226,34 @@ Các ảnh dưới đây chụp giao diện v1.4.29. Ảnh cấu hình đầu ti
 
 | Tệp | Nội dung |
 |---|---|
-| 01-che-do-du-an.jpg | Làm nhanh, Chi tiết, Sao chép ý tưởng |
-| 02-kieu-video.jpg | Lộ mặt/POV và lựa chọn video |
-| 03-tu-lieu-tham-chieu.jpg | Nhân vật, bối cảnh, ô SP1–SP3 |
-| 04-ghep-phim.jpg | Ghép, phụ đề, logo, tốc độ, nhạc |
-| 05-video-da-lam.jpg | Lưu trữ video và các tuỳ chọn |
-| 06-tai-khoan-muse.jpg | Tài khoản, hàng đợi và giới hạn đồng thời |
-| 07-thong-ke.jpg | Thống kê video |
-| 08-bao-loi.jpg | Biểu mẫu báo lỗi (không gửi) |
-| 09-thu-vien-nhan-vat.jpg | Thư viện nhân vật |
-| 10-thu-vien-nhan-vat-tiep.jpg | Các nhân vật tiếp theo |
-| 11-thu-vien-nhan-vat-dong-vat.jpg | Nhân vật động vật/hoạt hình |
-| 12-bieu-mau-nhan-vat.jpg | Biểu mẫu thêm nhân vật, không lưu |
-| 13-mau-kich-ban.jpg | Danh sách mẫu kịch bản |
-| 14-bieu-cam-y-tuong.jpg | Biểu cảm và ý tưởng chung |
-| 15-kieu-hinh-anh.jpg | Danh sách phong cách hình ảnh |
-| 16-bieu-cam.jpg | Danh sách biểu cảm/thần thái |
-| 17-giong-doc.jpg | Chế độ có/không thoại và vùng giọng |
-| 18-ngon-ngu.jpg | Danh sách ngôn ngữ thoại |
-| 19-vung-mien.jpg | Các vùng giọng |
-| 20-giong-tuy-chon.jpg | Các giọng Bắc đã quan sát |
-| 21-ky-thuat.jpg | Số cảnh, tỷ lệ, thời lượng gợi ý |
-| 22-nang-cao.jpg | Tốc độ thoại và tùy chọn nâng cao |
-| 23-hook.jpg | Danh sách kiểu hook và rà thoại |
-| 24-cach-noi.jpg | Kiểu nói và kiểm tra tự nhiên |
-| 25-loi-keu-goi.jpg | Cách đặt lời kêu gọi cuối video |
-| 26-boi-canh.jpg | Chọn bối cảnh AI hoặc reference |
-| 27-giong-nam.jpg | Các giọng nam Hà Nội đã quan sát |
-| 28-giong-nu-tre.jpg | Các giọng nữ và giọng trẻ em Hà Nội |
+| [01-che-do-du-an.jpg](vanzo-1.4.29/01-che-do-du-an.jpg) | Làm nhanh, Chi tiết, Sao chép ý tưởng |
+| [02-kieu-video.jpg](vanzo-1.4.29/02-kieu-video.jpg) | Lộ mặt/POV và lựa chọn video |
+| [03-tu-lieu-tham-chieu.jpg](vanzo-1.4.29/03-tu-lieu-tham-chieu.jpg) | Nhân vật, bối cảnh, ô SP1–SP3 |
+| [04-ghep-phim.jpg](vanzo-1.4.29/04-ghep-phim.jpg) | Ghép, phụ đề, logo, tốc độ, nhạc |
+| [05-video-da-lam.jpg](vanzo-1.4.29/05-video-da-lam.jpg) | Lưu trữ video và các tuỳ chọn |
+| [06-tai-khoan-muse.jpg](vanzo-1.4.29/06-tai-khoan-muse.jpg) | Tài khoản, hàng đợi và giới hạn đồng thời |
+| [07-thong-ke.jpg](vanzo-1.4.29/07-thong-ke.jpg) | Thống kê video |
+| [08-bao-loi.jpg](vanzo-1.4.29/08-bao-loi.jpg) | Biểu mẫu báo lỗi (không gửi) |
+| [09-thu-vien-nhan-vat.jpg](vanzo-1.4.29/09-thu-vien-nhan-vat.jpg) | Thư viện nhân vật |
+| [10-thu-vien-nhan-vat-tiep.jpg](vanzo-1.4.29/10-thu-vien-nhan-vat-tiep.jpg) | Các nhân vật tiếp theo |
+| [11-thu-vien-nhan-vat-dong-vat.jpg](vanzo-1.4.29/11-thu-vien-nhan-vat-dong-vat.jpg) | Nhân vật động vật/hoạt hình |
+| [12-bieu-mau-nhan-vat.jpg](vanzo-1.4.29/12-bieu-mau-nhan-vat.jpg) | Biểu mẫu thêm nhân vật, không lưu |
+| [13-mau-kich-ban.jpg](vanzo-1.4.29/13-mau-kich-ban.jpg) | Danh sách mẫu kịch bản |
+| [14-bieu-cam-y-tuong.jpg](vanzo-1.4.29/14-bieu-cam-y-tuong.jpg) | Biểu cảm và ý tưởng chung |
+| [15-kieu-hinh-anh.jpg](vanzo-1.4.29/15-kieu-hinh-anh.jpg) | Danh sách phong cách hình ảnh |
+| [16-bieu-cam.jpg](vanzo-1.4.29/16-bieu-cam.jpg) | Danh sách biểu cảm/thần thái |
+| [17-giong-doc.jpg](vanzo-1.4.29/17-giong-doc.jpg) | Chế độ có/không thoại và vùng giọng |
+| [18-ngon-ngu.jpg](vanzo-1.4.29/18-ngon-ngu.jpg) | Danh sách ngôn ngữ thoại |
+| [19-vung-mien.jpg](vanzo-1.4.29/19-vung-mien.jpg) | Các vùng giọng |
+| [20-giong-tuy-chon.jpg](vanzo-1.4.29/20-giong-tuy-chon.jpg) | Các giọng Bắc đã quan sát |
+| [21-ky-thuat.jpg](vanzo-1.4.29/21-ky-thuat.jpg) | Số cảnh, tỷ lệ, thời lượng gợi ý |
+| [22-nang-cao.jpg](vanzo-1.4.29/22-nang-cao.jpg) | Tốc độ thoại và tùy chọn nâng cao |
+| [23-hook.jpg](vanzo-1.4.29/23-hook.jpg) | Danh sách kiểu hook và rà thoại |
+| [24-cach-noi.jpg](vanzo-1.4.29/24-cach-noi.jpg) | Kiểu nói và kiểm tra tự nhiên |
+| [25-loi-keu-goi.jpg](vanzo-1.4.29/25-loi-keu-goi.jpg) | Cách đặt lời kêu gọi cuối video |
+| [26-boi-canh.jpg](vanzo-1.4.29/26-boi-canh.jpg) | Chọn bối cảnh AI hoặc reference |
+| [27-giong-nam.jpg](vanzo-1.4.29/27-giong-nam.jpg) | Các giọng nam Hà Nội đã quan sát |
+| [28-giong-nu-tre.jpg](vanzo-1.4.29/28-giong-nu-tre.jpg) | Các giọng nữ và giọng trẻ em Hà Nội |
 
 ---
 

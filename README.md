@@ -9,7 +9,7 @@ Muse, Antigravity và Codex có thể đọc các tài liệu sau trước khi n
 - [Trang tổng hợp và 4 ảnh minh họa Nexus](docs/nexus-vanzo/README.md)
 - [Báo cáo đối chiếu Nexus với Vanzo 1.4.29](docs/nexus-vanzo/doi-chieu-nexus-vanzo-1.4.29.md)
 - [Báo cáo đánh giá Nexus 1.0.0](docs/nexus-vanzo/danh-gia-nexus-1.0.0.md)
-- [Khảo sát giao diện Vanzo 1.4.29](docs/nexus-vanzo/khao-sat-vanzo-1.4.29.md)
+- [Khảo sát và 28 ảnh giao diện Vanzo 1.4.29](docs/nexus-vanzo/khao-sat-vanzo-1.4.29.md#12-danh-mục-ảnh-chụp-kèm-theo)
 - [Prompt chung AI Agent và dựng video](docs/nexus-vanzo/prompt-ai-agent-va-dung-video.md)
 - [Hướng dẫn cho các Agent](AGENTS.md)
 

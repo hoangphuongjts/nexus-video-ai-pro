@@ -6,7 +6,7 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 | --- | --- |
 | [Đối chiếu Nexus và Vanzo 1.4.29](doi-chieu-nexus-vanzo-1.4.29.md) | Tra khác biệt từng tính năng và luồng thao tác |
 | [Báo cáo đánh giá Nexus 1.0.0](danh-gia-nexus-1.0.0.md) | Tra các phát hiện lịch sử, mốc kiểm thử và điều kiện nghiệm thu |
-| [Khảo sát giao diện Vanzo 1.4.29](khao-sat-vanzo-1.4.29.md) | Tra cách bố trí, nút bấm và quy trình tham chiếu |
+| [Khảo sát giao diện Vanzo 1.4.29](khao-sat-vanzo-1.4.29.md) · [28 ảnh chụp](khao-sat-vanzo-1.4.29.md#12-danh-mục-ảnh-chụp-kèm-theo) | Tra cách bố trí, nút bấm và quy trình tham chiếu |
 | [Prompt AI Agent và module dựng video](prompt-ai-agent-va-dung-video.md) | Đọc mục tiêu, cầu nối cần kiểm thử và tiêu chí bàn giao |
 
 ## Mốc hiện tại
