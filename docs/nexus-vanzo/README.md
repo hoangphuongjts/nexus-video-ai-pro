@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **01/12/2026 (tiếp) · Chẩn đoán Muse, DOM guard & xuất MP4 2 giọng SAPI.** Bổ sung log chẩn đoán tải trang/blank-screen trong `MuseLaneModule.ts`, khóa an toàn `matchRunForImage` không leo qua `BODY`/`MAIN`/cha bọc `form` (`museImageAttribution.ts`, `preload-muse.ts`). Xác minh SAPI thật (`David` & `Zira`) và xuất MP4 2 giọng `1080x1920` dài `6s` qua `ffmpegPipeline`. Nhận ảnh tự động Muse thật, `CIT Voice Studio` (`8001`), `VieNeu` (`8000`) và `agentChat` OpenAI còn chờ anh mở dịch vụ/đăng nhập trong giao diện dev. Xem [biên bản kiểm chứng Windows](sua-loi-p0-20261130.md#cập-nhật-kiểm-chứng-windows-dev--01122026-tiếp-theo).
+
 - **01/12/2026 · Kiểm chứng Windows dev trên nhánh nghiệm thu.** Typecheck, 37/37 test và build đạt sau khi sửa vòng canh job ảnh. Đã mở được Phòng Marketing ba vùng. Nhận ảnh Muse tự động, agentChat thật và giọng CIT thật còn chờ nghiệm thu. Xem [biên bản kiểm chứng Windows](sua-loi-p0-20261130.md#kiểm-chứng-windows-dev--01122026).
 
 - **30/11/2026 · Rà soát P0 sau đợt Muse.** Đọc [biên bản sửa và kiểm chứng](sua-loi-p0-20261130.md). Đã nối hàng đợi vào Sao chép ý tưởng đang chạy. Khi Muse chưa cung cấp định danh ảnh tin cậy, dùng **Nạp ảnh kết quả Muse** theo mã tác vụ.

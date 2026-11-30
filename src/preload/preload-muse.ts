@@ -58,9 +58,19 @@ function detectImageMimeType(src: string, contentType: string): string {
   return 'image/png';
 }
 
+function isUiOrComposerImage(img: HTMLImageElement): boolean {
+  return Boolean(
+    img.closest('form, [contenteditable="true"], textarea, nav, header, footer, aside, [role="navigation"], [role="banner"], [role="complementary"]')
+  );
+}
+
 async function tryCaptureImage(img: HTMLImageElement) {
   const src = img.currentSrc || img.src;
   if (!src || seenImages.has(src)) return;
+  if (isUiOrComposerImage(img)) {
+    seenImages.add(src);
+    return;
+  }
   // Lọc nhiễu giao diện (avatar, icon, thumbnail). Đây chỉ là bộ lọc nhiễu,
   // KHÔNG phải tín hiệu gán ảnh — quyết định gán chỉ dựa vào dấu vân tay prompt.
   const w = img.naturalWidth || 0;

@@ -1067,7 +1067,10 @@ export class MuseLaneModule implements AppModule {
     });
 
     win.on('unresponsive', () => this.flagWorkerUnavailable(laneId, 'Cửa sổ Muse không phản hồi.'));
-    win.webContents.on('render-process-gone', () => this.flagWorkerUnavailable(laneId, 'Tiến trình Muse đã đóng.'));
+    win.webContents.on('render-process-gone', (_e, details) =>
+      this.flagWorkerUnavailable(laneId, `Tiến trình Muse đã đóng (${details?.reason || 'unknown'}).`)
+    );
+    this.attachWindowDiagnostics(laneId, win);
     win.on('show', () => this.emitToRenderer('muse:visibility', { laneId, visible: true }));
     win.on('hide', () => this.emitToRenderer('muse:visibility', { laneId, visible: false }));
     win.on('close', (e) => {
@@ -1092,6 +1095,69 @@ export class MuseLaneModule implements AppModule {
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  private redactUrl(rawUrl: string): string {
+    try {
+      const u = new URL(rawUrl);
+      u.searchParams.forEach((_v, k) => {
+        if (/token|auth|code|key|secret|session|sig/i.test(k)) u.searchParams.set(k, '***');
+      });
+      return u.toString().replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
+    } catch {
+      return String(rawUrl || '').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
+    }
+  }
+
+  private redactText(text: string): string {
+    return String(text || '')
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***')
+      .slice(0, 300);
+  }
+
+  private attachWindowDiagnostics(laneId: string, win: BrowserWindow): void {
+    const accountId = this.accountForWorker(laneId);
+    const wc = win.webContents;
+    if (!wc || typeof wc.on !== 'function') return;
+
+    wc.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return; // -3 is ERR_ABORTED (normal redirect)
+      const safeUrl = this.redactUrl(validatedURL);
+      const msg = `Lỗi tải trang Muse (${errorCode}: ${errorDescription}) tại ${safeUrl}`;
+      console.warn(`[Muse ${laneId}] ${msg}`);
+      this.updateAccount(accountId, { status: 'error', lastError: msg });
+      this.emitToRenderer('muse:event', { laneId, type: 'page_error', error: msg, url: safeUrl });
+    });
+
+    wc.on('console-message', (_e, level, message, line, sourceId) => {
+      if (level < 2) return;
+      const safeMsg = this.redactText(message);
+      const safeSrc = this.redactUrl(sourceId || '');
+      console.warn(`[Muse ${laneId}] renderer console(${level}) ${safeSrc}:${line} -> ${safeMsg}`);
+    });
+
+    wc.on('did-finish-load', () => {
+      const currentUrl = this.redactUrl(wc.getURL?.() || '');
+      if (typeof wc.executeJavaScript !== 'function') return;
+      setTimeout(() => {
+        if (win.isDestroyed()) return;
+        wc.executeJavaScript(`(() => ({
+          title: document.title || '',
+          textLen: document.body ? (document.body.innerText || '').trim().length : 0,
+          htmlLen: document.body ? document.body.innerHTML.length : 0,
+          bg: document.body ? getComputedStyle(document.body).backgroundColor : ''
+        }))()`)
+          .then((info: any) => {
+            console.log(`[Muse ${laneId}] did-finish-load url=${currentUrl} title="${this.redactText(info?.title)}" textLen=${info?.textLen} htmlLen=${info?.htmlLen} bg=${info?.bg}`);
+            if (info && info.textLen === 0) {
+              const msg = `Trang Muse tải xong nhưng nội dung trống (nền trắng) tại ${currentUrl}. Kiểm tra Proxy, mạng hoặc bấm Tải lại.`;
+              this.updateAccount(accountId, { lastError: msg });
+              this.emitToRenderer('muse:event', { laneId, type: 'blank_screen', error: msg, url: currentUrl });
+            }
+          })
+          .catch(() => {});
+      }, 2500);
+    });
   }
 
   private flagWorkerUnavailable(workerId: string, error: string) {

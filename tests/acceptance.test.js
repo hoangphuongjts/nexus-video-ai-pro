@@ -1351,6 +1351,24 @@ test('15d. Dấu vân tay prompt (museImageAttribution): prompt ngắn dùng to�
     assert.equal(matchRunForImage(imgWithAncestors(['Trả lời bằng chữ, không có ảnh.']), [run1, run2]), null, 'Không khớp lần nào thì null');
     assert.equal(matchRunForImage(imgWithAncestors([`${run1.prompt} ${run2.prompt}`]), [run1, run2]), null, 'Khớp cả 2 lần chạy trong cùng một tầng thì mơ hồ, trả null');
     assert.equal(matchRunForImage(imgWithAncestors([run1.prompt]), []), null, 'Không có lần chạy nào thì null');
+    assert.equal(
+      matchRunForImage({ textContent: '', parentElement: { tagName: 'MAIN', textContent: run1.prompt, parentElement: null } }, [run1]),
+      null,
+      'Không leo qua thẻ MAIN/BODY dùng chung toàn trang'
+    );
+    assert.equal(
+      matchRunForImage({
+        textContent: '',
+        parentElement: {
+          tagName: 'DIV',
+          textContent: run1.prompt,
+          querySelector: (sel) => (sel.includes('form') ? {} : null),
+          parentElement: null
+        }
+      }, [run1]),
+      null,
+      'Không gán qua phần tử cha chung bao bọc form/ô soạn'
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

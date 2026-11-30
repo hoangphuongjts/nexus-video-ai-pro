@@ -34,6 +34,8 @@ export interface PromptRunRecord {
 export interface TextNodeLike {
   textContent: string | null;
   parentElement: TextNodeLike | null;
+  tagName?: string;
+  querySelector?: (selector: string) => unknown;
 }
 
 export function normalizePromptText(value: string): string {
@@ -66,6 +68,13 @@ export function matchRunForImage(
   if (prints.length === 0) return null;
   let el: TextNodeLike | null = img;
   for (let depth = 0; depth < maxDepth && el; depth++) {
+    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+    if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN') break;
+    // Không leo qua phần tử cha chung bao bọc ô soạn / biểu mẫu (nơi chứa cả
+    // prompt chưa gửi lẫn ảnh giao diện).
+    if (depth > 0 && typeof el.querySelector === 'function' && el.querySelector('form, [contenteditable="true"], textarea')) {
+      break;
+    }
     const text = normalizePromptText(el.textContent || '');
     if (text.length > 0) {
       const matched = prints.filter((entry) => text.includes(entry.print));
