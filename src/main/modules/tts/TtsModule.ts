@@ -5,6 +5,7 @@ import type { Container } from '../../core/Container';
 import type { FfmpegModule } from '../media/FfmpegModule';
 import type { SecretStore } from '../../core/SecretStore';
 import type { ConfigStore } from '../../core/ConfigStore';
+import { CIT_DEFAULT_ENDPOINT, CIT_WRONG_ENDPOINT } from '../../../shared/voiceNameMap';
 
 export interface TtsRequest {
   provider?: string;
@@ -82,7 +83,11 @@ export class TtsModule implements AppModule {
   getStatus(): Record<string, { configured: boolean; detail: string }> {
     const elKey = this.secrets?.getSecret('tts.elevenlabs.apiKey') || '';
     const citKey = this.secrets?.getSecret('tts.cit.apiKey') || '';
-    const citEndpoint = (this.store?.get('tts.cit.endpoint') as string) || '';
+    // CIT Voice Studio chạy offline trên cùng máy: không cần API key, endpoint mặc định
+    // là http://127.0.0.1:8001/api/tts/generate (chỉ cần key khi gọi từ máy khác trong LAN,
+    // xem docs/cit-voice-studio.md §4.0). Trạng thái "đã cấu hình" ở đây chỉ nghĩa là
+    // đã biết gọi vào đâu — ứng dụng CIT có đang mở hay không chỉ biết khi gọi thật.
+    const citEndpoint = (this.store?.get('tts.cit.endpoint') as string) || CIT_DEFAULT_ENDPOINT;
     const vieneuEndpoint = (this.store?.get('tts.vieneu.endpoint') as string) || 'http://127.0.0.1:8000/tts';
     return {
       windows: {
@@ -98,8 +103,10 @@ export class TtsModule implements AppModule {
         detail: `Endpoint: ${vieneuEndpoint}`
       },
       cit: {
-        configured: Boolean(citKey && citEndpoint),
-        detail: citKey && citEndpoint ? 'Đã cấu hình CIT Voice' : 'Thiếu CIT Voice API key hoặc Endpoint'
+        configured: true,
+        detail: citKey
+          ? `Endpoint: ${citEndpoint} • Đã có API key (dùng khi gọi từ máy khác)`
+          : `Offline — cần mở CIT Voice Studio • Endpoint: ${citEndpoint} • Không cần API key trên cùng máy`
       }
     };
   }
@@ -121,6 +128,9 @@ export class TtsModule implements AppModule {
     if (providerId === 'cit') {
       if (!apiKey) apiKey = this.secrets?.getSecret('tts.cit.apiKey') || '';
       if (!endpoint) endpoint = (this.store?.get('tts.cit.endpoint') as string) || '';
+      // Endpoint CIT sai của bản cũ (cổng 8080) — tự sửa về endpoint thật, vì giá trị
+      // này không có UI nào cho sửa tay mà chỉ có thể là mặc định cũ bị lưu lại.
+      if (endpoint === CIT_WRONG_ENDPOINT) endpoint = CIT_DEFAULT_ENDPOINT;
     }
     if (providerId === 'vieneu' && !endpoint) {
       endpoint = (this.store?.get('tts.vieneu.endpoint') as string) || '';

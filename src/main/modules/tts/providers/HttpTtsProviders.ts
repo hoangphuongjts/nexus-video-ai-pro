@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { TtsProvider, TtsRequest, TtsResult } from '../TtsModule';
+import { CIT_DEFAULT_ENDPOINT, VIENEU_DEFAULT_ENDPOINT } from '../../../../shared/voiceNameMap';
 
 async function callHttpTts(
   providerId: string,
@@ -72,7 +73,7 @@ export class VieNeuProvider implements TtsProvider {
   label = 'VieNeu (VieNeu-TTS)';
 
   synthesize(req: TtsRequest, workDir: string): Promise<TtsResult> {
-    return callHttpTts(this.id, this.label, req.endpoint || 'http://127.0.0.1:8000/tts', req, workDir);
+    return callHttpTts(this.id, this.label, req.endpoint || VIENEU_DEFAULT_ENDPOINT, req, workDir);
   }
 }
 
@@ -81,6 +82,9 @@ export class CitVoiceProvider implements TtsProvider {
   label = 'CIT Voice Studio';
 
   synthesize(req: TtsRequest, workDir: string): Promise<TtsResult> {
-    return callHttpTts(this.id, this.label, req.endpoint || 'http://127.0.0.1:8080/api/tts', req, workDir);
+    // CIT Voice Studio (app offline miễn phí của Cường IT) chạy API ở cổng 8001,
+    // đường dẫn /api/tts/generate — xem docs/cit-voice-studio.md §4.4 trong repo
+    // Cuongyd196/cit-voice-studio. Cùng máy không cần API key.
+    return callHttpTts(this.id, this.label, req.endpoint || CIT_DEFAULT_ENDPOINT, req, workDir);
   }
 }

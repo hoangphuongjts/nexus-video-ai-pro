@@ -3,6 +3,7 @@ import { Film, Music, Image as ImageIcon, Play, FolderOpen, Download, Upload, Sp
 import { useApp } from '../../core/AppContext';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { buildMergeFfmpegArgs, buildSrtContent, type ClipInputSpec, type SubtitleCue } from '../../../shared/ffmpegPipeline';
+import { resolvePresetForVoiceName, isKnownBrokenVoiceId } from '../../../shared/voiceNameMap';
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -102,12 +103,23 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   }, []);
 
   const resolveVoiceId = (provider: string, ttsCfg: any): string => {
-    // Per-project voiceId takes precedence; fallback to global ttsCfg for legacy projects
-    if (scriptCfg.voiceId) return scriptCfg.voiceId;
-    if (provider === 'elevenlabs') return ttsCfg.elevenlabsVoice || '';
-    if (provider === 'cit') return ttsCfg.citVoice || '';
-    if (provider === 'vieneu') return ttsCfg.vieneuVoice || '';
-    return ttsCfg.windowsVoice || '';
+    // 1. voiceId đã lưu theo dự án mà dùng được thì giữ (preset thư viện đã chọn).
+    // Loại voiceId hỏng của bản cũ ('vieneu-hn-nu'...) và trường hợp voiceId vô tình
+    // là tên hiển thị — gửi tên hiển thị cho VieNeu/CIT sẽ lỗi "Voice not found".
+    if (scriptCfg.voiceId && !isKnownBrokenVoiceId(scriptCfg.voiceId) && scriptCfg.voiceId !== scriptCfg.voiceName) {
+      return scriptCfg.voiceId;
+    }
+    // 2. Tra map tên giọng vùng miền -> preset thật (VieNeu/CIT dùng chung engine VieNeu).
+    const mapped = resolvePresetForVoiceName(scriptCfg.voiceName, provider);
+    if (mapped) return mapped;
+    // 3. Fallback global ttsCfg của dự án cũ (bỏ qua voiceId hỏng đã lưu trước đây).
+    const globalVoice =
+      provider === 'elevenlabs' ? ttsCfg.elevenlabsVoice
+      : provider === 'cit' ? ttsCfg.citVoice
+      : provider === 'vieneu' ? ttsCfg.vieneuVoice
+      : ttsCfg.windowsVoice;
+    if (globalVoice && !isKnownBrokenVoiceId(globalVoice)) return globalVoice;
+    return '';
   };
 
   const handleTestVoice = async () => {
@@ -247,7 +259,15 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
               if (matchedPreset) {
                 return { provider: matchedPreset.provider, voiceId: matchedPreset.voiceId, label: ch.name };
               }
-              return { provider: scriptCfg.ttsProvider, voiceId: ch.voice, label: ch.name };
+              // Không gửi tên hiển thị của nhân vật làm voiceId (VieNeu/CIT trả lỗi
+              // "Voice not found" — báo cáo test giọng 30/11/2026 §2): tra map tên
+              // vùng miền -> preset thật; không có thì dùng giọng mặc định + cảnh báo.
+              const mapped = resolvePresetForVoiceName(ch.voice, scriptCfg.ttsProvider);
+              if (mapped) {
+                return { provider: scriptCfg.ttsProvider, voiceId: mapped, label: ch.name };
+              }
+              addLog(`Cảnh báo: giọng nhân vật "${ch.voice}" chưa có ở Engine ${scriptCfg.ttsProvider}, dùng giọng mặc định của dự án cho ${ch.name}.`, 'warning');
+              return { provider: scriptCfg.ttsProvider, voiceId: defaultVoiceId, label: ch.name };
             }
           }
           return { provider: scriptCfg.ttsProvider, voiceId: defaultVoiceId, label: scriptCfg.voiceName || 'Mặc định' };

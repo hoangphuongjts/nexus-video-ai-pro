@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Volume2, Plus, Trash2, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../core/AppContext';
+import { BROKEN_VOICE_ID_FIXES } from '../../shared/voiceNameMap';
 
 export interface VoicePreset {
   id: string;
@@ -11,30 +12,82 @@ export interface VoicePreset {
   description: string;
 }
 
+// Preset offline (VieNeu/CIT dùng chung engine VieNeu-TTS v3 Turbo, 48 kHz): voiceId là
+// tên preset có dấu, đã test ra tiếng thật (batch test 25/25, báo cáo test giọng 30/11/2026
+// §8.1). CIT Voice Studio là app desktop miễn phí chạy offline, API ở cổng 8001 —
+// voiceId 'cit-vi-female'/'cit-vi-male' của bản cũ không tồn tại, đã sửa thành tên preset.
 const DEFAULT_VOICES: VoicePreset[] = [
   {
     id: 'vp-vieneu-hn-nu',
     name: 'Nữ Hà Nội (Review tự nhiên)',
     provider: 'vieneu',
-    voiceId: 'vieneu-hn-nu',
+    voiceId: 'Trúc Ly',
     region: 'Miền Bắc (Hà Nội)',
-    description: 'Giọng nữ trẻ, rõ chữ, hợp review sản phẩm & vlog'
+    description: 'VieNeu-TTS v3 Turbo • Nữ Bắc • Tự nhiên • Offline, miễn phí — cần mở server VieNeu (cổng 8000)'
   },
   {
     id: 'vp-vieneu-sg-nu',
     name: 'Nữ Sài Gòn (Năng động)',
     provider: 'vieneu',
-    voiceId: 'vieneu-sg-nu',
+    voiceId: 'Thùy Dung',
     region: 'Miền Nam (Sài Gòn)',
-    description: 'Nhịp nhanh vừa, thân thiện, hợp bán hàng TikTok'
+    description: 'VieNeu-TTS v3 Turbo • Nữ Nam • Tin tức • Offline, miễn phí — cần mở server VieNeu (cổng 8000)'
   },
   {
     id: 'vp-vieneu-hn-nam',
     name: 'Nam Hà Nội (Chuyên gia)',
     provider: 'vieneu',
-    voiceId: 'vieneu-hn-nam',
+    voiceId: 'Thiện Minh',
     region: 'Miền Bắc (Hà Nội)',
-    description: 'Giọng trầm ấm, đáng tin cậy, hợp giải thích/công nghệ'
+    description: 'VieNeu-TTS v3 Turbo • Nam Bắc • Kể chuyện • Offline, miễn phí — cần mở server VieNeu (cổng 8000)'
+  },
+  {
+    id: 'vp-vieneu-ngoc-huyen',
+    name: 'Ngọc Huyền — Nữ Bắc',
+    provider: 'vieneu',
+    voiceId: 'Ngọc Huyền',
+    region: 'Miền Bắc (Hà Nội)',
+    description: 'VieNeu-TTS v3 Turbo • Nữ Bắc • Tự nhiên • Offline, miễn phí'
+  },
+  {
+    id: 'vp-vieneu-doan-trang',
+    name: 'Đoan Trang — Nữ Bắc',
+    provider: 'vieneu',
+    voiceId: 'Đoan Trang',
+    region: 'Miền Bắc (Hà Nội)',
+    description: 'VieNeu-TTS v3 Turbo • Nữ Bắc • Tự nhiên • Offline, miễn phí'
+  },
+  {
+    id: 'vp-vieneu-hai-dang',
+    name: 'Hải Đăng — Nam Bắc',
+    provider: 'vieneu',
+    voiceId: 'Hải Đăng',
+    region: 'Miền Bắc (Hà Nội)',
+    description: 'VieNeu-TTS v3 Turbo • Nam Bắc • Tự nhiên • Giọng mặc định của SDK • Offline, miễn phí'
+  },
+  {
+    id: 'vp-vieneu-quoc-tuan',
+    name: 'Quốc Tuấn — Nam Bắc',
+    provider: 'vieneu',
+    voiceId: 'Quốc Tuấn',
+    region: 'Miền Bắc (Hà Nội)',
+    description: 'VieNeu-TTS v3 Turbo • Nam Bắc • Tự nhiên • Offline, miễn phí'
+  },
+  {
+    id: 'vp-vieneu-kim-thanh',
+    name: 'Kim Thanh — Nữ Nam',
+    provider: 'vieneu',
+    voiceId: 'Kim Thanh',
+    region: 'Miền Nam (Sài Gòn)',
+    description: 'VieNeu-TTS v3 Turbo • Nữ Nam • Đọc truyện • Offline, miễn phí'
+  },
+  {
+    id: 'vp-vieneu-thai-son',
+    name: 'Thái Sơn — Nam Nam',
+    provider: 'vieneu',
+    voiceId: 'Thái Sơn',
+    region: 'Miền Nam (Sài Gòn)',
+    description: 'VieNeu-TTS v3 Turbo • Nam Nam • Kể chuyện • Offline, miễn phí'
   },
   {
     id: 'vp-el-matt',
@@ -62,19 +115,19 @@ const DEFAULT_VOICES: VoicePreset[] = [
   },
   {
     id: 'vp-cit-nu',
-    name: 'CIT Studio — Nữ chuẩn',
+    name: 'CIT Studio — Trúc Ly (Nữ Bắc)',
     provider: 'cit',
-    voiceId: 'cit-vi-female',
+    voiceId: 'Trúc Ly',
     region: 'Tiếng Việt',
-    description: 'Giọng nữ CIT Voice Studio'
+    description: 'CIT Voice Studio (offline, miễn phí) • Nữ Bắc • Tự nhiên • Cần mở ứng dụng CIT Voice Studio (cổng 8001)'
   },
   {
     id: 'vp-cit-nam',
-    name: 'CIT Studio — Nam trầm',
+    name: 'CIT Studio — Hải Đăng (Nam Bắc)',
     provider: 'cit',
-    voiceId: 'cit-vi-male',
+    voiceId: 'Hải Đăng',
     region: 'Tiếng Việt',
-    description: 'Giọng nam CIT Voice Studio'
+    description: 'CIT Voice Studio (offline, miễn phí) • Nam Bắc • Tự nhiên • Giọng mặc định của CIT • Cần mở ứng dụng CIT Voice Studio (cổng 8001)'
   }
 ];
 
@@ -104,6 +157,28 @@ export default function VoiceLibraryModal({ open, onClose }: { open: boolean; on
     (async () => {
       const saved = await api?.store?.get?.('voiceLibrary');
       let list: VoicePreset[] = Array.isArray(saved) && saved.length ? saved : [...DEFAULT_VOICES];
+      // Migrate thư viện đã lưu trước đây: sửa voiceId hỏng về preset thật, và thêm
+      // các preset mặc định mới còn thiếu (theo id). Không migrate thì người dùng cũ
+      // vẫn thấy preset hỏng dù DEFAULT_VOICES đã sửa.
+      let migrated = false;
+      list = list.map((v) => {
+        const fix = BROKEN_VOICE_ID_FIXES[v.voiceId];
+        if (fix) {
+          migrated = true;
+          return { ...v, voiceId: fix };
+        }
+        return v;
+      });
+      for (const d of DEFAULT_VOICES) {
+        if (!list.some((x) => x.id === d.id)) {
+          list.push(d);
+          migrated = true;
+        }
+      }
+      if (migrated) {
+        await api?.store?.set?.('voiceLibrary', list);
+        addLog('Đã tự sửa voiceId hỏng trong thư viện giọng về preset thật (VieNeu/CIT offline).');
+      }
       try {
         const detailRes = api?.ttsVoicesDetailed ? await api.ttsVoicesDetailed() : null;
         const winVoices = detailRes ? (detailRes.ok ? detailRes.voices : []) : await api?.ttsVoices?.();

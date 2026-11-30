@@ -1802,9 +1802,9 @@ test('19. Giọng offline (VieNeu/CIT): map 13 tên vùng miền -> preset thậ
   const { outFile: citOut, tmpDir: citTmp } = compileTsToTemp('src/main/modules/tts/providers/HttpTtsProviders.ts', 'httpTtsProvidersCit');
   try {
     const map = require(mapOut);
-    // 11 tên có giọng: tra được cho cả VieNeu lẫn CIT, preset nào cũng nằm trong 25 preset thật
+    // 9 tên có giọng: tra được cho cả VieNeu lẫn CIT, preset nào cũng nằm trong 25 preset thật
     const mappedNames = Object.keys(map.VOICE_NAME_TO_PRESET);
-    assert.equal(mappedNames.length, 11, 'Map phải có đúng 11 tên có giọng thật');
+    assert.equal(mappedNames.length, 9, 'Map phải có đúng 9 tên có giọng thật (13 tên trừ 2 giọng trẻ em và 2 giọng Miền Tây chưa có)');
     for (const name of mappedNames) {
       for (const provider of ['vieneu', 'cit']) {
         const preset = map.resolvePresetForVoiceName(name, provider);
