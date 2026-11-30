@@ -15,6 +15,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 - **30/11/2026 · Rà soát P0 sau đợt Muse.** Đọc [biên bản sửa và kiểm chứng](sua-loi-p0-20261130.md). Đã nối hàng đợi vào Sao chép ý tưởng đang chạy. Khi Muse chưa cung cấp định danh ảnh tin cậy, dùng **Nạp ảnh kết quả Muse** theo mã tác vụ.
 
+- **30/11/2026 (tối) · Kiểm chứng nhận ảnh Muse.** Nhánh `kiem-tra-nhan-anh-muse-20261130` (từ 5508e6e): test 15 gán ảnh A/B muộn + test 16 cầu nối CloneIdea, prompt clip nhắc dùng ảnh đã duyệt; chưa có ca Muse thật (không có tài khoản trên máy Linux) — xem [biên bản sửa và kiểm chứng](sua-loi-p0-20261130.md).
+
 - Tab AI Agent có ba vùng Tiến độ, Phòng làm việc và Chat. Có cầu nối OpenAI, lưu hội thoại theo dự án và chia sẻ chức năng xếp hàng Muse với Studio.
 - Muse có cấu hình số việc toàn hệ thống và từng tài khoản. Trường hợp thử có 10 tác vụ cùng hồ sơ mô phỏng và kiểm tra kết quả sai luồng. Luồng đang có thể mở Muse, điền prompt và nạp tệp kết quả theo đúng mã tác vụ/lần chạy. Thao tác đính kèm và gửi trên Muse hiện còn làm thủ công.
 - Đã chạy TypeScript, 21 test, build và kiểm tra mở tab Agent trong Electron. Phiên Muse thật, gọi thoại bằng mic/loa và ca từ Chat đến MP4 có hai giọng thật còn cần xác minh.

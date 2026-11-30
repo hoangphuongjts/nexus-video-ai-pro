@@ -28,7 +28,10 @@ export async function queueMuseScenes(
       aspectRatio: project.scriptCfg.aspectRatio,
       prompt: [
         commonStyle, scene.visualPrompt, ...anchors,
-        project.bgMode === 'reference' ? project.bgDescription || project.bgName : ''
+        project.bgMode === 'reference' ? project.bgDescription || project.bgName : '',
+        // Clip dùng đúng ảnh cảnh đã duyệt: nhắc Muse dùng ảnh đính kèm làm ảnh đầu cảnh.
+        // (Ảnh tham chiếu không tự đính kèm — người dùng vẫn đính kèm tay trong cửa sổ Muse.)
+        kind === 'video' && scene.imageApproved ? 'Dùng ảnh tham chiếu đã đính kèm làm ảnh đầu cảnh này, giữ đúng nhân vật và bối cảnh trong ảnh.' : ''
       ].filter(Boolean).join('\n'),
       referenceImageUrl: kind === 'video' && scene.imageApproved ? scene.imageUrl : undefined,
       referenceImageMediaId: kind === 'video' && scene.imageApproved ? scene.imageMediaId : undefined,

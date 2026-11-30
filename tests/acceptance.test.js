@@ -1230,3 +1230,224 @@ test('8b. Vanzo 1.4.29 parity: multi-speaker FFmpeg voiceSegments, schema valida
     fs.rmSync(museTmp, { recursive: true, force: true });
   }
 });
+
+test('15. Image A/B late attribution: late image of canceled A never lands on B; duplicate ignored; no-ID goes to Chờ gán', () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: class {}, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile: mlFile, tmpDir: mlTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseImgAB');
+  try {
+    const { MuseLaneModule } = require(mlFile);
+    const events = [];
+    const mod = new MuseLaneModule();
+    mod.init({
+      resolve: (k) => {
+        if (k === 'bus') return { emit: (_e, msg) => events.push({ ch: msg.channel, p: msg.payload }) };
+        if (k === 'ffmpegModule') return { write: () => ({ ok: true }) };
+        if (k === 'mediaStore') return { saveMedia: (_pid, _kind, fileName) => ({ ok: true, mediaId: `m-${fileName}`, mediaUrl: `nexus-media://media/${fileName}` }) };
+        return {};
+      },
+      register: () => {}
+    });
+    mod.lanes.set('lane-1', {
+      win: { isDestroyed: () => false, webContents: { id: 1, send: () => {} } },
+      partition: 'persist:lane-1',
+      slots: new Set()
+    });
+
+    const imgEvents = () => events.filter((e) => e.ch === 'muse:imageCaptured');
+
+    // 1. A chạy trên lane-1, rồi bị hủy; B nhận lane-1
+    assert.equal(mod.send('lane-1', { projectId: 'proj-A', jobId: 'job-A', runId: 'run-A1', sceneId: 'scene-A1', kind: 'image' }).ok, true);
+    mod.cancelJob('job-A');
+    assert.equal(mod.send('lane-1', { projectId: 'proj-B', jobId: 'job-B', runId: 'run-B1', sceneId: 'scene-B1', kind: 'image' }).ok, true);
+
+    // 2. Ảnh muộn của A kèm runId cũ -> bị từ chối, B vẫn đang chạy, không có sự kiện ảnh nào của A
+    const lateA = mod.handleCapturedImage('lane-1', { base64: 'AAAA', mimeType: 'image/png', width: 1080, height: 1920, jobId: 'job-A', runId: 'run-A1' });
+    assert.equal(lateA.unassigned, true, 'Late image of canceled A must not land on B');
+    assert.equal(mod.activeTaskByLane.get('lane-1').jobId, 'job-B');
+    assert.equal(imgEvents().length, 0);
+
+    // 3. Ảnh muộn của A chỉ kèm jobId -> cũng bị từ chối (lần chạy đã hủy)
+    const lateAJobOnly = mod.handleCapturedImage('lane-1', { base64: 'AAAA', mimeType: 'image/png', width: 1080, height: 1920, jobId: 'job-A' });
+    assert.equal(lateAJobOnly.unassigned, true);
+
+    // 4. Ảnh không có mã -> Chờ gán, B không bị ảnh hưởng
+    const noId = mod.handleCapturedImage('lane-1', { base64: 'AAAA', mimeType: 'image/png', width: 1080, height: 1920 });
+    assert.equal(noId.unassigned, true);
+    assert.equal(mod.activeTaskByLane.get('lane-1').jobId, 'job-B');
+
+    // 5. Ảnh đúng của B -> chỉ B hoàn tất, đúng dự án/cảnh, lane được giải phóng
+    const okB = mod.handleCapturedImage('lane-1', { base64: 'BBBB', mimeType: 'image/png', width: 1080, height: 1920, jobId: 'job-B', runId: 'run-B1' });
+    assert.equal(okB.ok, true);
+    assert.equal(okB.projectId, 'proj-B');
+    assert.equal(okB.sceneId, 'scene-B1');
+    assert.equal(imgEvents().length, 1);
+    assert.equal(imgEvents()[0].p.sceneId, 'scene-B1');
+    assert.equal(mod.activeTaskByLane.has('lane-1'), false);
+
+    // 6. Ảnh trùng của B gửi lại -> bỏ qua, không áp hai lần
+    const dupB = mod.handleCapturedImage('lane-1', { base64: 'BBBB', mimeType: 'image/png', width: 1080, height: 1920, jobId: 'job-B', runId: 'run-B1' });
+    assert.equal(dupB.ok, true);
+    assert.equal(dupB.duplicateIgnored, true);
+    assert.equal(imgEvents().length, 1, 'Duplicate image must not emit a second muse:imageCaptured');
+
+    // 7. Ảnh chỉ kèm jobId khi job mới có 1 lần chạy -> gán đúng lần chạy đang mở
+    assert.equal(mod.send('lane-1', { projectId: 'proj-A', jobId: 'job-C', runId: 'run-C1', sceneId: 'scene-A2', kind: 'image' }).ok, true);
+    const jobOnlyC = mod.handleCapturedImage('lane-1', { base64: 'CCCC', mimeType: 'image/png', width: 1080, height: 1920, jobId: 'job-C' });
+    assert.equal(jobOnlyC.ok, true);
+    assert.equal(jobOnlyC.sceneId, 'scene-A2');
+
+    // 8. Ghi nhận hành vi hiện tại: handler không chặn ảnh theo kích thước/nội dung.
+    // Không có bộ bắt tự động nên ảnh giao diện không tự lọt vào; đường nạp tay yêu cầu
+    // người dùng chọn tệp và importResult kiểm tra ảnh đọc được. Xem biên bản rà soát P0.
+    assert.equal(mod.send('lane-1', { projectId: 'proj-A', jobId: 'job-D', runId: 'run-D1', sceneId: 'scene-A3', kind: 'image' }).ok, true);
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const tiny = mod.handleCapturedImage('lane-1', { base64: tinyPng, mimeType: 'image/png', width: 1, height: 1, jobId: 'job-D', runId: 'run-D1' });
+    assert.equal(tiny.ok, true, 'Handler hiện không lọc ảnh theo kích thước — xem biên bản rà soát P0');
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(mlTmp, { recursive: true, force: true });
+  }
+});
+
+test('16. CloneIdea queueCloneProducts: Tạo 2 video hiện 2 job riêng, lane không nhận việc thì vẫn chờ riêng, thử lại giữ jobId', async () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: class {}, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile: cloneOut, tmpDir: cloneTmp } = compileTsToTemp('src/renderer/modules/workflow/cloneMuseJobs.ts', 'cloneMuseJobsTest');
+  const { outFile: sceneOut, tmpDir: sceneTmp } = compileTsToTemp('src/renderer/modules/workflow/museSceneJobs.ts', 'museSceneJobsTest');
+  const { outFile: mlFile, tmpDir: mlTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseCloneQueue');
+  try {
+    const { queueCloneProducts, canQueueCloneProduct } = require(cloneOut);
+    const { queueMuseScenes } = require(sceneOut);
+
+    // --- Cầu nối CloneIdea ---
+    const captured = [];
+    const api = { museEnqueueBatch: async (payloads) => { captured.push(...payloads); return { ok: true, queuedCount: payloads.length }; } };
+    let project = {
+      id: 'proj-1', scriptCfg: { aspectRatio: '9:16', preferredAccountId: 'auto' },
+      quickJobs: [],
+      cloneProducts: [
+        { id: 'p1', title: 'Áo khoác HAGOO', scriptText: 'Cảnh 1: ...', selectedImages: ['img1'] },
+        { id: 'p2', title: 'Váy lụa', scriptText: 'Cảnh 1: ...', selectedImages: ['img2'] },
+        { id: 'p3', title: '', scriptText: '', selectedImages: [] }
+      ]
+    };
+    const update = (_id, fn) => { project = fn(project); };
+    assert.equal(canQueueCloneProduct(project.cloneProducts[0]), true);
+    assert.equal(canQueueCloneProduct(project.cloneProducts[2]), false);
+
+    const n1 = await queueCloneProducts(api, project, project.cloneProducts, update);
+    assert.equal(n1, 2, 'Tạo 2 video phải xếp 2 job');
+    assert.equal(project.quickJobs.length, 2);
+    assert.notEqual(project.quickJobs[0].id, project.quickJobs[1].id);
+    assert.equal(project.quickJobs.every((j) => j.kind === 'video' && j.status === 'queued'), true);
+    assert.equal(captured.length, 2);
+    assert.equal(captured.every((p) => p.projectId === 'proj-1' && p.kind === 'video'), true);
+    assert.equal(captured.every((p) => p.runId === undefined), true, 'Cầu nối không tự đặt runId — main cấp mới khi chạy');
+    assert.equal(captured[0].jobId, project.quickJobs[0].id);
+    assert.equal(captured[1].jobId, project.quickJobs[1].id);
+
+    // Gọi lại ngay: hai job đang chờ nên không xếp trùng
+    assert.equal(await queueCloneProducts(api, project, project.cloneProducts, update), 0);
+    assert.equal(project.quickJobs.length, 2);
+
+    // Job 1 lỗi -> thử lại: giữ nguyên jobId, payload không kèm runId cũ
+    project = { ...project, quickJobs: project.quickJobs.map((j, i) => (i === 0 ? { ...j, status: 'failed', error: 'Lỗi gửi' } : j)) };
+    const failedJob = project.quickJobs[0];
+    const nRetry = await queueCloneProducts(api, project, project.cloneProducts, update, failedJob);
+    assert.equal(nRetry, 1);
+    assert.equal(captured.length, 3);
+    assert.equal(captured[2].jobId, failedJob.id, 'Thử lại giữ nguyên jobId');
+    assert.equal(captured[2].runId, undefined, 'Thử lại không gửi runId cũ — main cấp runId mới');
+    assert.equal(project.quickJobs.filter((j) => j.id === failedJob.id).length, 1);
+    assert.equal(project.quickJobs.find((j) => j.id === failedJob.id).status, 'queued');
+
+    // Hàng đợi lỗi: xếp không được thì job thành failed
+    const apiFail = { museEnqueueBatch: async () => { throw new Error('Mất kết nối hàng đợi'); } };
+    let project2 = {
+      id: 'proj-2', scriptCfg: { aspectRatio: '9:16', preferredAccountId: 'auto' }, quickJobs: [],
+      cloneProducts: [{ id: 'q1', title: 'SP lỗi', scriptText: 'Kịch bản', selectedImages: [] }]
+    };
+    const update2 = (_id, fn) => { project2 = fn(project2); };
+    await assert.rejects(() => queueCloneProducts(apiFail, project2, project2.cloneProducts, update2));
+    assert.equal(project2.quickJobs[0].status, 'failed');
+
+    // Clip dùng ảnh đã duyệt: prompt nhắc Muse dùng ảnh đính kèm; job ảnh không có dòng này
+    const scenes = [{ id: 'sc-1', index: 1, visualPrompt: 'Cận cảnh áo khoác', imageApproved: true, imageUrl: 'nexus-media://media/m1.png', imageMediaId: 'm1', characterIds: [], hasProduct: false }];
+    let project3 = { id: 'proj-3', scriptCfg: { aspectRatio: '9:16', preferredAccountId: 'auto' }, commonStylePrompt: '', castCharacterIds: [], selectedChar1Id: '', selectedChar2Id: '', quickJobs: [], product: { lockedImages: [] }, bgMode: 'none' };
+    const update3 = (_id, fn) => { project3 = fn(project3); };
+    const api3 = { museEnqueueBatch: async (payloads) => { captured.push(...payloads); return { ok: true, queuedCount: payloads.length }; } };
+    const nVideo = await queueMuseScenes(api3, project3, [], scenes, 'video', update3);
+    assert.equal(nVideo, 1);
+    assert.match(project3.quickJobs[0].prompt, /ảnh tham chiếu đã đính kèm/);
+    assert.equal(captured[captured.length - 1].referenceImageUrl, 'nexus-media://media/m1.png');
+    const nImage = await queueMuseScenes(api3, project3, [], scenes, 'image', update3);
+    assert.equal(nImage, 1);
+    assert.doesNotMatch(project3.quickJobs.find((j) => j.kind === 'image').prompt, /ảnh tham chiếu đã đính kèm/);
+
+    // --- Main: 2 job clone dispatch riêng khi lane nhận việc; lane tắt nhận việc thì vẫn chờ riêng ---
+    const { MuseLaneModule } = require(mlFile);
+    const events = [];
+    const sentRuns = [];
+    const makeMod = () => {
+      const mod = new MuseLaneModule();
+      mod.init({
+        resolve: (k) => {
+          if (k === 'bus') return { emit: (_e, msg) => events.push({ ch: msg.channel, p: msg.payload }) };
+          if (k === 'ffmpegModule') return { write: () => ({ ok: true }) };
+          if (k === 'store') return { get: () => undefined, set: () => {} };
+          return {};
+        },
+        register: () => {}
+      });
+      for (const lid of ['lane-1', 'lane-2']) {
+        mod.lanes.set(lid, {
+          win: { isDestroyed: () => false, webContents: { id: lid === 'lane-1' ? 1 : 2, send: (_ch, p) => sentRuns.push({ lid, jobId: p.jobId, runId: p.runId }) } },
+          partition: `persist:${lid}`,
+          slots: new Set()
+        });
+      }
+      mod.ensure = () => Promise.resolve({ ok: true, laneId: 'lane-1' });
+      return mod;
+    };
+    const modA = makeMod();
+    const enqA = await modA.enqueueBatch([
+      { jobId: 'cjob-1', projectId: 'proj-1', prompt: '1', kind: 'video' },
+      { jobId: 'cjob-2', projectId: 'proj-1', prompt: '2', kind: 'video' }
+    ]);
+    assert.equal(enqA.queuedCount, 2);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sentRuns.length, 2, 'Hai job clone phải được gửi riêng');
+    assert.notEqual(sentRuns[0].runId, sentRuns[1].runId, 'Hai lần chạy phải có runId khác nhau');
+
+    const modB = makeMod();
+    modB.updateAccount('lane-1', { status: 'paused' });
+    modB.updateAccount('lane-2', { status: 'paused' });
+    const before = sentRuns.length;
+    const enqB = await modB.enqueueBatch([
+      { jobId: 'cjob-3', projectId: 'proj-1', prompt: '3', kind: 'video' },
+      { jobId: 'cjob-4', projectId: 'proj-1', prompt: '4', kind: 'video' }
+    ]);
+    assert.equal(enqB.queuedCount, 2);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sentRuns.length, before, 'Tài khoản tắt nhận việc thì không job nào được gửi');
+    assert.deepEqual(modB.batchQueue.map((q) => q.jobId).sort(), ['cjob-3', 'cjob-4'], 'Hai job vẫn chờ riêng trong hàng đợi');
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(cloneTmp, { recursive: true, force: true });
+    fs.rmSync(sceneTmp, { recursive: true, force: true });
+    fs.rmSync(mlTmp, { recursive: true, force: true });
+  }
+});
