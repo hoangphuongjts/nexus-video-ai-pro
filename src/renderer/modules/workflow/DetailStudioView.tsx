@@ -536,8 +536,12 @@ export default function DetailStudioView() {
               <button className="btn" style={{ fontSize: 11, padding: '4px 10px' }} onClick={() => createNewProject('detail')}>
                 DỰ ÁN MỚI (TAB MỚI)
               </button>
-              <button className="btn" style={{ fontSize: 11, padding: '4px 10px' }} onClick={() => setScenes([])}>
-                LÀM MỚI
+              <button className="btn" style={{ fontSize: 11, padding: '4px 10px' }} onClick={() => {
+                if (!window.confirm('Xóa toàn bộ cảnh của dự án này? Hành động này không thể hoàn tác.')) return;
+                setScenes([]);
+                addLog('[Studio] Đã xóa toàn bộ cảnh của dự án (đã xác nhận).', 'warning');
+              }}>
+                Xóa cảnh
               </button>
             </div>
           </div>

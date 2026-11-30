@@ -8,11 +8,14 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 | [Báo cáo đánh giá Nexus 1.0.0](danh-gia-nexus-1.0.0.md) | Tra các phát hiện lịch sử, mốc kiểm thử và điều kiện nghiệm thu |
 | [Khảo sát giao diện Vanzo 1.4.29](khao-sat-vanzo-1.4.29.md) · [28 ảnh chụp](khao-sat-vanzo-1.4.29.md#12-danh-mục-ảnh-chụp-kèm-theo) | Tra cách bố trí, nút bấm và quy trình tham chiếu |
 | [Prompt AI Agent và module dựng video](prompt-ai-agent-va-dung-video.md) | Đọc mục tiêu, cầu nối cần kiểm thử và tiêu chí bàn giao |
+| [Kiểm tra nút bấm Nexus so với Vanzo 1.4.29](kiem-tra-nut-bam-20261130.md) | Tra kết quả audit 66 nút bấm (30/11/2026), kèm 3 video thao tác Vanzo |
+| [Sửa 3 lỗi P0 nút bấm](sua-loi-p0-20261130.md) | Tra từng lỗi P0 đã sửa, code mới ở file nào, và phần còn chờ nghiệm thu thật |
 
 ## Mốc hiện tại
 
 - Tab AI Agent có ba vùng Tiến độ, Phòng làm việc và Chat. Có cầu nối OpenAI, lưu hội thoại theo dự án và chia sẻ chức năng xếp hàng Muse với Studio.
 - Muse có cấu hình số việc toàn hệ thống và từng tài khoản. Trường hợp thử có 10 tác vụ cùng hồ sơ mô phỏng và kiểm tra kết quả sai luồng. Luồng đang có thể mở Muse, điền prompt và nạp tệp kết quả theo đúng mã tác vụ/lần chạy. Thao tác đính kèm và gửi trên Muse hiện còn làm thủ công.
+- 30/11/2026 — kiểm tra 66 nút bấm của Nexus 1.0.0 so với Vanzo 1.4.29 (xem `kiem-tra-nut-bam-20261130.md`, kèm 3 video thao tác Vanzo) và sửa 3 lỗi P0: nút "LÀM MỚI" xóa cảnh → "Xóa cảnh" + hỏi xác nhận; CloneIdea "TẠO N VIDEO" đi qua hàng đợi `museEnqueueBatch` với jobId, job hiện trong khay tác vụ; preload bắt ảnh Muse tự động kèm jobId/runId (xem `sua-loi-p0-20261130.md`). Typecheck + build pass; test 20/21 trên Linux (1 lỗi FFmpeg/drawtext có từ trước, không do đợt sửa). Ảnh tự về đúng cảnh vẫn cần nghiệm thu bằng phiên Muse thật trên máy Windows.
 - Đã chạy TypeScript, 21 test, build và kiểm tra mở tab Agent trong Electron. Phiên Muse thật, gọi thoại bằng mic/loa và ca từ Chat đến MP4 có hai giọng thật còn cần xác minh.
 - Khi nhận việc, đối chiếu prompt và báo cáo với mã của nhánh đang dùng. Ghi commit và tình trạng từng ca. Video thử, bộ cài và nhật ký lưu cục bộ chỉ được nhắc làm tham chiếu lịch sử.
 
