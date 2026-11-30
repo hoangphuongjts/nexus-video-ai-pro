@@ -1472,6 +1472,9 @@ test('15c. Vòng canh job ảnh: không thấy ảnh thì gửi lại với câu
     assert.equal(mod.send('lane-1', { projectId: 'proj-W', jobId: 'job-W', runId: 'run-W1', sceneId: 'scene-W1', kind: 'image', prompt: 'Vẽ một con mèo cam ngồi trên mái nhà.' }).ok, true);
     assert.equal(sentCommands.length, 1);
 
+    const misrouted = mod.handleCapturedImage('lane-2', { base64: 'aW1hZ2U=', jobId: 'job-W', runId: 'run-W1' });
+    assert.equal(misrouted.unassigned, true, 'Ảnh từ lane khác phải vào khay chờ gán');
+
     // Hết hạn lần 1 -> gửi lại: cùng jobId, runId mới, prompt có câu lệnh mạnh hơn
     await new Promise((r) => setTimeout(r, 120));
     assert.equal(sentCommands.length, 2, 'Hết hạn chờ phải gửi lại 1 lần');

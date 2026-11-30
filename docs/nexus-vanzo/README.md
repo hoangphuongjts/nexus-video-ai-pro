@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **01/12/2026 · Kiểm chứng Windows dev trên nhánh nghiệm thu.** Typecheck, 37/37 test và build đạt sau khi sửa vòng canh job ảnh. Đã mở được Phòng Marketing ba vùng. Nhận ảnh Muse tự động, agentChat thật và giọng CIT thật còn chờ nghiệm thu. Xem [biên bản kiểm chứng Windows](sua-loi-p0-20261130.md#kiểm-chứng-windows-dev--01122026).
+
 - **30/11/2026 · Rà soát P0 sau đợt Muse.** Đọc [biên bản sửa và kiểm chứng](sua-loi-p0-20261130.md). Đã nối hàng đợi vào Sao chép ý tưởng đang chạy. Khi Muse chưa cung cấp định danh ảnh tin cậy, dùng **Nạp ảnh kết quả Muse** theo mã tác vụ.
 
 - **30/11/2026 (tối) · Kiểm chứng nhận ảnh Muse.** Nhánh `kiem-tra-nhan-anh-muse-20261130` (từ 5508e6e): test 15 gán ảnh A/B muộn + test 16 cầu nối CloneIdea, prompt clip nhắc dùng ảnh đã duyệt; chưa có ca Muse thật (không có tài khoản trên máy Linux) — xem [biên bản sửa và kiểm chứng](sua-loi-p0-20261130.md).

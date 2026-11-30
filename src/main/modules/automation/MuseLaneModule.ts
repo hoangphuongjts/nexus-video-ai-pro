@@ -398,7 +398,7 @@ export class MuseLaneModule implements AppModule {
       // Ảnh không đối chiếu được với lần chạy đang mở: KHÔNG gán mò, cũng
       // không vứt đi — đưa vào khay "Ảnh chờ gán" để người dùng gán tay
       // (cùng nguyên tắc với clip thiếu mã trong handleCapturedVideo).
-      if (data.runId) this.clearImageWatch(data.runId);
+      // Ảnh bị từ chối không kết thúc lần chạy, kể cả khi mang mã của job đang chờ.
       const reason = isWrongKind
         ? 'Sai loại tài sản (tác vụ đang yêu cầu video, không phải ảnh)'
         : !data.runId && !data.jobId
