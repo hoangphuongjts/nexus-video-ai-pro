@@ -2,6 +2,18 @@
 
 Ứng dụng desktop sản xuất, chuyển thể và xuất bản video AI đa luồng (Electron + TypeScript + React + FFmpeg + Ed25519 License).
 
+## Hồ sơ bàn giao Nexus–Vanzo
+
+Muse, Antigravity và Codex có thể đọc các tài liệu sau trước khi nhận việc:
+
+- [Trang tổng hợp và 4 ảnh minh họa Nexus](docs/nexus-vanzo/README.md)
+- [Báo cáo đối chiếu Nexus với Vanzo 1.4.29](docs/nexus-vanzo/doi-chieu-nexus-vanzo-1.4.29.md)
+- [Báo cáo đánh giá Nexus 1.0.0](docs/nexus-vanzo/danh-gia-nexus-1.0.0.md)
+- [Khảo sát giao diện Vanzo 1.4.29](docs/nexus-vanzo/khao-sat-vanzo-1.4.29.md)
+- [Prompt chung AI Agent và dựng video](docs/nexus-vanzo/prompt-ai-agent-va-dung-video.md)
+- [Hướng dẫn cho các Agent](AGENTS.md)
+
+
 ## Kiến trúc Modular
 - `src/main/core/`: DI Container, EventBus, ModuleRegistry, ConfigStore (schema migration), Logger, LicenseService (Ed25519), SysUtils.
 - `src/main/modules/`:
