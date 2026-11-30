@@ -15,7 +15,7 @@ export async function queueMuseScenes(
   kind: Kind,
   update: UpdateProject,
   commonStyle = project.commonStylePrompt || ''
-) {
+): Promise<{ count: number; jobIds: string[] }> {
   const keyFor = (id: string) => JSON.stringify([project.id, id, kind]);
   const payloads = scenes.filter((scene) => !submitting.has(keyFor(scene.id)) && !project.quickJobs.some((job) =>
     job.sceneId === scene.id && job.kind === kind && (job.status === 'queued' || job.status === 'running')
@@ -61,7 +61,7 @@ export async function queueMuseScenes(
       backgroundRef: project.bgMode === 'reference' ? { image: project.bgImage, mediaId: project.bgMediaId } : undefined
     };
   });
-  if (!payloads.length) return 0;
+  if (!payloads.length) return { count: 0, jobIds: [] };
   const jobs: QuickJob[] = payloads.map((item) => ({
     id: item.jobId, kind, sceneId: item.sceneId, prompt: item.prompt, productId: '',
     title: (kind === 'image' ? 'Ảnh cảnh ' : 'Clip cảnh ') + scenes.find((scene) => scene.id === item.sceneId)?.index,
@@ -72,7 +72,7 @@ export async function queueMuseScenes(
     update(project.id, (current) => ({ ...current, quickJobs: [...current.quickJobs, ...jobs] }));
     const result = await api.museEnqueueBatch(payloads);
     if (!result.ok || result.queuedCount !== jobs.length) throw new Error('Một hoặc nhiều cảnh chưa được xếp hàng.');
-    return result.queuedCount;
+    return { count: result.queuedCount, jobIds: jobs.map((j) => j.id) };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Không kết nối được hàng đợi Muse.';
     update(project.id, (current) => ({

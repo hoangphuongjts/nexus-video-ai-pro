@@ -1570,11 +1570,12 @@ test('16. CloneIdea queueCloneProducts: Tạo 2 video hiện 2 job riêng, lane 
     const update3 = (_id, fn) => { project3 = fn(project3); };
     const api3 = { museEnqueueBatch: async (payloads) => { captured.push(...payloads); return { ok: true, queuedCount: payloads.length }; } };
     const nVideo = await queueMuseScenes(api3, project3, [], scenes, 'video', update3);
-    assert.equal(nVideo, 1);
+    assert.equal(nVideo.count, 1);
+    assert.equal(nVideo.jobIds.length, 1);
     assert.match(project3.quickJobs[0].prompt, /ảnh tham chiếu đã đính kèm/);
     assert.equal(captured[captured.length - 1].referenceImageUrl, 'nexus-media://media/m1.png');
     const nImage = await queueMuseScenes(api3, project3, [], scenes, 'image', update3);
-    assert.equal(nImage, 1);
+    assert.equal(nImage.count, 1);
     assert.doesNotMatch(project3.quickJobs.find((j) => j.kind === 'image').prompt, /ảnh tham chiếu đã đính kèm/);
 
     // --- Main: 2 job clone dispatch riêng khi lane nhận việc; lane tắt nhận việc thì vẫn chờ riêng ---
@@ -1675,7 +1676,9 @@ test('17. Dàn nhân vật không giới hạn: resolveCastIds (legacy 2 slot ->
 
     // Job ảnh: 3 nhân vật trong prompt theo đúng thứ tự, lockedCharacters đủ 3
     const scenes = [{ id: 'sc-1', index: 1, visualPrompt: 'Cảnh ba người trò chuyện', hasProduct: false }];
-    assert.equal(await queueMuseScenes(api, project, characters, scenes, 'image', update), 1);
+    const imgRes = await queueMuseScenes(api, project, characters, scenes, 'image', update);
+    assert.equal(imgRes.count, 1);
+    assert.equal(imgRes.jobIds.length, 1);
     const imgPayload = captured[captured.length - 1];
     assert.equal(imgPayload.lockedCharacters.length, 3, 'Job ảnh phải mang đủ 3 nhân vật');
     assert.deepEqual(imgPayload.lockedCharacters.map((c) => c.id), ['c1', 'c2', 'c3']);
@@ -1687,7 +1690,9 @@ test('17. Dàn nhân vật không giới hạn: resolveCastIds (legacy 2 slot ->
 
     // Cảnh chọn riêng 1 nhân vật thì chỉ mang nhân vật đó (override dàn dự án)
     const scenesOne = [{ id: 'sc-2', index: 2, visualPrompt: 'Cận cảnh Chi', hasProduct: false, characterIds: ['c3'] }];
-    assert.equal(await queueMuseScenes(api, project, characters, scenesOne, 'image', update), 1);
+    const oneRes = await queueMuseScenes(api, project, characters, scenesOne, 'image', update);
+    assert.equal(oneRes.count, 1);
+    assert.equal(oneRes.jobIds.length, 1);
     const onePayload = captured[captured.length - 1];
     assert.deepEqual(onePayload.lockedCharacters.map((c) => c.id), ['c3']);
 
@@ -2142,3 +2147,365 @@ test('20. Giọng Kokoro (CIT): map ngôn ngữ -> giọng đã đối chiếu r
     fs.rmSync(ttsTmp, { recursive: true, force: true });
   }
 });
+
+test('21. Phòng Marketing: kế hoạch 2 video/2 dự án đủ 10 vai trò, giữ chỗ chống nhận trùng, phụ thuộc mở khóa, tạm nghỉ không nhận việc, thiếu năng lực báo rõ', () => {
+  const { outFile } = compileTsToTemp('src/shared/marketingRoom.ts', 'marketingRoom21');
+  const m = require(outFile);
+  const input = {
+    campaignTitle: 'Ra mắt bộ nỉ PLN',
+    goal: '2 video review, mỗi video 6 cảnh',
+    videos: [
+      { projectId: 'pA', projectName: 'Dự án A', title: 'Video A', sceneCount: 6, aspectRatio: '9:16' },
+      { projectId: 'pB', projectName: 'Dự án B', title: 'Video B', sceneCount: 4, aspectRatio: '16:9' }
+    ],
+    channels: ['TikTok', 'Facebook'],
+    useMasterSkill: true
+  };
+  const built = m.buildCampaignPlan(input);
+  // 1 plan + (6 việc/video + 1 duyệt sáng tạo) x 2 + 1 điều phối + 1 bản nháp
+  // + 2 kênh x 2 việc đăng + 1 báo cáo = 22
+  assert.equal(built.tasks.length, 22, `Kế hoạch 2 video/2 kênh phải có 22 việc, nhận được ${built.tasks.length}`);
+  const roles = new Set(built.tasks.map((t) => t.roleId));
+  assert.equal(roles.size, 10, 'Kế hoạch phải giao việc cho đủ 10 vai trò');
+  assert.ok(built.tasks.some((t) => t.roleId === 'campaign' && t.kind === 'campaign-track'), 'Quản lý chiến dịch phải có việc điều phối');
+  assert.ok(built.tasks.some((t) => t.roleId === 'creative' && t.kind === 'creative-review'), 'Giám đốc sáng tạo phải có việc duyệt kịch bản');
+  // Chuỗi phụ thuộc: kịch bản -> duyệt sáng tạo -> ảnh -> clip -> ghép
+  const scriptA = built.tasks.find((t) => t.kind === 'script' && t.projectId === 'pA');
+  const reviewA = built.tasks.find((t) => t.kind === 'creative-review' && t.projectId === 'pA');
+  const imageA = built.tasks.find((t) => t.kind === 'image' && t.projectId === 'pA');
+  assert.deepEqual(reviewA.dependsOn, [scriptA.id]);
+  assert.deepEqual(imageA.dependsOn, [scriptA.id, reviewA.id]);
+  assert.equal(imageA.status, 'waiting_dep');
+
+  // Điều phối: hai lô gán đồng thời không nhận trùng một việc.
+  const room = m.createEmptyRoom();
+  room.tasks = built.tasks;
+  const first = m.assignReadyTasks(room);
+  assert.ok(first.assigned.length > 0, 'Lượt gán đầu phải giao được việc');
+  const assignedIds = new Set(first.assigned);
+  assert.equal(assignedIds.size, first.assigned.length, 'Không giao trùng việc trong một lượt');
+  const second = m.assignReadyTasks(first.room);
+  assert.equal(second.assigned.length, 0, 'Lượt gán thứ hai ngay sau đó không được giao thêm (agent đã bận)');
+  // Hai việc nghiên cứu cùng vai trò nhưng chỉ có 1 agent nghiên cứu:
+  // việc thứ hai phải ở lại Sẵn sàng, không bị agent khác nhận.
+  const researchTasks = first.room.tasks.filter((t) => t.roleId === 'research');
+  assert.equal(researchTasks.filter((t) => t.status === 'running').length, 1);
+  assert.equal(researchTasks.filter((t) => t.status === 'ready').length, 1);
+
+  // Hoàn tất nghiên cứu A -> brief A mở khóa; brief B vẫn chờ.
+  const researchA = researchTasks.find((t) => t.projectId === 'pA');
+  const afterResearch = m.completeTask(first.room, researchA.id, { type: 'text', text: '3 phát hiện', source: 'system', at: new Date().toISOString() });
+  const briefA = afterResearch.tasks.find((t) => t.kind === 'brief' && t.projectId === 'pA');
+  const briefB = afterResearch.tasks.find((t) => t.kind === 'brief' && t.projectId === 'pB');
+  assert.equal(briefA.status, 'ready', 'Hoàn tất nghiên cứu phải mở khóa brief cùng video');
+  assert.equal(briefB.status, 'waiting_dep', 'Brief video B vẫn chờ nghiên cứu B');
+  assert.ok(afterResearch.handoffs.some((h) => h.fromRoleId === 'research' && h.toRoleId === 'brand'), 'Phải ghi bàn giao nghiên cứu -> brand');
+
+  // Tạm nghỉ: agent tạm nghỉ không nhận việc mới, việc đang chạy vẫn theo dõi.
+  const paused = m.setAgentAccepting(afterResearch, 'research', false);
+  assert.equal(m.agentStatus(paused, 'research'), 'paused');
+  const third = m.assignReadyTasks(paused);
+  assert.ok(!third.assigned.some((id) => {
+    const t = third.room.tasks.find((x) => x.id === id);
+    return t && t.roleId === 'research';
+  }), 'Agent tạm nghỉ không được giao việc mới');
+
+  // Thiếu năng lực: báo rõ, không giả vờ chạy được. Ranh giới tách riêng:
+  // việc chữ của agent nối nhà cung cấp AI của tab, lane Muse chỉ làm video.
+  const caps = m.detectCapabilities({ agentProviderReady: false, agentProviderReason: 'Chưa cấu hình khóa OpenAI.', museReady: false, museReason: 'Chưa có tài khoản Muse sẵn sàng.', publishReady: true, hasMetrics: false });
+  const agentCap = caps.find((c) => c.key === 'agent-provider');
+  assert.equal(agentCap.state, 'missing');
+  assert.match(agentCap.reason || '', /OpenAI/);
+  const museImage = caps.find((c) => c.key === 'muse-image');
+  assert.equal(museImage.state, 'missing');
+  assert.match(museImage.reason || '', /Muse/);
+  assert.equal(caps.some((c) => c.key === 'muse-text'), false, 'Không còn năng lực việc chữ qua Muse');
+  const analyticsCap = caps.find((c) => c.key === 'analytics-data');
+  assert.equal(analyticsCap.state, 'missing', 'Chưa có số liệu thì báo cáo KPI phải báo thiếu');
+});
+
+test('22. Phòng Marketing (ranh giới tách riêng): việc chữ của agent chạy bằng api.agentChat, KHÔNG qua lane Muse; hàng đợi video từ chối job chữ', async () => {
+  // --- Phần A: hàng đợi/lane Muse chỉ nhận job video ---
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: class {}, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile: mlFile, tmpDir: mlTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseLaneBoundary');
+  try {
+    const { MuseLaneModule } = require(mlFile);
+    const mod = new MuseLaneModule();
+    mod.init({
+      resolve: (k) => {
+        if (k === 'bus') return { emit: () => {} };
+        if (k === 'ffmpegModule') return { write: () => ({ ok: true }) };
+        return {};
+      },
+      register: () => {}
+    });
+    assert.equal(typeof mod.handleCapturedText, 'undefined', 'Không còn hàm nhận kết quả chữ từ lane');
+    assert.equal(mod.textWatchdogMs, undefined, 'Không còn vòng canh kết quả chữ');
+    const refused = await mod.enqueueBatch([{ jobId: 'mkt-t1', projectId: 'proj-T', kind: 'text', prompt: 'Viết brief.' }]);
+    assert.equal(refused.queuedCount, 0, 'Job chữ bị từ chối xếp hàng vào lane video');
+    const accepted = await mod.enqueueBatch([{ jobId: 'img-1', projectId: 'proj-T', kind: 'image', prompt: 'Tạo ảnh cảnh 1.' }]);
+    assert.equal(accepted.queuedCount, 1, 'Job ảnh vẫn xếp hàng bình thường');
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(mlTmp, { recursive: true, force: true });
+  }
+
+  // --- Phần B: việc chữ chạy qua agentChat của tab, không gọi lane Muse ---
+  const { outFile: exFile } = compileTsToTemp('src/renderer/modules/ai/marketingExecutor.ts', 'marketingExecutor22');
+  const ex = require(exFile);
+  const now = new Date().toISOString();
+  const mkRoom = (task) => {
+    let room = { tasks: [{ ...task, status: 'running', history: [] }], agents: [], handoffs: [], updatedAt: now };
+    return {
+      get: () => room,
+      update: (updater) => { room = updater(room); }
+    };
+  };
+  const mkTask = (over) => ({
+    id: 't1', projectId: 'pA', projectName: 'Dự án A', roleId: 'research', kind: 'research',
+    title: 'Nghiên cứu: Video A', detail: 'Phân tích đối thủ.', priority: 1, dependsOn: [],
+    criteria: 'Có phát hiện kèm nguồn.', status: 'running', source: 'system',
+    createdAt: now, updatedAt: now, history: [], ...over
+  });
+  const project = { id: 'pA', name: 'Dự án A', product: { title: 'Bộ nỉ PLN' }, scriptCfg: { aspectRatio: '9:16', language: 'Tiếng Việt', sceneCount: 6 }, scenes: [], castCharacterIds: [] };
+  const mkCtx = (room, api) => ({
+    api, characters: [], model: 'gpt-4.1-mini',
+    updateProjectById: () => {}, setPendingAiAction: (a) => { room.pending = a; },
+    confirmAiAction: () => {}, addLog: () => {},
+    appendChat: (pid, msg) => { room.chat = [...(room.chat || []), msg]; },
+    getRoom: () => room.get(), updateRoom: (u) => room.update(u),
+    getProjectById: () => project
+  });
+
+  // 1. Việc nghiên cứu: agentChat role coordinator, hoàn tất với nguồn 'agent',
+  //    không hề gọi museEnqueueBatch.
+  {
+    const room = mkRoom(mkTask({}));
+    const calls = [];
+    const api = {
+      secret: { has: async () => true },
+      ai: { skillsList: async () => [] },
+      agentChat: async (req) => { calls.push(req); return { ok: true, text: '3 phát hiện: đối thủ A, B, C.' }; },
+      museEnqueueBatch: async () => { throw new Error('lane Muse không được gọi cho việc chữ'); }
+    };
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].role, 'coordinator');
+    assert.match(calls[0].messages[0].text, /Nghiên cứu: Video A/);
+    const done = room.get().tasks[0];
+    assert.equal(done.status, 'done');
+    assert.equal(done.output.text, '3 phát hiện: đối thủ A, B, C.');
+    assert.equal(done.output.source, 'agent');
+  }
+  // 2. Việc kịch bản: agentChat role script, JSON create_scenes -> chờ duyệt.
+  {
+    const room = mkRoom(mkTask({ id: 't2', roleId: 'copy', kind: 'script', title: 'Kịch bản: Video A' }));
+    const api = {
+      secret: { has: async () => true },
+      ai: { skillsList: async () => [] },
+      agentChat: async (req) => {
+        assert.equal(req.role, 'script');
+        return { ok: true, text: JSON.stringify({ action: 'create_scenes', aspectRatio: '9:16', scenes: [{ visualPrompt: 'Cận cảnh bộ nỉ', dialogue: 'Bộ nỉ này mặc lên nhẹ mà ấm.', hasProduct: true }] }) };
+      }
+    };
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, true);
+    const t = room.get().tasks[0];
+    assert.equal(t.status, 'waiting_approval', 'Kịch bản về phải chờ duyệt, không tự hoàn tất');
+    assert.equal(room.pending.marketingTaskId, 't2');
+    assert.equal(room.pending.action, 'create_scenes');
+  }
+  // 3. Chưa cấu hình khóa: không gọi agentChat, trả missing kèm lý do thật.
+  {
+    const room = mkRoom(mkTask({ id: 't3' }));
+    let called = 0;
+    const api = { secret: { has: async () => false }, agentChat: async () => { called++; return { ok: true, text: 'x' }; } };
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, false);
+    assert.equal(called, 0);
+    assert.match(res.missing || '', /OpenAI/);
+  }
+  // 4. Nhà cung cấp lỗi (401): trả missing để việc quay lại Sẵn sàng + thử lại.
+  {
+    const room = mkRoom(mkTask({ id: 't4' }));
+    const api = { secret: { has: async () => true }, agentChat: async () => ({ ok: false, error: 'Khóa OpenAI không hợp lệ.' }) };
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, false);
+    assert.match(res.missing || '', /không hợp lệ/);
+  }
+});
+
+test('23. Phòng Marketing: parseManagerPlan + parseJsonLoose chấp nhận JSON trần hoặc trong fenced block, từ chối dữ liệu thiếu videos', () => {
+  const { outFile } = compileTsToTemp('src/renderer/modules/ai/marketingExecutor.ts', 'marketingExecutor23');
+  const ex = require(outFile);
+  const plan = {
+    campaignTitle: 'Ra mắt bộ nỉ PLN', goal: '2 video',
+    videos: [{ projectId: 'pA', projectName: 'Dự án A', title: 'Video A', sceneCount: 6, aspectRatio: '9:16' }],
+    channels: ['TikTok'], useMasterSkill: false
+  };
+  const raw = ex.parseManagerPlan(JSON.stringify(plan));
+  assert.ok(raw);
+  assert.equal(raw.videos[0].projectId, 'pA');
+  const fenced = ex.parseManagerPlan('```json\n' + JSON.stringify(plan) + '\n```');
+  assert.ok(fenced, 'JSON trong fenced block phải phân tích được');
+  assert.equal(fenced.campaignTitle, 'Ra mắt bộ nỉ PLN');
+  assert.equal(ex.parseManagerPlan('Đây là kế hoạch viết bằng chữ thường.'), null);
+  assert.equal(ex.parseManagerPlan(JSON.stringify({ campaignTitle: 'Thiếu videos' })), null);
+  assert.equal(ex.parseJsonLoose('{"a":1}').a, 1);
+  assert.equal(ex.parseJsonLoose('```json\n{"a":2}\n```').a, 2);
+  assert.equal(ex.parseJsonLoose('không phải json'), null);
+});
+
+test('24. Phòng Marketing: reconcileRoomOnRestart — việc đang chạy mất job thì lỗi rõ, việc đã xong được giữ, agent tạm nghỉ giữ nguyên', () => {
+  const { outFile } = compileTsToTemp('src/shared/marketingRoom.ts', 'marketingRoom24');
+  const m = require(outFile);
+  const room = m.createEmptyRoom();
+  const now = new Date().toISOString();
+  const mkTask = (id, roleId, status, jobId) => ({
+    id, projectId: 'pA', projectName: 'Dự án A', roleId, kind: 'research',
+    title: `Việc ${id}`, detail: '', priority: 1, dependsOn: [], criteria: '',
+    status, source: 'system', createdAt: now, updatedAt: now, history: [], jobId
+  });
+  room.tasks = [
+    mkTask('t-run-lost', 'research', 'running', 'mkt-t-run-lost'),
+    mkTask('t-run-alive', 'brand', 'running', 'mkt-t-run-alive'),
+    mkTask('t-done', 'copy', 'done', 'mkt-t-done'),
+    mkTask('t-ready', 'design', 'ready', undefined)
+  ];
+  room.agents = room.agents.map((a) => {
+    if (a.roleId === 'research') return { ...a, currentTaskId: 't-run-lost' };
+    if (a.roleId === 'brand') return { ...a, currentTaskId: 't-run-alive' };
+    if (a.roleId === 'design') return { ...a, accepting: false };
+    return a;
+  });
+  const reconciled = m.reconcileRoomOnRestart(room, [
+    { jobId: 'mkt-t-run-alive', status: 'running' },
+    { jobId: 'mkt-t-done', status: 'done' }
+  ]);
+  const lost = reconciled.tasks.find((t) => t.id === 't-run-lost');
+  assert.equal(lost.status, 'failed', 'Việc đang chạy mà job đã mất phải đánh dấu lỗi để thử lại');
+  assert.match(lost.waitReason || '', /Mất liên kết job/);
+  const alive = reconciled.tasks.find((t) => t.id === 't-run-alive');
+  assert.equal(alive.status, 'running', 'Việc còn job đang chạy phải giữ nguyên');
+  const done = reconciled.tasks.find((t) => t.id === 't-done');
+  assert.equal(done.status, 'done', 'Việc đã xong không được đụng tới');
+  const researchAgent = reconciled.agents.find((a) => a.roleId === 'research');
+  assert.equal(researchAgent.currentTaskId, null, 'Agent của việc lỗi phải được giải phóng');
+  const designAgent = reconciled.agents.find((a) => a.roleId === 'design');
+  assert.equal(designAgent.accepting, false, 'Agent tạm nghỉ phải giữ nguyên trạng thái tạm nghỉ');
+});
+
+test('25. Phòng Marketing: applyMuseJobStatusToRooms chỉ áp cho việc media (ảnh/clip qua lane) — việc chữ của agent không có jobId nên không bị chạm tới', () => {
+  const { outFile } = compileTsToTemp('src/renderer/modules/ai/marketingExecutor.ts', 'marketingExecutor25');
+  const { applyMuseJobStatusToRooms } = require(outFile);
+  const now = new Date().toISOString();
+  const mkTask = (id, kind, jobId, jobIds, waitReason) => ({
+    id, projectId: 'pA', projectName: 'Dự án A', roleId: 'research', kind,
+    title: `Việc ${id}`, detail: '', priority: 1, dependsOn: [], criteria: '',
+    status: 'running', source: 'system', createdAt: now, updatedAt: now, history: [],
+    jobId, jobIds, waitReason
+  });
+  const room = {
+    tasks: [
+      mkTask('t-text', 'research', undefined, undefined, 'Đang chờ nhà cung cấp AI của tab AI Agent trả lời…'),
+      mkTask('t-img', 'image', 'img-1', ['img-1', 'img-2'], 'Đang chờ lane Muse tạo ảnh.')
+    ],
+    agents: [], handoffs: [], updatedAt: now
+  };
+  // Việc chữ không có jobId: mọi jobStatus đều không chạm tới nó.
+  const untouched = applyMuseJobStatusToRooms(room, { jobId: 'mkt-t-text', runId: 'run-1', status: 'running' });
+  assert.equal(untouched, room, 'Việc chữ không có jobId phải giữ nguyên');
+  // Job ảnh chuyển sang running -> ghi runId nhưng KHÔNG ghi đè lý do chờ.
+  const afterImg = applyMuseJobStatusToRooms(room, { jobId: 'img-1', runId: 'run-9', status: 'running' });
+  const imgTask = afterImg.tasks.find((t) => t.id === 't-img');
+  assert.equal(imgTask.runId, 'run-9');
+  assert.equal(imgTask.waitReason, 'Đang chờ lane Muse tạo ảnh.');
+  // Job ảnh chính lỗi -> việc lỗi rõ, việc chữ vẫn nguyên.
+  const failed = applyMuseJobStatusToRooms(room, { jobId: 'img-1', runId: 'run-9', status: 'failed', error: 'Lane lỗi.' });
+  const imgFailed = failed.tasks.find((t) => t.id === 't-img');
+  assert.equal(imgFailed.status, 'failed');
+  assert.equal(failed.tasks.find((t) => t.id === 't-text').status, 'running');
+});
+
+test('26. Phòng Marketing chung: 1 agent nghiên cứu phục vụ 2 dự án — việc B chờ khi agent bận việc A, nhận ngay khi agent rảnh; mergeRooms gộp phòng cũ không trùng', () => {
+  const { outFile } = compileTsToTemp('src/shared/marketingRoom.ts', 'marketingRoom26');
+  const m = require(outFile);
+  const input = {
+    campaignTitle: 'Chiến dịch 2 video', goal: '', useMasterSkill: false,
+    videos: [
+      { projectId: 'pA', projectName: 'Dự án A', title: 'Video A', sceneCount: 6, aspectRatio: '9:16' },
+      { projectId: 'pB', projectName: 'Dự án B', title: 'Video B', sceneCount: 4, aspectRatio: '16:9' }
+    ],
+    channels: ['TikTok']
+  };
+  const built = m.buildCampaignPlan(input);
+  // Gộp 2 phòng riêng từng dự án (bản cũ) thành 1 phòng chung.
+  const roomA = m.createEmptyRoom();
+  roomA.tasks = built.tasks.filter((t) => t.projectId === 'pA');
+  const roomB = m.createEmptyRoom();
+  roomB.tasks = built.tasks.filter((t) => t.projectId === 'pB');
+  const merged = m.mergeRooms([roomA, roomB]);
+  assert.equal(merged.tasks.length, built.tasks.length, 'Gộp phòng không được mất việc');
+  assert.equal(merged.agents.length, 10, 'Phòng chung có đủ 10 agent');
+  const mergedTwice = m.mergeRooms([merged, merged]);
+  assert.equal(mergedTwice.tasks.length, merged.tasks.length, 'Gộp trùng không được nhân đôi việc');
+  // Chỉ có 1 agent nghiên cứu cho cả 2 dự án: việc A chạy, việc B ở lại Sẵn sàng.
+  const first = m.assignReadyTasks(merged);
+  const researchRunning = first.room.tasks.filter((t) => t.roleId === 'research' && t.status === 'running');
+  assert.equal(researchRunning.length, 1, 'Một agent nghiên cứu chỉ nhận 1 việc tại 1 thời điểm');
+  assert.equal(researchRunning[0].projectId, 'pA');
+  const researchB = first.room.tasks.find((t) => t.roleId === 'research' && t.projectId === 'pB');
+  assert.equal(researchB.status, 'ready', 'Việc nghiên cứu B phải chờ agent rảnh');
+  // Hoàn tất việc A -> lượt gán sau agent nhận ngay việc B (ca 2).
+  const afterComplete = m.completeTask(first.room, researchRunning[0].id, { type: 'text', text: '3 phát hiện', source: 'system', at: new Date().toISOString() });
+  const second = m.assignReadyTasks(afterComplete);
+  const researchBNow = second.room.tasks.find((t) => t.id === researchB.id);
+  assert.equal(researchBNow.status, 'running', 'Agent rảnh phải nhận việc phù hợp từ dự án B');
+  // Chờ duyệt thì giải phóng agent (ca 2: ảnh A chờ duyệt, agent thiết kế rảnh).
+  const designA = second.room.tasks.find((t) => t.kind === 'image' && t.projectId === 'pA');
+  const withDesignRunning = {
+    ...second.room,
+    tasks: second.room.tasks.map((t) => (t.id === designA.id ? { ...t, status: 'running' } : t)),
+    agents: second.room.agents.map((a) => (a.roleId === 'design' ? { ...a, currentTaskId: designA.id } : a))
+  };
+  const waiting = m.setTaskWaitingApproval(withDesignRunning, designA.id, 'Ảnh đã về đủ — chờ duyệt.');
+  assert.equal(waiting.tasks.find((t) => t.id === designA.id).status, 'waiting_approval');
+  assert.equal(waiting.agents.find((a) => a.roleId === 'design').currentTaskId, null, 'Chờ duyệt phải giải phóng agent');
+});
+
+test('27. Phòng Marketing: việc chờ phụ thuộc mà phụ thuộc đã xong ngoài luồng (nạp thủ công/khởi động lại) thì tự mở thành Sẵn sàng và được giao', () => {
+  const { outFile } = compileTsToTemp('src/shared/marketingRoom.ts', 'marketingRoom27');
+  const m = require(outFile);
+  const input = {
+    campaignTitle: 'Chiến dịch 1 video', goal: '', useMasterSkill: false,
+    videos: [{ projectId: 'pA', projectName: 'Dự án A', title: 'Video A', sceneCount: 2, aspectRatio: '9:16' }],
+    channels: ['TikTok']
+  };
+  const built = m.buildCampaignPlan(input);
+  const room = m.createEmptyRoom();
+  room.tasks = built.tasks;
+  // Giả lập: việc clip xong ngoài luồng (nạp clip mẫu khi app tắt) — việc ghép
+  // vẫn đang ở Chờ phụ thuộc vì completeTask không chạy.
+  const videoTask = room.tasks.find((t) => t.kind === 'video');
+  const mergeTask = room.tasks.find((t) => t.kind === 'merge');
+  assert.equal(mergeTask.status, 'waiting_dep');
+  const roomWithVideoDone = {
+    ...room,
+    tasks: room.tasks.map((t) => (t.id === videoTask.id ? { ...t, status: 'done', output: { type: 'clip', text: 'Clip mẫu', source: 'manual', at: new Date().toISOString() } } : t))
+  };
+  const res = m.assignReadyTasks(roomWithVideoDone);
+  const mergeNow = res.room.tasks.find((t) => t.id === mergeTask.id);
+  assert.equal(mergeNow.status, 'running', 'Việc ghép phải được mở và giao khi clip đã xong');
+  assert.ok(mergeNow.history.some((h) => h.note.includes('Phụ thuộc đã xong')), 'Phải ghi rõ lý do mở bước');
+  assert.equal(res.room.agents.find((a) => a.roleId === 'video').currentTaskId, mergeTask.id);
+});
+
+

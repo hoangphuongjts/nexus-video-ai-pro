@@ -1,3 +1,7 @@
+// Phòng Marketing 10 agent: việc Đang chạy đối chiếu với job Muse hiện có
+// sau khi mở lại app (tránh gửi trùng); agent tạm nghỉ giữ nguyên.
+import { normalizeRoom, reconcileRoomOnRestart } from './marketingRoom';
+
 export interface CapturedClipPayload {
   projectId?: string;
   sceneId?: string;
@@ -139,9 +143,16 @@ export function restoreProjectsState<T extends ProjectRecordLike>(
         : j
     );
     const castCharacterIds = resolveCastIds(p);
+    const marketingRoom = (p as any).marketingRoom
+      ? reconcileRoomOnRestart(
+          normalizeRoom((p as any).marketingRoom),
+          recoveredJobs.map((j: any) => ({ jobId: String(j.id), status: j.status }))
+        )
+      : undefined;
     return {
       ...p,
       castCharacterIds,
+      marketingRoom,
       scenes: Array.isArray(p.scenes) ? p.scenes : [],
       capturedClips: Array.isArray(p.capturedClips) ? p.capturedClips : [],
       quickProducts: Array.isArray(p.quickProducts) ? p.quickProducts : [],

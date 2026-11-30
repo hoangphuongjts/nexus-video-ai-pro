@@ -512,7 +512,7 @@ export default function DetailStudioView() {
 
   const enqueueScenes = async (selected: SceneItem[], kind: 'image' | 'video') => {
     try {
-      const count = await queueMuseScenes(api, activeProject, characters, selected, kind, updateProjectById);
+      const { count } = await queueMuseScenes(api, activeProject, characters, selected, kind, updateProjectById);
       addLog(count ? 'Đã xếp hàng ' + count + ' tác vụ Muse.' : 'Các cảnh đã có tác vụ đang xử lý.');
     } catch (error) {
       addLog(error instanceof Error ? error.message : 'Không xếp được hàng đợi Muse.', 'error');

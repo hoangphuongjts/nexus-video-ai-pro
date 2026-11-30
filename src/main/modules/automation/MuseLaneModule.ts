@@ -732,6 +732,10 @@ export class MuseLaneModule implements AppModule {
     let added = 0;
     for (const job of list) {
       if (!job?.jobId || !job?.projectId) continue;
+      // RANH GIỚI (đính chính 30/11/2026): hàng đợi/lane Muse chỉ làm
+      // video (ảnh/clip). Việc chữ của agent không đi qua đây — job kind
+      // 'text' (renderer cũ) bị từ chối xếp hàng thay vì chạy nhầm thành clip.
+      if (job?.kind && job.kind !== 'image' && job.kind !== 'video') continue;
       if (this.completedJobIds.has(job.jobId)) continue;
       if (this.batchQueue.some((q) => q.jobId === job.jobId)) continue;
       const runningHere = Array.from(this.activeTaskByLane.values()).some((t) => t.jobId === job.jobId);

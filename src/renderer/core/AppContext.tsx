@@ -9,6 +9,9 @@ import {
   restoreProjectsState,
   updateProjectInList
 } from '../../shared/projectState';
+import type { MarketingRoomState } from '../../shared/marketingRoom';
+import { completeTask, createEmptyRoom, mergeRooms, normalizeRoom, reconcileRoomOnRestart } from '../../shared/marketingRoom';
+import { applyMuseJobStatusToRooms } from '../modules/ai/marketingExecutor';
 
 export type ProjectMode = 'quick' | 'detail' | 'clone';
 
@@ -203,6 +206,8 @@ export interface ProjectData {
   commonStylePrompt?: string;
   agentMessages?: Array<{ role: 'user' | 'assistant'; text: string }>;
   agentWork?: { id: string; brief: string; proposal?: unknown; baseline?: string; error?: string; sceneIds?: string[]; output?: string };
+  /** Phòng Marketing 10 agent của dự án (nhiệm vụ, agent, bàn giao). */
+  marketingRoom?: MarketingRoomState;
   scriptCfg: ScriptConfig;
   mergeCfg?: MergeConfig;
   scenes: SceneItem[];
@@ -359,6 +364,18 @@ interface AppContextValue {
   activeProject: ProjectData;
   updateProjectById: (projectId: string, updater: (p: ProjectData) => ProjectData) => void;
 
+  /** Phòng Marketing CHUNG cho mọi dự án (10 agent dùng chung). */
+  marketingRoom: MarketingRoomState;
+  updateMarketingRoom: (updater: (r: MarketingRoomState) => MarketingRoomState) => void;
+  /** Việc đang chọn + khung Ghép đang mở trong tab AI Agent — để ở context
+   * (không phải state cục bộ của AgentWorkspace) vì tab remount theo dự án
+   * đang chọn: mở khung Ghép của dự án khác mà mất trạng thái thì khung
+   * không bao giờ hiện. */
+  marketingSelectedTaskId: string | null;
+  setMarketingSelectedTaskId: (id: string | null) => void;
+  marketingMergeTaskId: string | null;
+  setMarketingMergeTaskId: (id: string | null) => void;
+
   pendingAiAction: any;
   setPendingAiAction: (cmd: any) => void;
   confirmAiAction: () => void;
@@ -444,6 +461,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   ]);
   const [completedVideos, setCompletedVideos] = useState<CompletedVideoItem[]>([]);
+  const charactersRef = useRef(characters);
+  charactersRef.current = characters;
 
   const addLog = useCallback((message: string, level: 'info' | 'warning' | 'error' = 'info') => {
     const entry: LogEntry = {
@@ -490,6 +509,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
     },
     [persistProjects]
+  );
+
+  // --- Phòng Marketing chung (1 phòng, 10 agent, mọi dự án) ---
+  const [marketingRoom, setMarketingRoomState] = useState<MarketingRoomState>(() => createEmptyRoom());
+  const marketingRoomRef = useRef(marketingRoom);
+  marketingRoomRef.current = marketingRoom;
+  const [marketingSelectedTaskId, setMarketingSelectedTaskId] = useState<string | null>(null);
+  const [marketingMergeTaskId, setMarketingMergeTaskId] = useState<string | null>(null);
+  const persistMarketingRoom = useCallback(async (nextRoom: MarketingRoomState) => {
+    const api = (window as any).api;
+    try {
+      await api?.store?.set?.('marketing:room', nextRoom);
+    } catch (err: any) {
+      addLog(`Lỗi lưu phòng Marketing: ${err?.message || 'I/O error'}`, 'error');
+    }
+  }, [addLog]);
+  const updateMarketingRoom = useCallback(
+    (updater: (r: MarketingRoomState) => MarketingRoomState) => {
+      setMarketingRoomState((prev) => {
+        const next = updater(prev);
+        if (next !== prev) void persistMarketingRoom(next);
+        return next;
+      });
+    },
+    [persistMarketingRoom]
   );
 
   const updateActiveProject = useCallback(
@@ -566,11 +610,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     api.store.get('presets:list').then((saved: PresetTemplate[]) => {
       if (Array.isArray(saved) && saved.length) setPresetsState(saved);
     });
-    Promise.all([api.store.get('projects:list'), api.store.get('projects:activeId')]).then(
-      ([savedList, savedActiveId]) => {
+    Promise.all([api.store.get('projects:list'), api.store.get('projects:activeId'), api.store.get('marketing:room')]).then(
+      ([savedList, savedActiveId, savedRoom]) => {
         const restored = restoreProjectsState<ProjectData>(savedList, savedActiveId);
         if (restored) {
-          setProjects(restored.projects);
+          // Phòng Marketing chung: ưu tiên bản đã lưu; chưa có thì gộp các
+          // phòng riêng từng dự án của bản cũ (rồi bỏ phòng riêng để khỏi
+          // hai nguồn sự thật). Đối chiếu với toàn bộ quickJob đã phục hồi
+          // để việc đang chạy mất job thì lỗi rõ, không gửi trùng.
+          const liveJobs = restored.projects.flatMap((p) =>
+            (p.quickJobs || []).map((j: any) => ({ jobId: String(j.id), status: j.status }))
+          );
+          let room: MarketingRoomState;
+          if (savedRoom && typeof savedRoom === 'object') {
+            room = reconcileRoomOnRestart(normalizeRoom(savedRoom), liveJobs);
+          } else {
+            const perProjectRooms = restored.projects
+              .map((p) => (p as any).marketingRoom)
+              .filter(Boolean);
+            room = reconcileRoomOnRestart(
+              perProjectRooms.length > 0 ? mergeRooms(perProjectRooms.map((r: any) => normalizeRoom(r))) : createEmptyRoom(),
+              liveJobs
+            );
+          }
+          setMarketingRoomState(room);
+          void persistMarketingRoom(room);
+          const hadPerProjectRoom = restored.projects.some((p) => (p as any).marketingRoom);
+          const cleanedProjects = hadPerProjectRoom
+            ? restored.projects.map((p) => ({ ...p, marketingRoom: undefined }))
+            : restored.projects;
+          setProjects(cleanedProjects);
+          if (hadPerProjectRoom) void persistProjects(cleanedProjects);
           setActiveProjectIdState(restored.activeProjectId);
         }
       }
@@ -623,6 +693,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setProjects((prev) => {
         const next = applyQuickJobStatusToProjects(prev, st);
         persistProjects(next);
+        return next;
+      });
+      setMarketingRoomState((prev) => {
+        const next = applyMuseJobStatusToRooms(prev, st);
+        if (next !== prev) void persistMarketingRoom(next);
         return next;
       });
     });
@@ -719,6 +794,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       nextProjects = nextProjects.map((p) => p.id === targetId && p.agentWork
         ? { ...p, agentWork: { ...p.agentWork, sceneIds: p.scenes.map((scene) => scene.id) } } : p);
+    }
+
+    // Kịch bản của phòng Marketing đã duyệt: đánh dấu việc script Hoàn tất
+    // trong phòng chung (không còn phòng riêng từng dự án).
+    if (cmd.action === 'create_scenes' && cmd.marketingTaskId) {
+      const task = marketingRoomRef.current.tasks.find((t) => t.id === cmd.marketingTaskId);
+      if (task && task.status === 'waiting_approval') {
+        const project = projectsRef.current.find((p) => p.id === targetId);
+        updateMarketingRoom((r) => completeTask(r, task.id, {
+          type: 'scenes',
+          text: `Kịch bản đã duyệt — ${project?.scenes.length || 0} cảnh vào Studio.`,
+          source: 'system',
+          at: new Date().toISOString()
+        }, 'Kịch bản đã duyệt và áp dụng vào dự án'));
+      }
     }
 
     if (nextProjects !== projectsRef.current) {
@@ -899,6 +989,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         capturedClips: activeProject.capturedClips,
         activeProject,
         updateProjectById,
+        marketingRoom,
+        updateMarketingRoom,
+        marketingSelectedTaskId,
+        setMarketingSelectedTaskId,
+        marketingMergeTaskId,
+        setMarketingMergeTaskId,
         pendingAiAction,
         setPendingAiAction,
         confirmAiAction,

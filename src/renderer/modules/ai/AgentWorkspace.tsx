@@ -1,193 +1,649 @@
-import React, { useEffect, useRef, useState } from 'react';
+// Phòng Marketing 10 agent — tab AI Agent (3 vùng: Tiến độ + Bảng trực |
+// Phòng làm việc 2.5D | Chat Trưởng phòng).
+//
+// MỘT phòng chung cho mọi dự án: 10 agent dùng chung, việc nào cũng mang
+// mã dự án. Nhờ vậy agent rảnh ở dự án A nhận được việc phù hợp từ dự án
+// B. Mọi việc chạy thật qua chức năng Nexus đã có, theo ranh giới tách riêng
+// (đính chính 30/11/2026): việc chữ của agent chạy bằng hệ agent của tab
+// AI Agent (api.agentChat — nhà cung cấp AI đã cấu hình cho tab); ảnh/clip
+// qua queueMuseScenes tới lane Muse làm video; bàn giao giữa hai bên chỉ
+// qua job trong hàng đợi (jobId/runId). Lane video không chạy việc agent,
+// tài khoản Muse làm video không dùng để đăng nhập hay chạy agent. Ghép/xuất
+// MP4 qua Step4 Studio, đăng bài chỉ khi người dùng xác nhận. Không tạo
+// luồng đăng nhập riêng cho agent.
+
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp, type ProjectData } from '../../core/AppContext';
-import { validateCreateScenesPayload } from '../../../shared/projectState';
-import { queueMuseScenes } from '../workflow/museSceneJobs';
+import {
+  AGENT_STATUS_LABEL,
+  MARKETING_GROUPS,
+  MARKETING_ROLES,
+  MARKETING_TASK_STATUS_LABEL,
+  agentStatus,
+  assignReadyTasks,
+  buildCampaignPlan,
+  completeTask,
+  detectCapabilities,
+  failTask,
+  returnTask,
+  roleById,
+  setAgentAccepting,
+  setTaskWaitingApproval,
+  taskGroups,
+  type CampaignPlanInput,
+  type MarketingTask
+} from '../../../shared/marketingRoom';
+import {
+  applyManualText,
+  checkAgentProvider,
+  checkMuseReady,
+  distributePlanTasks,
+  executeMarketingTask,
+  runPublishTask,
+  type MarketingCtx
+} from './marketingExecutor';
+import { useAgentCall } from './useAgentCall';
 import Step4MergeExportTab from '../workflow/Step4MergeExportTab';
 import MuseJobActions from '../workflow/MuseJobActions';
-import { useAgentCall } from './useAgentCall';
 
 type Message = { role: 'user' | 'assistant'; text: string };
-type Production = {
-  id: string;
-  brief: string;
-  proposal?: unknown;
-  baseline?: string;
-  error?: string;
-  sceneIds?: string[];
-  output?: string;
+
+const KIND_LABEL: Record<string, string> = {
+  plan: 'Lập kế hoạch',
+  'manager-reply': 'Trả lời',
+  research: 'Nghiên cứu',
+  brief: 'Brief',
+  copy: 'Viết nội dung',
+  'creative-review': 'Duyệt sáng tạo',
+  'campaign-track': 'Điều phối chiến dịch',
+  script: 'Kịch bản',
+  image: 'Tạo ảnh',
+  video: 'Tạo clip',
+  merge: 'Ghép & xuất MP4',
+  'channel-draft': 'Bản nháp kênh',
+  'publish-draft': 'Lưu bản nháp đăng',
+  'publish-run': 'Đăng bài',
+  analytics: 'Báo cáo KPI'
 };
 
 export default function AgentWorkspace() {
-  const { activeProject: project, characters, setActiveTab, updateProjectById, pendingAiAction, setPendingAiAction, confirmAiAction } = useApp();
+  const {
+    activeProject: project, projects, characters, navigateToStep, setActiveProjectId,
+    updateProjectById, marketingRoom, updateMarketingRoom,
+    marketingSelectedTaskId: selectedTaskId, setMarketingSelectedTaskId: setSelectedTaskId,
+    marketingMergeTaskId: mergeTaskId, setMarketingMergeTaskId: setMergeTaskId,
+    pendingAiAction, setPendingAiAction, confirmAiAction, addLog
+  } = useApp();
   const api = (window as any).api;
+
+  const [projectFilter, setProjectFilter] = useState<string>('all');
+  const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
+  const [roomOpen, setRoomOpen] = useState(true);
+  const [zoom, setZoom] = useState(1);
   const [input, setInput] = useState('');
   const [model, setModel] = useState('gpt-4.1-mini');
   const [key, setKey] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  const [room, setRoom] = useState(true);
-  const [merge, setMerge] = useState(false);
-  const [includeProject, setIncludeProject] = useState(false);
+  const [manualText, setManualText] = useState('');
+  const [returnReason, setReturnReason] = useState('');
+  const [museReady, setMuseReady] = useState<{ ready: boolean; reason?: string }>({ ready: false });
+  const [agentProvider, setAgentProvider] = useState<{ ready: boolean; reason?: string }>({ ready: false });
+  const [hasMetrics, setHasMetrics] = useState(false);
+  const [lines, setLines] = useState<Array<{ id: string; x1: number; y1: number; x2: number; y2: number; label: string; taskId: string }>>([]);
+
+  // Form giao chiến dịch
+  const [campTitle, setCampTitle] = useState('');
+  const [campGoal, setCampGoal] = useState('');
+  const [campProjects, setCampProjects] = useState<Record<string, boolean>>({});
+  const [campChannels, setCampChannels] = useState<Record<string, boolean>>({ TikTok: true });
+  const [campUseSkill, setCampUseSkill] = useState(true);
+
+  const executingRef = useRef(new Set<string>());
+  const roomWrapRef = useRef<HTMLDivElement>(null);
+  const roomRef = useRef(marketingRoom);
+  roomRef.current = marketingRoom;
   const live = useRef(true);
-  const busyRef = useRef(false);
   useEffect(() => {
     live.current = true;
-    api.store.get('agent:model').then((value: unknown) => {
-      if (typeof value === 'string' && live.current) setModel(value);
-    }).catch(() => {});
     return () => { live.current = false; };
+  }, []);
+
+  const ctx: MarketingCtx = useMemo(() => ({
+    api,
+    characters,
+    model,
+    updateProjectById,
+    setPendingAiAction,
+    confirmAiAction,
+    addLog,
+    appendChat: (pid: string, msg: Message) =>
+      updateProjectById(pid, (p) => ({ ...p, agentMessages: [...(p.agentMessages || []), msg].slice(-100) })),
+    getRoom: () => roomRef.current,
+    updateRoom: updateMarketingRoom,
+    getProjectById: (id: string) => projects.find((p) => p.id === id)
+  }), [api, characters, model, updateProjectById, setPendingAiAction, confirmAiAction, addLog, updateMarketingRoom, projects]);
+
+  const activeRoom = marketingRoom;
+  const allTasks: MarketingTask[] = activeRoom.tasks;
+  const visibleTasks = projectFilter === 'all' ? allTasks : allTasks.filter((t) => t.projectId === projectFilter);
+  const groups = useMemo(() => {
+    const g = taskGroups({ tasks: visibleTasks, agents: [], handoffs: [], updatedAt: '' } as any);
+    return g;
+  }, [visibleTasks]);
+  const selectedTask = allTasks.find((t) => t.id === selectedTaskId) || null;
+  const selectedProject = selectedTask ? projects.find((p) => p.id === selectedTask.projectId) : null;
+  const capabilities = detectCapabilities({
+    agentProviderReady: agentProvider.ready,
+    agentProviderReason: agentProvider.reason,
+    museReady: museReady.ready,
+    museReason: museReady.reason,
+    publishReady: true,
+    hasMetrics
+  });
+
+  // --- Điều phối chung: đối chiếu media → gán việc → chạy việc ---
+  useEffect(() => {
+    let cancelled = false;
+    const run = async () => {
+      let room = roomRef.current;
+      if (room.tasks.length === 0) return;
+      // 1. Đối chiếu tiến độ media TRƯỚC khi chạy việc: ảnh về đủ → Chờ
+      // duyệt (giải phóng agent); clip về đủ → Hoàn tất (mở khóa việc ghép).
+      // Làm trước để việc ảnh đã đủ ảnh không bị đánh lỗi "không còn cảnh".
+      const derived = deriveMediaProgress(room, projects);
+      if (derived !== room) {
+        updateMarketingRoom(() => derived);
+        room = derived;
+      }
+      // 2. Gán việc Sẵn sàng cho agent rảnh, đúng vai trò, đang bật nhận việc.
+      const assigned = assignReadyTasks(room);
+      if (assigned.changed) {
+        updateMarketingRoom(() => assigned.room);
+        room = assigned.room;
+      }
+      // 3. Chạy các việc vừa được giao (chưa có jobId).
+      for (const task of room.tasks) {
+        if (cancelled) return;
+        if (task.status !== 'running') continue;
+        if (task.kind === 'merge') {
+          if (task.waitReason) continue;
+        } else if (task.jobId || executingRef.current.has(task.id)) {
+          continue;
+        }
+        const taskProject = projects.find((p) => p.id === task.projectId);
+        if (!taskProject) continue;
+        executingRef.current.add(task.id);
+        try {
+          const res = await executeMarketingTask(ctx, taskProject, task);
+          if (!res.ok) {
+            if (res.missing) {
+              // Thiếu năng lực: trả việc về Sẵn sàng, hoãn giao lại 60 giây,
+              // giải phóng agent để nhận việc khác.
+              updateMarketingRoom((r) => {
+                const t = r.tasks.find((x) => x.id === task.id);
+                if (!t || t.status !== 'running') return r;
+                return {
+                  ...r,
+                  tasks: r.tasks.map((x) => (x.id === task.id
+                    ? { ...x, status: 'ready' as const, waitReason: res.missing, blockedUntil: new Date(Date.now() + 60_000).toISOString(), jobId: undefined, runId: undefined }
+                    : x)),
+                  agents: r.agents.map((a) => (a.currentTaskId === task.id ? { ...a, currentTaskId: null } : a))
+                };
+              });
+              if (live.current) setNotice(`${task.title}: ${res.missing}`);
+            } else {
+              updateMarketingRoom((r) => failTask(r, task.id, res.error || 'Không chạy được việc.'));
+            }
+          }
+        } finally {
+          executingRef.current.delete(task.id);
+        }
+      }
+    };
+    void run();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects, marketingRoom]);
+
+  // --- Trạng thái năng lực: nhà cung cấp AI của tab + tài khoản Muse video + số liệu ---
+  const refreshCapabilities = useCallback(async () => {
+    const [a, m] = await Promise.all([checkAgentProvider(api), checkMuseReady(api)]);
+    setAgentProvider(a);
+    setMuseReady(m);
+    try {
+      const items: any[] = await api?.publish?.list?.();
+      setHasMetrics(Array.isArray(items) && items.some((it) => it.metrics && (it.metrics.views > 0 || it.metrics.likes > 0 || it.metrics.comments > 0)));
+    } catch { /* bỏ qua */ }
+  }, [api]);
+  useEffect(() => {
+    let stop = false;
+    const refresh = async () => {
+      if (stop) return;
+      await refreshCapabilities();
+    };
+    void refresh();
+    const unsub = api?.museAccounts?.onChanged?.(() => { void refresh(); });
+    return () => { stop = true; unsub?.(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
+  // --- Đường bàn giao trong phòng: đo vị trí bàn làm việc sau mỗi lần vẽ ---
+  useLayoutEffect(() => {
+    const wrap = roomWrapRef.current;
+    if (!wrap || !roomOpen) return;
+    const rect = wrap.getBoundingClientRect();
+    const next: typeof lines = [];
+    for (const h of activeRoom.handoffs.slice(-8)) {
+      const from = wrap.querySelector(`[data-desk="${h.fromRoleId}"]`);
+      const to = wrap.querySelector(`[data-desk="${h.toRoleId}"]`);
+      if (!from || !to) continue;
+      const fr = (from as HTMLElement).getBoundingClientRect();
+      const tr = (to as HTMLElement).getBoundingClientRect();
+      next.push({
+        id: h.id,
+        x1: fr.left - rect.left + fr.width / 2,
+        y1: fr.top - rect.top + fr.height / 2,
+        x2: tr.left - rect.left + tr.width / 2,
+        y2: tr.top - rect.top + tr.height / 2,
+        label: h.title,
+        taskId: h.taskId
+      });
+    }
+    setLines(next);
+  }, [activeRoom.handoffs, roomOpen, zoom, activeRoom.tasks.length]);
+
+  // --- Chat với Trưởng phòng ---
   const messages: Message[] = project.agentMessages || [];
-  const work: Production | undefined = project.agentWork;
-  const scenes = (work?.sceneIds || []).map((id) => project.scenes.find((scene) => scene.id === id)).filter((scene) => scene !== undefined);
-  const imageReady = scenes.length > 0 && scenes.every((scene) => scene.imageApproved && (scene.imageUrl || scene.imageMediaId));
-  const clipsReady = scenes.length > 0 && scenes.every((scene) => scene.videoWorkName);
-  const activeJobs = project.quickJobs.filter((job) => !job.sceneId || scenes.some((scene) => scene.id === job.sceneId))
-    .filter((job) => ['queued', 'running', 'failed', 'interrupted'].includes(job.status));
-  const phase = work?.output ? 5 : clipsReady ? 4 : imageReady ? 3 : scenes.length ? 2 : work?.proposal ? 1 : 0;
 
-  function patchWork(id: string, apply: (job: Production) => Production) {
-    updateProjectById(project.id, (current) => current.agentWork?.id === id
-      ? { ...current, agentWork: apply(current.agentWork) } : current);
-  }
-
-  function append(message: Message) {
-    updateProjectById(project.id, (current) => ({
-      ...current, agentMessages: [...(current.agentMessages || []), message].slice(-100)
+  function appendChatLocal(text: string) {
+    updateProjectById(project.id, (cur) => ({
+      ...cur,
+      agentMessages: [...(cur.agentMessages || []), { role: 'user' as const, text }].slice(-100)
     }));
   }
 
-  async function send(text: string, production = false) {
+  function campaignInputFromForm(): CampaignPlanInput {
+    const chosen = projects.filter((p) => campProjects[p.id]);
+    const videos = (chosen.length ? chosen : [project]).map((p) => ({
+      projectId: p.id,
+      projectName: p.name,
+      title: p.product?.title || p.name,
+      sceneCount: p.scriptCfg?.sceneCount || 6,
+      aspectRatio: (p.scriptCfg?.aspectRatio || '9:16') as '9:16' | '16:9'
+    }));
+    return {
+      campaignTitle: campTitle.trim() || 'Chiến dịch mới',
+      goal: campGoal.trim(),
+      videos,
+      channels: Object.keys(campChannels).filter((c) => campChannels[c]),
+      useMasterSkill: campUseSkill
+    };
+  }
+
+  async function sendManager(text: string, mode: 'reply' | 'plan'): Promise<string> {
     const brief = text.trim();
-    if (!brief || busyRef.current) return '';
-    busyRef.current = true;
+    if (!brief || busy) return '';
     setBusy(true);
     setNotice('');
     setInput('');
-    const request: Message = { role: 'user', text: brief };
-    append(request);
-    const id = crypto.randomUUID();
-    if (production) updateProjectById(project.id, (current) => ({
-      ...current, agentWork: { id, brief, baseline: JSON.stringify(current.scenes) }
+    appendChatLocal(brief);
+    const now = new Date().toISOString();
+    if (mode === 'plan') {
+      const planInput = campaignInputFromForm();
+      const task: MarketingTask = {
+        id: `mkt-${Date.now()}-plan`,
+        projectId: project.id,
+        projectName: project.name,
+        roleId: 'manager',
+        kind: 'plan',
+        title: `Lập kế hoạch: ${planInput.campaignTitle}`,
+        detail: `Yêu cầu của anh: ${brief}\nKế hoạch: ${JSON.stringify(planInput)}`,
+        priority: 1,
+        dependsOn: [],
+        criteria: 'Kế hoạch liệt kê đủ việc theo từng vai trò, có phụ thuộc và tiêu chí hoàn thành.',
+        status: 'ready',
+        source: 'system',
+        createdAt: now,
+        updatedAt: now,
+        history: [{ at: now, note: 'Anh giao chiến dịch trong chat' }]
+      };
+      updateMarketingRoom((r) => ({ ...r, tasks: [...r.tasks, task] }));
+      setNotice('Đã giao Trưởng phòng lập kế hoạch — việc sẽ chạy qua nhà cung cấp AI của tab AI Agent.');
+    } else {
+      const task: MarketingTask = {
+        id: `mkt-${Date.now()}-reply`,
+        projectId: project.id,
+        projectName: project.name,
+        roleId: 'manager',
+        kind: 'manager-reply',
+        title: 'Trả lời trong chat',
+        detail: brief,
+        priority: 1,
+        dependsOn: [],
+        criteria: 'Trả lời đúng yêu cầu của anh bằng tiếng Việt.',
+        status: 'ready',
+        source: 'system',
+        createdAt: now,
+        updatedAt: now,
+        history: [{ at: now, note: 'Anh nhắn trong chat' }]
+      };
+      updateMarketingRoom((r) => ({ ...r, tasks: [...r.tasks, task] }));
+    }
+    setBusy(false);
+    return '';
+  }
+
+  function planFromTemplate() {
+    const planInput = campaignInputFromForm();
+    const built = buildCampaignPlan(planInput);
+    distributePlanTasks(ctx, built.tasks.filter((t) => t.kind !== 'plan'));
+    updateProjectById(project.id, (cur) => ({
+      ...cur,
+      agentMessages: [...(cur.agentMessages || []), {
+        role: 'assistant' as const,
+        text: `Em đã lập kế hoạch theo mẫu nội bộ (chưa qua agent):\n${built.summary}\nAnh có thể giao lại cho Trưởng phòng khi nhà cung cấp AI sẵn sàng.`
+      }].slice(-100)
     }));
-    const cfg = project.scriptCfg;
-    const cast = characters.filter((character) => (project.castCharacterIds || []).includes(character.id))
-      .map(({ id: characterId, name, appearance }) => ({ id: characterId, name, appearance }));
-    const context = production
-      ? JSON.stringify({
-          product: project.product.title, description: project.product.description, idea: cfg.generalIdea,
-          sceneCount: cfg.sceneCount, aspectRatio: cfg.aspectRatio, language: cfg.language, dialogue: cfg.hasDialogue,
-          hook: cfg.hookType, style: cfg.visualStyle, cast
-        })
-      : includeProject ? JSON.stringify({
-          name: project.name, product: project.product.title, scenes: project.scenes.map((scene) => ({
-            index: scene.index, visualPrompt: scene.visualPrompt, dialogue: scene.dialogue,
-            approved: scene.imageApproved, hasClip: !!scene.videoWorkName
-          }))
-        }) : '';
-    try {
-      const result = await api.agentChat({
-        model, role: production ? 'script' : 'coordinator',
-        messages: [...messages.slice(-14), { ...request, text: brief + (context ? '\nDữ liệu dự án: ' + context : '') }]
-      });
-      if (!result.ok) throw new Error(result.error);
-      if (production) {
-        const proposal = JSON.parse(result.text);
-        const checked = validateCreateScenesPayload(proposal, {
-          expectedAspectRatio: cfg.aspectRatio, hasDialogue: cfg.hasDialogue, validCharacterIds: cast.map((character) => character.id)
-        });
-        if (!checked.ok || checked.normalizedScenes?.length !== cfg.sceneCount) {
-          throw new Error(checked.errors.join(' · ') || 'Số cảnh trả về khác cấu hình dự án.');
-        }
-        patchWork(id, (task) => ({ ...task, proposal }));
-        append({ role: 'assistant', text: 'Kịch bản & Nội dung đã bàn giao ' + checked.normalizedScenes.length + ' cảnh. Mời anh duyệt tại bảng Tiến độ.' });
-        return 'Đã có kịch bản. Mời anh duyệt tại bảng Tiến độ.';
-      }
-      append({ role: 'assistant', text: result.text });
-      return result.text as string;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Không nhận được phản hồi.';
-      if (production) patchWork(id, (task) => ({ ...task, error: message }));
-      if (live.current) setNotice(message);
-      return '';
-    } finally {
-      busyRef.current = false;
-      if (live.current) setBusy(false);
-    }
+    addLog(`[Phòng Marketing] Đã lập kế hoạch theo mẫu: ${built.summary}`);
   }
 
-  const voice = useAgentCall(api, send, (state) => { if (live.current) setNotice(state); });
+  const voice = useAgentCall(api, (text) => sendManager(text, 'reply'), (state) => { if (live.current) setNotice(state); });
 
-  async function queue(kind: 'image' | 'video') {
-    try {
-      const targets = scenes.filter((scene) => kind === 'image' ? !scene.imageUrl && !scene.imageMediaId : !scene.videoWorkName);
-      const count = await queueMuseScenes(api, project, characters, targets, kind, updateProjectById);
-      setNotice(count ? 'Đã xếp hàng ' + count + ' cảnh.' : 'Không còn cảnh đủ điều kiện để xếp hàng.');
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Không xếp được hàng.');
-    }
+  // --- Thao tác trên việc đã chọn ---
+  function retryTask(task: MarketingTask) {
+    updateMarketingRoom((r) => ({
+      ...r,
+      tasks: r.tasks.map((t) => (t.id === task.id
+        ? { ...t, status: 'ready' as const, waitReason: undefined, blockedUntil: undefined, jobId: undefined, runId: undefined, jobIds: undefined, output: undefined, history: [...t.history, { at: new Date().toISOString(), note: 'Anh yêu cầu thử lại' }] }
+        : t))
+    }));
   }
 
-  const proposalScenes = (work?.proposal as { scenes?: Array<{ visualPrompt: string; dialogue: string }> } | undefined)?.scenes;
+  function approveAllImages(task: MarketingTask) {
+    if (!selectedProject) return;
+    const sceneIds = task.sceneIds?.length ? task.sceneIds : selectedProject.scenes.map((s) => s.id);
+    updateProjectById(task.projectId, (p) => ({
+      ...p,
+      scenes: p.scenes.map((s) => (sceneIds.includes(s.id) && (s.imageUrl || s.imageMediaId) ? { ...s, imageApproved: true, status: 'image_done' as const } : s))
+    }));
+    updateMarketingRoom((r) => completeTask(r, task.id, {
+      type: 'image', text: `Ảnh đã duyệt cho ${sceneIds.length} cảnh.`, source: 'system', at: new Date().toISOString()
+    }, 'Anh đã duyệt ảnh'));
+  }
+
+  function openSceneInStudio(task: MarketingTask, step: 'step3' | 'step4') {
+    const res = navigateToStep(step, task.projectId);
+    if (!res.ok) setNotice(res.reason || 'Không mở được Studio.');
+  }
+
+  const handoffsForSelected = selectedTask
+    ? activeRoom.handoffs.filter((h) => h.taskId === selectedTask.id)
+    : [];
+  const linkedJob = selectedTask && selectedProject
+    ? selectedProject.quickJobs.find((j) => j.id === selectedTask.jobId || selectedTask.jobIds?.includes(j.id))
+    : undefined;
+
+  const missingCaps = capabilities.filter((c) => c.state === 'missing');
+
   return (
     <div className="agent-workspace">
-      <aside className="agent-pane" aria-label="Tiến độ công việc">
-        <div className="row agent-heading"><h2>Tiến độ</h2><button className="btn" onClick={() => setActiveTab('step1')}>Về Studio</button></div>
-        <p>{project.name} · {phase}/5 bước</p>
-        {work ? <>
-          <p><strong>{work.brief}</strong></p>
-          {work.error && <p role="alert">{work.error}</p>}
-          <ol className="agent-steps">
-            {['Kịch bản', 'Duyệt kịch bản', 'Duyệt ảnh', 'Nhận clip', 'Xuất MP4'].map((label, index) => (
-              <li key={label}><span>{label}</span><strong>{phase > index ? 'Đã xong' : phase === index ? 'Đang chờ' : 'Chưa bắt đầu'}</strong></li>
-            ))}
-          </ol>
-          {proposalScenes && !work.sceneIds && <>
-            <details><summary>Xem kịch bản đề xuất</summary>{proposalScenes.map((scene, index) => <p key={index}>{index + 1}. {scene.visualPrompt}<br />{scene.dialogue}</p>)}</details>
-            <button className="btn btn-ruby" onClick={() => {
-              if (work.baseline !== undefined && work.baseline !== JSON.stringify(project.scenes)) {
-                setNotice('Danh sách cảnh đã thay đổi sau khi giao việc. Hãy dùng cảnh hiện tại hoặc lập lại kịch bản.');
-                return;
-              }
-              setPendingAiAction({ ...(work.proposal as object), targetProjectId: project.id, lockedProjectId: project.id, agentWorkId: work.id });
-            }}>Duyệt kịch bản</button>
-            {pendingAiAction?.agentWorkId === work.id && <div className="card agent-job">
-              <p>Áp dụng kịch bản cho {project.name}. {project.scenes.length > 0 ? 'Thao tác sẽ thay các cảnh hiện có.' : ''}</p>
-              <button className="btn btn-ruby" onClick={confirmAiAction}>Xác nhận áp dụng</button>
-              <button className="btn" onClick={() => setPendingAiAction(null)}>Hủy duyệt</button>
-            </div>}
-            <button className="btn" disabled={!project.scenes.length} onClick={() =>
-              patchWork(work.id, (job) => ({ ...job, sceneIds: project.scenes.map((scene) => scene.id) }))
-            }>Dùng các cảnh hiện tại</button>
-          </>}
-          {!work.proposal && !work.sceneIds && <button className="btn" disabled={!project.scenes.length}
-            onClick={() => patchWork(work.id, (job) => ({ ...job, sceneIds: project.scenes.map((scene) => scene.id) }))}>Dùng các cảnh hiện tại</button>}
-          {scenes.length > 0 && <div className="row">
-            <button className="btn" onClick={() => queue('image')}>Xếp hàng tạo ảnh</button>
-            <button className="btn" disabled={!imageReady} onClick={() => queue('video')}>Xếp hàng tạo clip</button>
-            <button className="btn" onClick={() => setActiveTab('step1')}>Mở cảnh để duyệt ảnh</button>
-          </div>}
-          {activeJobs.map((job) => <div className="card agent-job" key={job.id}>
-            <strong>{job.title}</strong><div>{job.stepText}</div>
-            <MuseJobActions job={job} imageMediaId={job.kind === 'video' ? scenes.find((scene) => scene.id === job.sceneId)?.imageMediaId : undefined} />
-          </div>)}
-          {clipsReady && <button className="btn" onClick={() => setMerge((value) => !value)}>{merge ? 'Đóng khung ghép' : 'Mở khung Ghép phim'}</button>}
-          {merge && clipsReady && <Step4MergeExportTab sceneIds={work.sceneIds} onExport={(path) => patchWork(work.id, (job) => ({ ...job, output: path }))} />}
-          {work.output && <button className="btn btn-ruby" onClick={() => api.openPath(work.output)}>Mở MP4</button>}
-        </> : <p>Giao một việc trong Chat để theo dõi các bước dựng video.</p>}
+      {/* ======================= TRÁI: Tiến độ + Bảng trực ======================= */}
+      <aside className="agent-pane mkt-left" aria-label="Tiến độ công việc">
+        <div className="row agent-heading">
+          <h2>Tiến độ</h2>
+          <select className="input" style={{ width: 150 }} aria-label="Chọn dự án" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
+            <option value="all">Tổng quan</option>
+            {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </div>
+
+        {pendingAiAction && (
+          <div className="card" style={{ borderColor: '#eab308', background: 'rgba(234, 179, 8, 0.08)' }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <strong style={{ color: '#eab308' }}>Xem trước thay đổi từ AI ({pendingAiAction.action}) — Dự án: {pendingAiAction.projectId || project.id}</strong>
+              <div className="row">
+                <button className="btn btn-yellow" onClick={confirmAiAction}>Xác nhận áp dụng</button>
+                <button className="btn" onClick={() => setPendingAiAction(null)}>Hủy bỏ</button>
+              </div>
+            </div>
+            <pre style={{ fontSize: 11.5, whiteSpace: 'pre-wrap', margin: 0, maxHeight: 120, overflow: 'auto' }}>
+              {JSON.stringify(pendingAiAction, null, 2)}
+            </pre>
+          </div>
+        )}
+
+        {missingCaps.length > 0 && (
+          <div className="card" style={{ borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.08)' }}>
+            <strong>Chức năng chưa nối được:</strong>
+            {missingCaps.map((c) => <p key={c.key} style={{ margin: '4px 0 0' }}>• {c.label} — {c.reason}</p>)}
+            <p style={{ margin: '4px 0 0', color: 'var(--muted)' }}>Việc cần chức năng này sẽ ở lại Sẵn sàng kèm lý do, không giả vờ đã chạy.</p>
+          </div>
+        )}
+
+        <div className="mkt-groups">
+          {(Object.keys(groups) as Array<keyof typeof groups>).map((status) => (
+            <details key={status} open={status === 'running' || status === 'waiting_approval'}>
+              <summary>{MARKETING_TASK_STATUS_LABEL[status]} ({groups[status].length})</summary>
+              {groups[status].map((t) => (
+                <button
+                  key={t.id}
+                  className={`mkt-task-card ${selectedTaskId === t.id ? 'selected' : ''}`}
+                  onClick={() => { setSelectedTaskId(t.id); setSelectedRoleId(t.roleId); }}
+                >
+                  <strong>{t.title}</strong>
+                  <span>{t.projectName} · {roleById(t.roleId)?.short || t.roleId} · {KIND_LABEL[t.kind] || t.kind}</span>
+                  {t.waitReason && <span className="mkt-wait">Lý do chờ: {t.waitReason}</span>}
+                  {t.output && <span className="mkt-out">Kết quả: {t.output.type === 'mp4' ? `MP4 — ${t.output.path || ''}` : (t.output.text || '').slice(0, 80)}</span>}
+                </button>
+              ))}
+              {groups[status].length === 0 && <p className="mkt-empty">Không có việc.</p>}
+            </details>
+          ))}
+        </div>
+
+        {/* Chi tiết việc đã chọn */}
+        {selectedTask && (
+          <div className="card mkt-detail">
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <strong>{selectedTask.title}</strong>
+              <button className="btn" onClick={() => setSelectedTaskId(null)}>Đóng</button>
+            </div>
+            <p>{selectedTask.projectName} · {roleById(selectedTask.roleId)?.name} · {MARKETING_TASK_STATUS_LABEL[selectedTask.status]} · Ưu tiên {selectedTask.priority}</p>
+            <p>{selectedTask.detail}</p>
+            <p><strong>Tiêu chí hoàn thành:</strong> {selectedTask.criteria}</p>
+            {selectedTask.jobId && <p><strong>Job video (lane Muse):</strong> {selectedTask.jobId}{selectedTask.runId ? ` · lần chạy ${selectedTask.runId}` : ''}</p>}
+            {selectedTask.output?.text && <details open><summary>Kết quả bàn giao</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{selectedTask.output.text}</pre></details>}
+            {selectedTask.output?.path && <button className="btn" onClick={() => api.openPath(selectedTask.output!.path!)}>Mở MP4</button>}
+            <details><summary>Lịch sử giao việc & bàn giao ({selectedTask.history.length})</summary>
+              {selectedTask.history.map((h, i) => <p key={i}>{new Date(h.at).toLocaleTimeString('vi-VN')} — {h.note}</p>)}
+              {handoffsForSelected.map((h) => <p key={h.id}>Bàn giao: {roleById(h.fromRoleId)?.short} → {roleById(h.toRoleId)?.short} — {h.content}</p>)}
+            </details>
+            <div className="row" style={{ flexWrap: 'wrap' }}>
+              {(selectedTask.kind === 'image' || selectedTask.kind === 'video') && (
+                <button className="btn" onClick={() => openSceneInStudio(selectedTask, 'step3')}>Mở cảnh trong Studio</button>
+              )}
+              {selectedTask.kind === 'image' && selectedTask.status === 'waiting_approval' && (
+                <button className="btn btn-success" onClick={() => approveAllImages(selectedTask)}>Duyệt tất cả ảnh</button>
+              )}
+              {selectedTask.kind === 'merge' && (
+                <button className="btn" onClick={() => {
+                  // Mở khung Ghép phim NGAY trong tab này (không chuyển tab,
+                  // nếu không khung sẽ bị gỡ). Chỉ đổi dự án đang chọn để
+                  // khung ghép dùng đúng dự án của việc.
+                  if (selectedTask.projectId !== project.id) setActiveProjectId(selectedTask.projectId);
+                  setMergeTaskId(mergeTaskId === selectedTask.id ? null : selectedTask.id);
+                }}>Mở khung Ghép phim</button>
+              )}
+              {selectedTask.kind === 'script' && selectedTask.status === 'waiting_approval' && (
+                <>
+                  <button className="btn btn-ruby" onClick={confirmAiAction}>Duyệt kịch bản</button>
+                  <input className="input" style={{ width: 220 }} placeholder="Lý do trả lại để sửa…" value={returnReason} onChange={(e) => setReturnReason(e.target.value)} />
+                  <button className="btn" disabled={!returnReason.trim()} onClick={() => {
+                    updateMarketingRoom((r) => returnTask(r, selectedTask.id, returnReason.trim(), selectedTask.criteria));
+                    setReturnReason('');
+                  }}>Trả lại để sửa</button>
+                </>
+              )}
+              {selectedTask.kind === 'publish-run' && selectedTask.status === 'ready' && (
+                <button className="btn btn-ruby" onClick={async () => {
+                  if (!selectedProject) return;
+                  const res = await runPublishTask(ctx, selectedProject, selectedTask);
+                  if (!res.ok) setNotice(res.error || 'Không đăng được.');
+                }}>Xác nhận đăng bài</button>
+              )}
+              {selectedTask.status === 'failed' && (
+                <button className="btn" onClick={() => retryTask(selectedTask)}>Thử lại</button>
+              )}
+              {['plan', 'manager-reply', 'research', 'brief', 'copy', 'script', 'creative-review', 'campaign-track', 'channel-draft', 'analytics'].includes(selectedTask.kind) && (
+                <>
+                  <textarea className="textarea" style={{ width: '100%', minHeight: 64 }} placeholder="Dán kết quả chữ (ghi rõ nguồn nạp tay)…" value={manualText} onChange={(e) => setManualText(e.target.value)} />
+                  <button className="btn" disabled={!manualText.trim()} onClick={() => {
+                    if (!selectedProject) return;
+                    const res = applyManualText(ctx, selectedProject, selectedTask, manualText);
+                    if (!res.ok) setNotice(res.error || 'Không nạp được.');
+                    else setManualText('');
+                  }}>Nạp kết quả chữ bằng tay</button>
+                </>
+              )}
+            </div>
+            {linkedJob && (
+              <div className="card agent-job">
+                <strong>{linkedJob.title}</strong><div>{linkedJob.stepText}</div>
+                <MuseJobActions job={linkedJob} imageMediaId={undefined} />
+              </div>
+            )}
+            {mergeTaskId === selectedTask.id && selectedTask.kind === 'merge' && selectedProject && (
+              <Step4MergeExportTab
+                sceneIds={selectedTask.sceneIds?.length ? selectedTask.sceneIds : undefined}
+                onExport={(path) => {
+                  updateMarketingRoom((r) => completeTask(r, selectedTask.id, {
+                    type: 'mp4', path, source: 'system', at: new Date().toISOString()
+                  }, 'Đã xuất MP4 từ Studio'));
+                  setMergeTaskId(null);
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Bảng trực 10 agent */}
+        <h3 style={{ marginTop: 14 }}>Bảng trực — 10 agent</h3>
+        {MARKETING_GROUPS.map((g) => (
+          <div key={g.id}>
+            <strong>{g.name}</strong>
+            {MARKETING_ROLES.filter((r) => r.group === g.id).map((role) => {
+              const status = agentStatus(activeRoom, role.id);
+              const agent = activeRoom.agents.find((a) => a.roleId === role.id);
+              const current = agent?.currentTaskId ? activeRoom.tasks.find((t) => t.id === agent.currentTaskId) : undefined;
+              return (
+                <div key={role.id} className={`mkt-roster-row ${selectedRoleId === role.id ? 'selected' : ''}`} onClick={() => setSelectedRoleId(role.id)}>
+                  <div>
+                    <strong>{role.name}</strong>
+                    <div className="mkt-muted">{current ? `Đang làm: ${current.title}` : 'Chưa có việc đang làm'}</div>
+                  </div>
+                  <div className="row">
+                    <span className={`mkt-chip mkt-${status}`}>{AGENT_STATUS_LABEL[status]}</span>
+                    <button className="btn" onClick={(e) => {
+                      e.stopPropagation();
+                      updateMarketingRoom((r) => setAgentAccepting(r, role.id, !agent?.accepting));
+                    }}>{agent?.accepting ? 'Tạm nghỉ' : 'Bật nhận việc'}</button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ))}
       </aside>
-      {room && <section className="agent-pane agent-room" aria-label="Phòng làm việc">
-        <div className="row agent-heading"><h2>Phòng làm việc</h2><button className="btn" onClick={() => setRoom(false)}>Thu gọn</button></div>
-        <article><strong>Điều phối</strong><p>{work ? 'Đang theo dõi bước ' + Math.min(phase + 1, 5) : 'Chờ giao việc'}</p></article>
-        <span aria-hidden="true">↓</span>
-        <article><strong>Kịch bản & Nội dung</strong><p>{busy && work && !work.proposal ? 'Đang lập kịch bản' : work?.proposal ? 'Đã bàn giao kịch bản' : 'Chờ yêu cầu'}</p></article>
-        <span aria-hidden="true">↓</span>
-        <article><strong>Sản xuất & Hậu kỳ</strong><p>{work?.output ? 'Đã bàn giao MP4' : activeJobs.length ? activeJobs[0].stepText : imageReady ? 'Sẵn sàng tạo clip' : 'Chờ kịch bản hoặc ảnh duyệt'}</p></article>
-      </section>}
-      <section className="agent-pane agent-chat" aria-label="Chat Agent">
-        <div className="row agent-heading"><h2>Chat Điều phối</h2>{!room && <button className="btn" onClick={() => setRoom(true)}>Mở phòng làm việc</button>}</div>
-        <details><summary>Kết nối OpenAI</summary>
+
+      {/* ======================= GIỮA: Phòng làm việc 2.5D ======================= */}
+      {roomOpen && (
+        <section className="agent-pane agent-room mkt-room" aria-label="Phòng làm việc">
+          <div className="row agent-heading">
+            <h2>Phòng Marketing</h2>
+            <div className="row">
+              <button className="btn" onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.1).toFixed(2)))}>Thu nhỏ</button>
+              <span>{Math.round(zoom * 100)}%</span>
+              <button className="btn" onClick={() => setZoom((z) => Math.min(1.4, +(z + 0.1).toFixed(2)))}>Phóng to</button>
+              <button className="btn" onClick={() => setRoomOpen(false)}>Thu gọn</button>
+            </div>
+          </div>
+          <div className="mkt-room-scroll">
+            <div ref={roomWrapRef} className="mkt-room-inner" style={{ zoom }}>
+              <svg className="mkt-lines" aria-hidden="true">
+                <defs>
+                  <marker id="mkt-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                    <path d="M0,0 L8,4 L0,8 z" fill="#eab308" />
+                  </marker>
+                </defs>
+                {lines.map((l) => (
+                  <g key={l.id} onClick={() => setSelectedTaskId(l.taskId)} style={{ cursor: 'pointer' }}>
+                    <line x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} stroke="transparent" strokeWidth={14} />
+                    <line x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} stroke="#eab308" strokeWidth={2} markerEnd="url(#mkt-arrow)" strokeDasharray="6 3" />
+                    <text x={(l.x1 + l.x2) / 2} y={(l.y1 + l.y2) / 2 - 6} className="mkt-line-label">{l.label.length > 28 ? l.label.slice(0, 28) + '…' : l.label}</text>
+                  </g>
+                ))}
+              </svg>
+              <div className="mkt-desk-row mkt-desk-lead">
+                {MARKETING_ROLES.filter((r) => r.group === 'lead').map((role) => (
+                  <DeskCard key={role.id} roleId={role.id} room={activeRoom} selected={selectedRoleId === role.id} onSelect={() => setSelectedRoleId(role.id)} />
+                ))}
+              </div>
+              <div className="mkt-desk-groups">
+                {MARKETING_GROUPS.filter((g) => g.id !== 'lead').map((g) => (
+                  <div key={g.id} className="mkt-desk-cluster">
+                    <strong>{g.name}</strong>
+                    {MARKETING_ROLES.filter((r) => r.group === g.id).map((role) => (
+                      <DeskCard key={role.id} roleId={role.id} room={activeRoom} selected={selectedRoleId === role.id} onSelect={() => setSelectedRoleId(role.id)} />
+                    ))}
+                  </div>
+                ))}
+              </div>
+              <p className="mkt-muted">Đường nối là bàn giao thật giữa các agent (mới nhất {Math.min(activeRoom.handoffs.length, 8)}). Bấm vào agent, thẻ việc hoặc đường nối để xem chi tiết.</p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ======================= PHẢI: Chat Trưởng phòng ======================= */}
+      <section className="agent-pane agent-chat" aria-label="Chat Trưởng phòng">
+        <div className="row agent-heading">
+          <h2>Chat Trưởng phòng</h2>
+          {!roomOpen && <button className="btn" onClick={() => setRoomOpen(true)}>Mở phòng làm việc</button>}
+        </div>
+        <details>
+          <summary>Giao chiến dịch mới</summary>
+          <label>Tiêu đề chiến dịch <input className="input" value={campTitle} onChange={(e) => setCampTitle(e.target.value)} placeholder="VD: Ra mắt bộ nỉ PLN" /></label>
+          <label>Mục tiêu <input className="input" value={campGoal} onChange={(e) => setCampGoal(e.target.value)} placeholder="VD: 2 video review, mỗi video 6 cảnh" /></label>
+          <div>
+            <strong>Video trong chiến dịch:</strong>
+            {projects.map((p) => (
+              <label key={p.id} className="row" style={{ cursor: 'pointer' }}>
+                <input type="checkbox" checked={!!campProjects[p.id]} onChange={(e) => setCampProjects((prev) => ({ ...prev, [p.id]: e.target.checked }))} />
+                <span>{p.name} ({p.product?.title || 'chưa đặt tên sản phẩm'}) — {p.scriptCfg?.sceneCount || 6} cảnh, {p.scriptCfg?.aspectRatio || '9:16'}</span>
+              </label>
+            ))}
+          </div>
+          <div>
+            <strong>Kênh:</strong>
+            {['TikTok', 'Facebook', 'YouTube'].map((c) => (
+              <label key={c} className="row" style={{ cursor: 'pointer', display: 'inline-flex', marginRight: 12 }}>
+                <input type="checkbox" checked={!!campChannels[c]} onChange={(e) => setCampChannels((prev) => ({ ...prev, [c]: e.target.checked }))} />
+                <span>{c}</span>
+              </label>
+            ))}
+          </div>
+          <label className="row" style={{ cursor: 'pointer' }}>
+            <input type="checkbox" checked={campUseSkill} onChange={(e) => setCampUseSkill(e.target.checked)} />
+            <span>Dùng skill video_production_master khi viết kịch bản</span>
+          </label>
+          <div className="row">
+            <button className="btn btn-ruby" disabled={busy} onClick={() => { void sendManager(`Giao chiến dịch "${campTitle.trim() || 'Chiến dịch mới'}" — mục tiêu: ${campGoal.trim() || '(chưa ghi)'}.`, 'plan'); }}>Giao chiến dịch cho Trưởng phòng</button>
+            <button className="btn" disabled={busy} onClick={planFromTemplate}>Lập kế hoạch theo mẫu</button>
+          </div>
+          <p className="mkt-muted">“Lập kế hoạch theo mẫu” dùng mẫu nội bộ có sẵn (ghi rõ nguồn mẫu), không qua nhà cung cấp AI — dùng khi chưa cấu hình khóa.</p>
+        </details>
+        <details><summary>Kết nối OpenAI (nhà cung cấp AI của tab — việc agent + gọi thoại chép lời)</summary>
           <label>Mô hình <input className="input" aria-label="Mô hình" value={model} onChange={(event) => setModel(event.target.value)} /></label>
           <input className="input" type="password" aria-label="Khóa OpenAI" placeholder="Khóa OpenAI" value={key} onChange={(event) => setKey(event.target.value)} />
           <button className="btn" onClick={async () => {
@@ -196,25 +652,26 @@ export default function AgentWorkspace() {
             await api.store.set('agent:model', model.trim());
             setKey('');
             setNotice('Đã lưu cấu hình.');
+            void refreshCapabilities();
           }}>Lưu cấu hình</button>
+          <p className="mkt-muted">Việc chữ của agent chạy qua khóa này. Ảnh/clip vẫn qua lane Muse làm video (tài khoản Muse riêng, không dùng cho agent).</p>
         </details>
         <div className="agent-messages" aria-live="polite">{messages.map((message, index) => (
           <div className={message.role === 'user' ? 'agent-message agent-user' : 'agent-message'} key={index}>
-            <strong>{message.role === 'user' ? 'Anh' : 'Điều phối'}</strong><p>{message.text}</p>
+            <strong>{message.role === 'user' ? 'Anh' : 'Trưởng phòng'}</strong><p>{message.text}</p>
           </div>
         ))}</div>
         <div className="agent-composer">
-          <label><input type="checkbox" checked={includeProject} onChange={(event) => setIncludeProject(event.target.checked)} /> Gửi kèm nội dung dự án</label>
-          <textarea className="textarea" aria-label="Nhập yêu cầu" placeholder="Nhập yêu cầu hoặc giao việc…" value={input} onChange={(event) => setInput(event.target.value)}
+          <textarea className="textarea" aria-label="Nhập yêu cầu" placeholder="Nhập yêu cầu bằng tiếng Việt… (VD: Làm chiến dịch 2 video cho 2 dự án)" value={input} onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault();
-                if (!voice.active) void send(input);
+                if (!voice.active) void sendManager(input, 'reply');
               }
             }} />
           <div className="row">
-            <button className="btn" disabled={busy || !input.trim() || voice.active} onClick={() => send(input)}>Gửi</button>
-            <button className="btn btn-ruby" disabled={busy || !input.trim() || voice.active} onClick={() => send(input, true)}>Giao việc dựng video</button>
+            <button className="btn" disabled={busy || !input.trim() || voice.active} onClick={() => sendManager(input, 'reply')}>Gửi</button>
+            <button className="btn btn-ruby" disabled={busy || !input.trim() || voice.active} onClick={() => { void sendManager(input, 'plan'); }}>Giao chiến dịch</button>
             {voice.active
               ? <><button className="btn" onClick={voice.toggleMute}>{voice.muted ? 'Bật mic' : 'Tắt mic'}</button><button className="btn btn-danger" onClick={voice.stop}>Kết thúc gọi</button></>
               : <button className="btn" disabled={busy} onClick={voice.start}>Bắt đầu gọi</button>}
@@ -223,5 +680,41 @@ export default function AgentWorkspace() {
         </div>
       </section>
     </div>
+  );
+}
+
+/** Đối chiếu tiến độ media của việc đang chạy với cảnh thật của dự án:
+ * ảnh về đủ → Chờ duyệt (giải phóng agent); clip về đủ → Hoàn tất.
+ * Trả về đúng room cũ khi không có gì đổi (để khỏi render thừa). */
+function deriveMediaProgress(room: any, projects: ProjectData[]): any {
+  let next = room;
+  for (const t of room.tasks) {
+    if (t.status !== 'running') continue;
+    const taskProject = projects.find((p) => p.id === t.projectId);
+    if (!taskProject) continue;
+    const scenes = (t.sceneIds?.length ? taskProject.scenes.filter((s) => t.sceneIds!.includes(s.id)) : taskProject.scenes);
+    if (t.kind === 'image' && scenes.length > 0 && scenes.every((s) => s.imageUrl || s.imageMediaId)) {
+      next = setTaskWaitingApproval(next, t.id, `Ảnh đã về đủ ${scenes.length}/${scenes.length} cảnh — chờ duyệt.`);
+    } else if (t.kind === 'video' && scenes.length > 0 && scenes.every((s) => s.videoWorkName)) {
+      next = completeTask(next, t.id, {
+        type: 'clip', text: `Clip đã về đủ ${scenes.length}/${scenes.length} cảnh.`, source: 'muse', at: new Date().toISOString()
+      }, 'Clip đã về đủ');
+    }
+  }
+  return next;
+}
+
+function DeskCard({ roleId, room, selected, onSelect }: { roleId: string; room: any; selected: boolean; onSelect: () => void }) {
+  const role = roleById(roleId)!;
+  const status = agentStatus(room, roleId);
+  const agent = room.agents.find((a: any) => a.roleId === roleId);
+  const current = agent?.currentTaskId ? room.tasks.find((t: any) => t.id === agent.currentTaskId) : undefined;
+  return (
+    <article data-desk={roleId} className={`mkt-desk ${selected ? 'selected' : ''}`} onClick={onSelect}>
+      <strong>{role.short}</strong>
+      <div className="mkt-muted">{role.name}</div>
+      <span className={`mkt-chip mkt-${status}`}>{AGENT_STATUS_LABEL[status]}</span>
+      <p>{current ? current.title : status === 'paused' ? 'Tạm nghỉ' : 'Chờ giao việc'}</p>
+    </article>
   );
 }
