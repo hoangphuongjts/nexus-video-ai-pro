@@ -1,0 +1,47 @@
+# Đối chiếu Nexus Video AI Pro với VANZO MUSE PRO 1.4.29
+
+> Tài liệu này ghi lại các lần đối chiếu trước và việc cần thực hiện. Xem [mốc bàn giao hiện tại](README.md) để biết phần đã cập nhật và tình trạng kiểm thử. Tệp cài, video thử và nhật ký nội bộ được nhắc đến là bằng chứng lưu ở máy thực hiện.
+
+
+**Kết luận.** Nexus đã có nền dựng và xuất video tốt. Luồng nạp clip, mở đúng Ghép phim, khôi phục hai dự án và xuất từ giao diện dev đã có bằng chứng. Khoảng cách lớn nhất với quy trình Vanzo thể hiện trong bộ cài là khâu **tạo kịch bản → tạo ảnh → tạo video → tự ghép và lưu từng sản phẩm**. Nexus hiện làm được từng đoạn của quy trình. Một số nút dùng tên của cả quy trình nhưng handler chỉ tạo bản nháp hoặc đổi màn hình.
+
+## Phạm vi và mức xác minh
+
+- **Vanzo:** giải nén tệp 1.4.29 trong ZIP ở thư mục Nexus, đọc thông tin phiên bản và nội dung renderer đóng gói. SHA-256 tệp EXE là `C87B51317AFBCFB913FAB939B639B2913F58EEDAC93D7456A899E908AF745753`. Các mục Vanzo dưới đây được nhận diện từ nhãn, hướng dẫn trong bundle và cấu trúc tệp. Chưa cài, chạy giao diện Vanzo hoặc xác minh kết quả từ dịch vụ thật. ZIP dùng để đối chiếu
+- **Nexus:** đọc handler và module đang được dùng, chạy TypeScript và bộ test sẵn có, đối chiếu ảnh Antigravity và giải mã hai MP4 dev. Không build bộ cài trong đợt này. [Bộ test](../../tests/acceptance.test.js) · Ảnh Ghép phim của Nexus
+
+## 1. Giống và khác về tính năng
+
+| Hạng mục | Vanzo 1.4.29 thể hiện trong bundle | Nexus hiện tại và việc cần làm |
+|---|---|---|
+| **Tổ chức công việc** | Có dự án và ba luồng Làm nhanh, Chi tiết, Sao chép ý tưởng. Có hướng dẫn chạy tiếp dự án và lưu mẫu cài đặt. | Cùng ba luồng, có lưu dự án và clip, mở lại có bằng chứng dev. Cần thêm **mẫu cấu hình có tên** và trạng thái từng chặng để chạy tiếp từ phần còn thiếu. |
+| **Lập kịch bản** | Có prompt theo mẫu review, POV, TVC, phân bổ thoại, kiểm tra phản hồi JSON và hướng dẫn thử lại. | Studio hiện sinh lời thoại mẫu cục bộ. AI Hub đã có nhập JSON và xem trước. Nối nút **Lập kịch bản AI** vào cùng hợp đồng có schema và dự án đích, giữ **Tạo bản nháp** là thao tác riêng. Kiểm tra đầu ra đủ cảnh, thoại và thời lượng dự kiến, rồi cho duyệt. [Handler kịch bản](../../src/renderer/modules/workflow/DetailStudioView.tsx) |
+| **Ảnh cảnh, ảnh nhân vật và video từ ảnh** | Có nhãn tạo ảnh AI chân dung, tạo tất cả ảnh, duyệt ảnh, tạo video hàng loạt và dùng ảnh đầu cảnh làm tham chiếu. Có chỉ dẫn giữ mặt, sản phẩm và bối cảnh. | Hồ sơ nhân vật Nexus sinh mô tả và seed, chưa tạo ảnh. Studio có nạp ảnh/clip, duyệt và gửi prompt theo cảnh. Hai nút **Tạo ảnh tất cả cảnh** và **Tạo video tất cả cảnh** hiện chỉ mở danh sách cảnh. Thêm tác vụ `generate-image` và `generate-video` nhận/trả media đúng loại. Gắn ảnh duyệt vào yêu cầu video theo khả năng thật của provider và có chế độ nạp kết quả thủ công nếu thiếu API. [Nút Studio](../../src/renderer/modules/workflow/DetailStudioView.tsx) · [Hồ sơ nhân vật](../../src/renderer/components/CharacterLibraryModal.tsx) |
+| **Tự động tạo và Làm nhanh** | Nhãn mô tả nhập link sản phẩm, viết kịch bản, tạo cảnh, ghép và tự lưu video kèm caption. Có chạy tiếp và đổi tài khoản khi bận hoặc hết lượt. | **Tự động tạo** chỉ gọi hàm tạo kịch bản mẫu. Làm nhanh đã có hàng đợi hai lane và xử lý clip chờ gán, nhưng chưa thấy một batch tự hoàn thành toàn bộ kịch bản, ảnh, clip, ghép, caption và lưu. Tạo một luồng theo từng sản phẩm/biến thể, mỗi chặng ghi đầu ra và có thể chạy lại riêng. [Tự động tạo](../../src/renderer/modules/workflow/DetailStudioView.tsx) · [Làm nhanh](../../src/renderer/modules/workflow/QuickModeTab.tsx) |
+| **Sao chép ý tưởng** | Nội dung đóng gói mô tả phân tích video mẫu theo hook, nhịp cảnh, lời và thời điểm sản phẩm xuất hiện, rồi tạo biến thể theo sản phẩm/bối cảnh. | Handler đang dùng bộ hẹn giờ và mẫu câu cố định. Cần lấy transcript và khung hình đại diện từ video mẫu, chạy phân tích có cấu trúc, cho duyệt và chỉ sau đó sinh bản chuyển thể. Lưu `mediaId` và dựng lại URL xem trước khi mở app. Hiện code lưu cả URL `blob:` của phiên cũ và đọc URL đó để hiển thị. [Luồng video mẫu](../../src/renderer/modules/workflow/CloneIdeaTab.tsx) · [Handler phân tích](../../src/renderer/modules/workflow/CloneIdeaTab.tsx) |
+| **Tài khoản và nhà cung cấp** | Có nhãn thêm tài khoản Muse/Google, chọn Muse/Veo, cho phép nhận việc, xử lý hết lượt và thử lại. | Nexus có hai lane, IPC mở Flow và cài đặt proxy. Cần giao diện quản lý tài khoản và chọn provider theo dự án, tình trạng phiên, trạng thái rảnh/bận và lỗi có thể xử lý. Tích hợp theo API/quyền thực tế và dùng giới hạn do provider thông báo. Cửa sổ hoặc tùy chọn Veo xuất hiện trên app chỉ là bước thiết lập, còn cần test có clip trả về. [Muse lane](../../src/main/modules/automation/MuseLaneModule.ts) · [Cài đặt](../../src/renderer/modules/settings/ProxySettingsTab.tsx) |
+| **Ghép, xuất và gói bàn giao** | Có nhãn nhạc, phụ đề, logo, CTA, ảnh bìa TikTok, tự lưu MP4 kèm caption/ảnh bìa và thư mục con theo dự án. Bundle cũng nhắc Poster và Bộ video sản phẩm, chưa xác minh mức hoàn thiện. | Nexus đã xuất MP4 hai tỷ lệ từ UI dev, có giọng đọc, phụ đề, logo, CTA, AAC 48 kHz và đo độ lớn âm thanh. Bổ sung tạo/chọn ảnh bìa, xuất kèm caption và nhóm tệp theo dự án. Lưu Voice ID theo dự án để B không đổi giọng của A khi dùng chung provider. Tách Poster và bộ video thành giai đoạn sau, sau khi luồng cơ bản ổn định. [Ghép và xuất](../../src/renderer/modules/workflow/Step4MergeExportTab.tsx) · [Cách chọn giọng hiện tại](../../src/renderer/components/VoiceLibraryModal.tsx) |
+
+**Phần Nexus đã có nên giữ lại:** AI Hub với `video_production_master` và bước duyệt JSON, AutoVideo chép lời/chuyển thể, hàng đợi xuất bản, hai profile âm thanh và kho video. Các tích hợp cần tài khoản ngoài vẫn phải thử theo từng nhà cung cấp. Phạm vi đối chiếu Vanzo hiện tại chưa đủ để kết luận Vanzo có hay thiếu các module này.
+
+## 2. Giao diện Nexus nên triển khai
+
+Nexus đã có thanh dự án, cột cấu hình, bốn bước và vùng nội dung bên phải. Ảnh dev cho thấy khi số tab tăng, thanh đầu bị xuống hàng cùng các nút tiện ích. Trong Ghép phim, người dùng vẫn nhìn thấy nhiều thao tác cấu hình dàn trải. Vấn đề cấp bách hơn là nhãn **Tự động tạo**, **Tạo ảnh tất cả cảnh** và **Tạo video tất cả cảnh** hứa hành động mà handler chưa thực hiện.
+
+- **Thanh dự án một hàng.** Hiện tên, tỷ lệ, tiến độ và trạng thái lưu của dự án đang mở. Dùng cuộn ngang hoặc menu danh sách khi nhiều tab. Chuyển AI Hub, Đăng bài và Cài đặt vào một khu tiện ích có tên rõ.
+- **Studio theo bốn bước với nhận diện Nexus.** Cột trái là tư liệu và thiết lập. Vùng chính là bảng cảnh có thumbnail, lời thoại, trạng thái ảnh/video và thao tác Duyệt, Tạo lại, Nạp clip. Dòng trên cùng hiển thị bước đang mở và một hành động chính. Dùng màu đỏ ruby từ icon Nexus cho nút chính, màu riêng cho trạng thái chờ, lỗi và hoàn tất.
+- **Hàng đợi riêng.** Một bảng có sản phẩm, biến thể, dự án, chặng hiện tại, lane và lý do chờ/lỗi. Hiện **Chờ lane**, **Cần đăng nhập**, **Chờ người duyệt**, **Đang ghép**, **Đã xuất** theo sự kiện có thật. Cho chạy lại chặng lỗi và mở đúng tài sản đầu ra.
+- **Ghép phim hiển thị rõ đầu vào và đầu ra.** Trước khi bấm xuất, hiện dự án, thứ tự clip, tỷ lệ, giọng và vị trí lưu. Sau khi hoàn tất, hiện tệp mở được, thư mục lưu và các tệp đi kèm. Nên gom tùy chọn ít dùng vào phần nâng cao.
+- **Tài sản còn thiếu phải thấy được.** Hiện ảnh/video chưa nạp, cảnh chưa duyệt và provider chưa cấu hình ngay ở vị trí người dùng cần thao tác. Trong giai đoạn chưa nối xong, đổi nhãn các nút chỉ điều hướng thành **Mở danh sách cảnh** hoặc ghi rõ **Bản nháp**. Cách này giúp nghiệm thu đúng hành vi từng nút.
+
+## 3. Thứ tự triển khai và tiêu chí nghiệm thu
+
+| Ưu tiên | Phần cần code | Điều kiện đạt trên bản dev |
+|---|---|---|
+| **P0 · An toàn dữ liệu** | Dùng `runId` hoặc mã kết quả đã gắn với lần chạy; hoàn thiện trạng thái chờ gán; lưu `voiceId` theo dự án. | Thử lại một job rồi cho clip cũ chỉ có `jobId` đến muộn; lần mới vẫn chạy. Hai dự án cùng provider giữ hai giọng khác nhau sau khi mở lại. |
+| **P1 · Studio thật** | Kịch bản có schema, tạo/duyệt ảnh, tạo/nạp clip theo cảnh, kết nối bốn bước với hàng đợi và MediaStore. | Bốn bước từ giao diện tạo hoặc nhận đúng đầu ra. Bấm tạo tất cả ảnh/video thực sự xếp hàng các cảnh hợp lệ. Xuất một MP4 chỉ từ luồng UI. |
+| **P2 · Làm nhanh đầu cuối** | Một quy trình có thể tiếp tục theo sản phẩm/biến thể từ kịch bản tới MP4, caption và kho. Trạng thái giữa các chặng được lưu. | Hai sản phẩm, bốn job, hai lane. Có một job lỗi và chạy lại thành công. Kiểm tra tất cả MP4/caption đúng dự án, mở lại khi còn job chờ. |
+| **P3 · Phân tích mẫu và gói nội dung** | Khôi phục preview từ media lưu, phân tích transcript và khung hình, ra kịch bản chuyển thể, thêm ảnh bìa và mẫu cài đặt. | Hai video mẫu khác nhịp và hook phải cho phân tích tương ứng. Preview mở được sau khởi động lại. Xuất ra MP4, ảnh bìa và caption đọc được. |
+| **P4 · Nhà cung cấp và giao diện** | Màn hình tài khoản/provider riêng, quản lý phiên, ảnh/video adapter được cấp quyền, UI nhất quán và kiểm thử từng nút. | Toàn bộ nút có phản hồi đúng hoặc lý do vô hiệu hóa rõ. Test ở 1100 px và 1380 px, cả hai tỷ lệ video, nhiều tab và lỗi provider giả lập. Chạy thật với tài khoản thử nghiệm khi có quyền. |
+
+**Phạm vi vòng tiếp theo nên chốt:** P0 và P1 trên bản dev. Kết quả quan trọng là từ một sản phẩm có thể đi trọn Studio đến một MP4. Khi đó các nút và trạng thái của Làm nhanh sẽ dùng lại cùng quy trình, tránh phải xây một cơ chế riêng cho mỗi chế độ.

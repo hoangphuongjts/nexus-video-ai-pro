@@ -5,6 +5,13 @@
 
 ---
 
+## Tài liệu chung cho Muse, Antigravity và Codex
+
+Bắt đầu ở [hồ sơ bàn giao Nexus–Vanzo](docs/nexus-vanzo/README.md). Trang này dẫn đến báo cáo đánh giá, bản đối chiếu Vanzo 1.4.29, ảnh minh họa và prompt AI Agent/dựng video. Dùng phần **Mốc hiện tại** để phân biệt kết quả đã kiểm thử với phát hiện lịch sử. Khi bàn giao, ghi commit, lệnh kiểm thử và các ca còn chờ tài khoản thật.
+
+---
+
+
 ## 📋 Tổng quan dự án
 
 | Mục | Thông tin |
