@@ -7,7 +7,8 @@ export interface MuseAccountItem {
   name: string;
   partition: string;
   enabled: boolean;
-  maxConcurrent: number;
+  maxConcurrent: number | null;
+  activeJobCount?: number;
   status: 'unchecked' | 'need_login' | 'ready' | 'busy' | 'quota' | 'error' | 'paused';
   todayCount: number;
   lastError?: string;
@@ -30,7 +31,7 @@ export default function MuseAccountDrawer() {
   const api = (window as any).api;
 
   const [accounts, setAccounts] = useState<MuseAccountItem[]>([]);
-  const [globalConc, setGlobalConc] = useState(2);
+  const [globalConc, setGlobalConc] = useState<number | null>(2);
   const [activeRunning, setActiveRunning] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
   const [search, setSearch] = useState('');
@@ -44,7 +45,7 @@ export default function MuseAccountDrawer() {
   const applyState = (st: any) => {
     if (!st) return;
     if (Array.isArray(st.accounts)) setAccounts(st.accounts);
-    if (typeof st.globalConcurrency === 'number') setGlobalConc(st.globalConcurrency);
+    if (st.globalConcurrency === null || typeof st.globalConcurrency === 'number') setGlobalConc(st.globalConcurrency);
     if (typeof st.activeRunningCount === 'number') setActiveRunning(st.activeRunningCount);
     if (typeof st.queuedCount === 'number') setQueuedCount(st.queuedCount);
   };
@@ -80,6 +81,19 @@ export default function MuseAccountDrawer() {
     }
   };
 
+  const saveLimit = async (id: string | null, value: string) => {
+    const limit = value.trim() ? Number(value) : null;
+    const result = id ? await api.museAccounts.update(id, { maxConcurrent: limit }) : await api.museAccounts.setConcurrency(limit);
+    if (!result.ok) addLog(result.error || 'Không lưu được cấu hình chạy.', 'error');
+    if (result.state) applyState(result.state);
+  };
+
+  async function recheckPaused() {
+    for (const account of accounts.filter((item) => ['error', 'quota', 'need_login', 'paused'].includes(item.status))) {
+      await handleCheck(account.id);
+    }
+  }
+
   const handleOpenSession = async (acc: MuseAccountItem) => {
     await api?.museEnsure?.(acc.id);
     await api?.museShow?.(acc.id, true);
@@ -103,7 +117,7 @@ export default function MuseAccountDrawer() {
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => setShowMuseAccountDrawer(false)}>
+    <div className="modal-backdrop" style={{ justifyContent: 'flex-end' }} onClick={() => setShowMuseAccountDrawer(false)}>
       <div
         className="modal-card"
         style={{ width: 780, maxHeight: '88vh', overflowY: 'auto', borderColor: '#e11d48' }}
@@ -112,7 +126,7 @@ export default function MuseAccountDrawer() {
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
           <div>
             <div style={{ fontSize: 15, fontWeight: 800, color: '#fda4af' }}>
-              TÀI KHOẢN MUSE ({readyCount}/{accounts.length}) • Đang chạy {activeRunning}/{globalConc} • Chờ {queuedCount}
+              TÀI KHOẢN MUSE ({readyCount}/{accounts.length}) • Đang chạy {activeRunning}/{globalConc ?? '∞'} • Chờ {queuedCount}
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
               Mỗi hồ sơ giữ phiên Electron partition bền vững riêng (giữ nguyên lane-1, lane-2 cũ).
@@ -132,22 +146,14 @@ export default function MuseAccountDrawer() {
           <div className="grid-2" style={{ gap: 10, marginBottom: 8 }}>
             <div>
               <label className="label" style={{ fontSize: 11 }}>Tổng việc chạy cùng lúc (toàn hệ thống)</label>
-              <select
-                className="select"
-                value={globalConc}
-                onChange={async (e) => {
-                  const res = await api?.museAccounts?.setConcurrency?.(Number(e.target.value));
-                  if (res?.state) applyState(res.state);
-                }}
-              >
-                {[1, 2, 3, 4, 6, 8].map((n) => (
-                  <option key={n} value={n}>{n} việc cùng lúc {n === 2 ? '(mặc định)' : n === 3 ? '(nên dùng 8GB RAM)' : ''}</option>
-                ))}
-              </select>
+              <input key={String(globalConc)} className="input" type="text" inputMode="numeric" aria-label="Tổng việc chạy cùng lúc"
+                defaultValue={globalConc ?? ''} placeholder="Không giới hạn" onBlur={(event) => void saveLimit(null, event.target.value)} />
+              <small>Để trống nếu không giới hạn.</small>
             </div>
             <div>
               <label className="label" style={{ fontSize: 11 }}>Tìm hồ sơ</label>
               <input className="input" placeholder="Tìm theo tên tài khoản..." value={search} onChange={(e) => setSearch(e.target.value)} />
+              <button className="btn" disabled={!!checkingId} onClick={() => void recheckPaused()}>Rà soát tài khoản tạm dừng</button>
             </div>
           </div>
           <div className="row" style={{ gap: 8 }}>
@@ -193,7 +199,10 @@ export default function MuseAccountDrawer() {
                       </strong>
                     )}
                     <span className={`badge ${badge.cls}`}>{badge.label}</span>
-                    <span style={{ fontSize: 11, color: 'var(--muted)' }}>• hôm nay {acc.todayCount} việc</span>
+                    <span style={{ fontSize: 11, color: 'var(--muted)' }}>• đang chạy {acc.activeJobCount || 0}</span>
+                    <label>Mỗi tài khoản tối đa <input key={String(acc.maxConcurrent)} className="input" type="text"
+                      inputMode="numeric" style={{ width: 120 }} aria-label={'Số việc tối đa của ' + acc.name}
+                      defaultValue={acc.maxConcurrent ?? ''} placeholder="Không giới hạn" onBlur={(event) => void saveLimit(acc.id, event.target.value)} /></label>
                   </div>
 
                   <div className="row" style={{ gap: 6 }}>
@@ -211,6 +220,14 @@ export default function MuseAccountDrawer() {
                     <button className="btn" style={{ padding: '4px 8px', fontSize: 11.5 }} disabled={checkingId === acc.id} onClick={() => handleCheck(acc.id)}>
                       <RefreshCw size={12} /> {checkingId === acc.id ? 'Đang kiểm tra...' : 'Kiểm tra'}
                     </button>
+                    {acc.status !== 'quota' && <button className="btn" onClick={async () => {
+                      const result = await api.museAccounts.update(acc.id, { status: 'quota', lastError: 'Người dùng báo tài khoản hết lượt.' });
+                      if (result.state) applyState(result.state);
+                    }}>Báo hết lượt</button>}
+                    {acc.status === 'quota' && <button className="btn" onClick={async () => {
+                      const result = await api.museAccounts.update(acc.id, { status: 'ready', lastError: '' });
+                      if (result.state) applyState(result.state);
+                    }}>Đã kiểm tra, nhận lại việc</button>}
                     <button className="btn btn-primary" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => handleOpenSession(acc)}>
                       <Eye size={12} /> Mở phiên
                     </button>
@@ -223,7 +240,8 @@ export default function MuseAccountDrawer() {
                             onClick={async () => {
                               const res = await api?.museAccounts?.remove?.(acc.id);
                               if (res?.state) applyState(res.state);
-                              setConfirmRemoveId('');
+                              if (!res?.ok && res?.error) addLog(res.error, 'warning');
+                            setConfirmRemoveId('');
                             }}
                           >
                             Xác nhận gỡ

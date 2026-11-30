@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('api', {
   museFocus: (laneId: string) => ipcRenderer.invoke('muse:focus', laneId),
   museEnqueueBatch: (jobs: unknown[]) => ipcRenderer.invoke('muse:enqueueBatch', jobs),
   museCancelJob: (jobId: string) => ipcRenderer.invoke('muse:cancelJob', jobId),
+  museImportResult: (jobId: string, runId: string) => ipcRenderer.invoke('muse:importResult', jobId, runId),
   museCancelAll: (projectId?: string) => ipcRenderer.invoke('muse:cancelAll', projectId),
   museAccounts: {
     getState: () => ipcRenderer.invoke('muse:accounts:state'),
@@ -75,7 +76,7 @@ contextBridge.exposeInMainWorld('api', {
     update: (id: string, patch: unknown) => ipcRenderer.invoke('muse:accounts:update', id, patch),
     remove: (id: string) => ipcRenderer.invoke('muse:accounts:remove', id),
     check: (id: string) => ipcRenderer.invoke('muse:accounts:check', id),
-    setConcurrency: (n: number) => ipcRenderer.invoke('muse:accounts:setConcurrency', n),
+    setConcurrency: (n: number | null) => ipcRenderer.invoke('muse:accounts:setConcurrency', n),
     onChanged: (cb: (p: any) => void) => subscribe('muse:accountsChanged', cb)
   },
   veoLogin: (laneId: string, force?: boolean) => ipcRenderer.invoke('veo:login', laneId, Boolean(force)),
@@ -87,6 +88,8 @@ contextBridge.exposeInMainWorld('api', {
   onMuseVideoCaptured: (cb: (p: any) => void) => subscribe('muse:videoCaptured', cb),
   onMuseImageCaptured: (cb: (p: any) => void) => subscribe('muse:imageCaptured', cb),
 
+  agentChat: (request: unknown) => ipcRenderer.invoke('ai:agentChat', request),
+  agentTranscribe: (audio: ArrayBuffer) => ipcRenderer.invoke('ai:agentTranscribe', audio),
   ttsProviders: () => ipcRenderer.invoke('tts:providers'),
   ttsStatus: () => ipcRenderer.invoke('tts:status'),
   ttsVoices: () => ipcRenderer.invoke('tts:voices'),

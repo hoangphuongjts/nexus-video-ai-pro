@@ -122,7 +122,7 @@ export function restoreProjectsState<T extends ProjectRecordLike>(
   const list = (savedList as T[]).map((p) => {
     const quickJobsRaw = Array.isArray(p.quickJobs) ? p.quickJobs : [];
     const recoveredJobs = quickJobsRaw.map((j: any) =>
-      j?.status === 'running'
+      (j?.status === 'running' || j?.status === 'queued')
         ? { ...j, status: 'interrupted', stepText: 'Bị gián đoạn khi tắt app — cần xử lý / Thử lại' }
         : j
     );
@@ -149,6 +149,7 @@ export function restoreProjectsState<T extends ProjectRecordLike>(
 
 export interface QuickJobStatusPayload {
   jobId: string;
+  runId?: string;
   projectId?: string;
   laneId?: string;
   status: 'queued' | 'running' | 'done' | 'failed' | 'canceled' | 'interrupted';
@@ -176,6 +177,7 @@ export function applyQuickJobStatusToProjects<T extends ProjectRecordLike>(
         return {
           ...j,
           status: payload.status,
+          runId: payload.runId ?? j.runId,
           laneId: payload.laneId ?? j.laneId,
           progress: typeof payload.progress === 'number' ? payload.progress : j.progress,
           stepText: payload.stepText ?? j.stepText,

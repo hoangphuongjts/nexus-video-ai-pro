@@ -1,6 +1,5 @@
 import { ipcRenderer } from 'electron';
 
-const BRIDGE_KEY = '__nexus_muse_bridge__';
 const seenVideos = new Set<string>();
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -51,14 +50,8 @@ function startVideoObserver() {
 
 window.addEventListener('DOMContentLoaded', startVideoObserver);
 
-window.addEventListener('message', (event) => {
-  if (event.source !== window || !event.data) return;
-  if (event.data[BRIDGE_KEY] === 'muse_event') {
-    ipcRenderer.send('muse:webviewEvent', event.data.ev);
-  }
-});
-
 ipcRenderer.on('muse:command', (_event, req) => {
+  let filled = false;
   if (req?.prompt) {
     const input = document.querySelector<HTMLTextAreaElement | HTMLElement>(
       'textarea:not([disabled]), [contenteditable="true"][role="textbox"]'
@@ -72,8 +65,10 @@ ipcRenderer.on('muse:command', (_event, req) => {
         input.textContent = req.prompt;
         input.dispatchEvent(new InputEvent('input', { bubbles: true }));
       }
-      ipcRenderer.send('muse:webviewEvent', { type: 'prompt_filled', slotId: req.slotId });
+      filled = true;
     }
   }
-  window.postMessage({ [BRIDGE_KEY]: 'muse_command', req }, location.origin || '*');
+  ipcRenderer.send('muse:webviewEvent', {
+    type: filled ? 'prompt_filled' : 'manual_required', jobId: req?.jobId, runId: req?.runId
+  });
 });

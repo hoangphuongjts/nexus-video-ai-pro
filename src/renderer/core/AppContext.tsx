@@ -139,6 +139,10 @@ export interface QuickProduct {
 
 export interface QuickJob {
   id: string;
+  runId?: string;
+  sceneId?: string;
+  kind?: 'image' | 'video';
+  prompt?: string;
   productId: string;
   variantIndex?: number;
   laneId?: string;
@@ -183,6 +187,9 @@ export interface ProjectData {
   bgMediaId?: string;
   studioStep?: 'step1' | 'step2' | 'step3' | 'step4';
   studioView?: 'scenes' | 'merge';
+  commonStylePrompt?: string;
+  agentMessages?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  agentWork?: { id: string; brief: string; proposal?: unknown; baseline?: string; error?: string; sceneIds?: string[]; output?: string };
   scriptCfg: ScriptConfig;
   mergeCfg?: MergeConfig;
   scenes: SceneItem[];
@@ -677,6 +684,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             }
           : p
       );
+    }
+
+    if (cmd.action === 'create_scenes' && cmd.agentWorkId) {
+      const before = projectsRef.current.find((p) => p.id === targetId);
+      if (before?.agentWork?.id !== cmd.agentWorkId ||
+        (before.agentWork?.baseline !== undefined && before.agentWork.baseline !== JSON.stringify(before.scenes))) {
+        addLog('Cảnh trong dự án đã thay đổi sau khi lập kịch bản. Hãy tạo đề xuất mới.', 'warning');
+        setPendingAiAction(null);
+        return;
+      }
+      nextProjects = nextProjects.map((p) => p.id === targetId && p.agentWork
+        ? { ...p, agentWork: { ...p.agentWork, sceneIds: p.scenes.map((scene) => scene.id) } } : p);
     }
 
     if (nextProjects !== projectsRef.current) {

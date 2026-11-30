@@ -1,0 +1,42 @@
+import React, { useState } from 'react';
+import type { QuickJob } from '../../core/AppContext';
+
+export default function MuseJobActions({ job, imageMediaId }: { job: QuickJob; imageMediaId?: string }) {
+  const api = (window as any).api;
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  async function perform(action: () => Promise<void>) {
+    setError('');
+    setLoading(true);
+    try { await action(); } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thực hiện được thao tác Muse.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return <div className="row" style={{ flexWrap: 'wrap' }}>
+    {job.status === 'running' && job.laneId && job.runId && <>
+      <button disabled={loading} className="btn" onClick={() => perform(async () => {
+        if (!(await api.museShow(job.laneId, true)).ok) throw new Error('Không mở được cửa sổ Muse.');
+      })}>Mở Muse</button>
+      {job.prompt && <button disabled={loading} className="btn" onClick={() => perform(() =>
+        navigator.clipboard.writeText(job.prompt!)
+      )}>Sao chép prompt</button>}
+      {imageMediaId && <button disabled={loading} className="btn" onClick={() => perform(async () => {
+        const image = await api.media.resolve(imageMediaId);
+        if (!image.ok || !image.exists) throw new Error('Ảnh tham chiếu không còn trên máy.');
+        await api.openPath(image.path);
+      })}>Mở ảnh đã duyệt</button>}
+      <button disabled={loading} className="btn" onClick={() => perform(async () => {
+        const result = await api.museImportResult(job.id, job.runId);
+        if (!result.ok && !result.canceled) throw new Error(result.error || 'Không nạp được kết quả Muse.');
+      })}>Nạp kết quả Muse</button>
+    </>}
+    {(job.status === 'queued' || job.status === 'running') && <button disabled={loading} className="btn" onClick={() =>
+      perform(async () => { await api.museCancelJob(job.id); })
+    }>Hủy việc</button>}
+    {error && <span role="alert">{error}</span>}
+  </div>;
+}

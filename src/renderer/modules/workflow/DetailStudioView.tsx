@@ -18,6 +18,8 @@ import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { BackgroundLibraryModal, PresetLibraryModal } from '../../components/BackgroundAndPresetModals';
 import Step4MergeExportTab from './Step4MergeExportTab';
+import { queueMuseScenes } from './museSceneJobs';
+import MuseJobActions from './MuseJobActions';
 import { validateCreateScenesPayload } from '../../../shared/projectState';
 
 const TEMPLATES = [
@@ -36,6 +38,7 @@ const MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuy
 export default function DetailStudioView() {
   const {
     activeProject,
+    updateProjectById,
     product,
     setProduct,
     characters,
@@ -80,7 +83,8 @@ export default function DetailStudioView() {
   const [showBgModal, setShowBgModal] = useState(false);
   const [showPresetModal, setShowPresetModal] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [commonStylePrompt, setCommonStylePrompt] = useState('');
+  const commonStylePrompt = activeProject.commonStylePrompt || '';
+  const setCommonStylePrompt = (commonStylePrompt: string) => updateProjectById(activeProject.id, (project) => ({ ...project, commonStylePrompt }));
   const [missingMediaScenes, setMissingMediaScenes] = useState<string[]>([]);
   const [museOpenCount, setMuseOpenCount] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<'preview' | 'ai'>('preview');
@@ -361,9 +365,11 @@ export default function DetailStudioView() {
 
   const handleQuickEnqueueAll = async () => {
     if (scenes.length === 0) return;
-    const payloads = scenes.map((sc) => buildScenePromptPayload(sc, 'video'));
-    await api.museEnqueueBatch(payloads);
-    addLog(`[Làm nhanh] Đã xếp hàng ${payloads.length} tác vụ vào 2 luồng Muse.`);
+    if (scenes.some((scene) => !scene.imageApproved || (!scene.imageUrl && !scene.imageMediaId))) {
+      await handleGenerateAllImages();
+      return;
+    }
+    await enqueueScenes(scenes, 'video');
   };
 
   const handleClonePushDraft = () => {
@@ -401,32 +407,6 @@ export default function DetailStudioView() {
       };
       r.readAsDataURL(f);
     });
-  };
-
-  const buildScenePromptPayload = (scene: SceneItem, kind: 'image' | 'video') => {
-    const activeCharIds = scene.characterIds && scene.characterIds.length > 0 ? scene.characterIds : castCharacterIds;
-    const lockedCharacters = activeCharIds
-      .map((cid) => characters.find((c) => c.id === cid))
-      .filter(Boolean);
-    const bgLine =
-      bgMode === 'reference' && (activeProject.bgDescription || activeProject.bgName)
-        ? `Bối cảnh: ${activeProject.bgName || ''} — ${activeProject.bgDescription || ''}`
-        : '';
-    return {
-      projectId: activeProject.id,
-      jobId: `${kind}-${scene.id}`,
-      sceneId: scene.id,
-      slotId: `${kind}-${scene.id}`,
-      kind,
-      preferredAccountId: scriptCfg.preferredAccountId || 'auto',
-      aspectRatio: scriptCfg.aspectRatio,
-      prompt: [commonStylePrompt, bgLine, scene.visualPrompt].filter(Boolean).join('\n'),
-      referenceImageUrl: kind === 'video' && scene.imageApproved ? scene.imageUrl : undefined,
-      referenceImageMediaId: kind === 'video' && scene.imageApproved ? scene.imageMediaId : undefined,
-      lockedCharacters,
-      lockedProductImages: scene.hasProduct ? product.lockedImages : [],
-      backgroundRef: bgMode === 'reference' ? { name: activeProject.bgName, description: activeProject.bgDescription, image: activeProject.bgImage } : undefined
-    };
   };
 
   const handleGenerateScript = () => {
@@ -475,11 +455,16 @@ export default function DetailStudioView() {
     setScenes((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
   };
 
-  const handleSendToMuse = async (scene: SceneItem, kind: 'image' | 'video') => {
-    const payload = buildScenePromptPayload(scene, kind);
-    await api.museEnqueueBatch([payload]);
-    addLog(`Đã xếp hàng Cảnh ${scene.index} (${kind}) vào hàng đợi.`);
+  const enqueueScenes = async (selected: SceneItem[], kind: 'image' | 'video') => {
+    try {
+      const count = await queueMuseScenes(api, activeProject, characters, selected, kind, updateProjectById);
+      addLog(count ? 'Đã xếp hàng ' + count + ' tác vụ Muse.' : 'Các cảnh đã có tác vụ đang xử lý.');
+    } catch (error) {
+      addLog(error instanceof Error ? error.message : 'Không xếp được hàng đợi Muse.', 'error');
+    }
   };
+
+  const handleSendToMuse = (scene: SceneItem, kind: 'image' | 'video') => enqueueScenes([scene], kind);
 
   const handleGenerateAllImages = async () => {
     const targets = scenes.filter((s) => !s.imageApproved);
@@ -487,11 +472,10 @@ export default function DetailStudioView() {
       setStudioStep('step2');
       return addLog('Tất cả cảnh đã có ảnh duyệt.', 'info');
     }
-    const batch = targets.map((sc) => buildScenePromptPayload(sc, 'image'));
-    const res = await api.museEnqueueBatch(batch);
+    await enqueueScenes(targets, 'image');
     setStudioView('scenes');
     setStudioStep('step2');
-    addLog(`[Ảnh cảnh] Đã xếp hàng ${res?.queuedCount ?? batch.length} yêu cầu tạo ảnh.`);
+
   };
 
   const handleGenerateAllVideos = async () => {
@@ -500,11 +484,10 @@ export default function DetailStudioView() {
       setStudioStep('step3');
       return addLog('Tất cả cảnh đã có clip video.', 'info');
     }
-    const batch = targets.map((sc) => buildScenePromptPayload(sc, 'video'));
-    const res = await api.museEnqueueBatch(batch);
+    await enqueueScenes(targets, 'video');
     setStudioView('scenes');
     setStudioStep('step3');
-    addLog(`[Video] Đã xếp hàng ${res?.queuedCount ?? batch.length} yêu cầu tạo clip.`);
+
   };
 
   const handleAutoCreate = async () => {
@@ -512,8 +495,8 @@ export default function DetailStudioView() {
       return addLog('[Tự động tạo] Dừng: Thiếu tên/ảnh sản phẩm hoặc ý tưởng.', 'warning');
     }
     if (scenes.length === 0) {
-      handleGenerateScript();
-      addLog('[Tự động tạo] Chặng 1 xong (Tạo bản nháp). Kiểm tra kịch bản rồi bấm tiếp Tạo ảnh.', 'info');
+      await handleSendIdeaToAi();
+      addLog('[Tự động tạo] Chờ lập và duyệt kịch bản trước khi tạo ảnh.', 'info');
       return;
     }
     if (doneImages < scenes.length) {
@@ -1352,8 +1335,8 @@ export default function DetailStudioView() {
                         r.readAsDataURL(f);
                       }} />
                     </label>
-                    <button className="btn btn-success" style={{ fontSize: 12 }} onClick={() => {
-                      updateScene(scene.id, { imageApproved: true, status: 'image_done' });
+                    <button className="btn btn-success" disabled={!scene.imageUrl && !scene.imageMediaId} style={{ fontSize: 12 }} onClick={() => {
+                      updateScene(scene.id, { imageApproved: true, status: scene.videoWorkName ? 'video_done' : 'image_done' });
                       setSelectedSceneId(scene.id);
                     }}>
                       <CheckCircle2 size={12} /> Duyệt
@@ -1361,12 +1344,8 @@ export default function DetailStudioView() {
                     <button
                       className="btn btn-primary"
                       style={{ fontSize: 12 }}
-                      onClick={() => {
-                        if (scene.imageUrl && !scene.imageApproved) {
-                          addLog(`Cảnh ${scene.index}: ảnh chưa được duyệt — sẽ tạo video không kèm ảnh tham chiếu đã duyệt.`, 'warning');
-                        }
-                        handleSendToMuse(scene, 'video');
-                      }}
+                      disabled={!scene.imageApproved || (!scene.imageUrl && !scene.imageMediaId)}
+                      onClick={() => handleSendToMuse(scene, 'video')}
                     >
                       Tạo video
                     </button>
@@ -1496,6 +1475,12 @@ export default function DetailStudioView() {
               <span style={{ fontSize: 12, fontWeight: 700, color: '#facc15' }}>
                 KHAY TÁC VỤ: {(activeProject.quickJobs || []).filter((j) => j.status === 'running').length} chạy • {(activeProject.quickJobs || []).filter((j) => j.status === 'queued').length} chờ • {(activeProject.quickJobs || []).filter((j) => j.status === 'failed').length} lỗi
               </span>
+              {activeProject.quickJobs.filter((job) => job.status === 'running' && job.runId && job.laneId).map((job) => (
+                <div className="row" key={job.id}>
+                  <span>{job.title} — {job.stepText}</span>
+                  <MuseJobActions job={job} imageMediaId={job.kind === 'video' ? scenes.find((scene) => scene.id === job.sceneId)?.imageMediaId : undefined} />
+                </div>
+              ))}
               {(unassignedClips || []).length > 0 && (
                 <button className="btn btn-warning" style={{ fontSize: 11 }} onClick={() => assignUnassignedClip(unassignedClips[0].id, activeProject.id)}>
                   Gán clip chờ ({(unassignedClips || []).length}) vào dự án này

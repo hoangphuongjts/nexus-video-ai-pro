@@ -21,6 +21,7 @@ import DetailStudioView from './modules/workflow/DetailStudioView';
 import AutoVideoTab from './modules/autovideo/AutoVideoTab';
 import AutoPublishTab from './modules/publisher/AutoPublishTab';
 import AiHubTab from './modules/ai/AiHubTab';
+import AgentWorkspace from './modules/ai/AgentWorkspace';
 import ArchiveStatsTab from './modules/archive/ArchiveStatsTab';
 import ProxySettingsTab from './modules/settings/ProxySettingsTab';
 import LogsTab from './modules/logs/LogsTab';
@@ -40,7 +41,7 @@ function TopBar() {
     saveErrorMsg,
     sysInfo
   } = useApp();
-  const [museSummary, setMuseSummary] = React.useState({ ready: 2, total: 2, running: 0, conc: 2 });
+  const [museSummary, setMuseSummary] = React.useState({ ready: 2, total: 2, running: 0, conc: '2' });
 
   React.useEffect(() => {
     const api = (window as any).api;
@@ -52,7 +53,7 @@ function TopBar() {
         ready,
         total: list.length || 2,
         running: Number(st.activeRunningCount) || 0,
-        conc: Number(st.globalConcurrency) || 2
+        conc: st.globalConcurrency === null ? '∞' : String(Number(st.globalConcurrency) || 2)
       });
     };
     api?.museAccounts?.getState?.().then(updateSum).catch(() => {});
@@ -119,6 +120,7 @@ function TopBar() {
         <button className={`btn ${activeTab === 'aihub' ? 'btn-yellow' : ''}`} style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setActiveTab('aihub')}>
           <Bot size={13} /> AI & Skills
         </button>
+        <button className={activeTab === 'agent' ? 'btn btn-ruby' : 'btn'} onClick={() => setActiveTab('agent')}>AI Agent</button>
 
         <span style={{ fontSize: 11, color: 'var(--muted)', margin: '0 4px' }}>v{sysInfo?.appVersion || '1.0.0'}</span>
         <button className="btn" style={{ padding: '4px 7px' }} title="Studio" onClick={() => setActiveTab('step1')}>
@@ -197,11 +199,12 @@ function NewProjectModal() {
 }
 
 function ShellContent() {
-  const { activeTab } = useApp();
+  const { activeTab, activeProject } = useApp();
 
   const renderBody = () => {
     if (activeTab === 'autovideo') return <div className="main-content"><AutoVideoTab /></div>;
     if (activeTab === 'publisher') return <div className="main-content"><AutoPublishTab /></div>;
+    if (activeTab === 'agent') return <AgentWorkspace key={activeProject.id} />;
     if (activeTab === 'aihub') return <div className="main-content"><AiHubTab /></div>;
     if (activeTab === 'archive') return <div className="main-content"><ArchiveStatsTab /></div>;
     if (activeTab === 'proxy') return <div className="main-content"><ProxySettingsTab /></div>;

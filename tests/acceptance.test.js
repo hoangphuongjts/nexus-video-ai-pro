@@ -691,15 +691,40 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
       updatedAt: ''
     }];
 
-    // Simulate app restart recovery: running -> interrupted, queued -> queued, done -> done
+    // The live provider queue is in memory. Both pending states require recovery after restart.
     const restored = restoreProjectsState(projs, 'proj-Q');
     assert.equal(restored.projects[0].quickJobs.find((j) => j.id === 'qj-1').status, 'done');
     assert.equal(restored.projects[0].quickJobs.find((j) => j.id === 'qj-3').status, 'interrupted');
-    assert.equal(restored.projects[0].quickJobs.find((j) => j.id === 'qj-4').status, 'queued');
+    assert.equal(restored.projects[0].quickJobs.find((j) => j.id === 'qj-4').status, 'interrupted');
 
     // Done job is protected from non-done status overwrite
     const afterStatus = applyQuickJobStatusToProjects(restored.projects, { jobId: 'qj-1', projectId: 'proj-Q', status: 'running' });
     assert.equal(afterStatus[0].quickJobs.find((j) => j.id === 'qj-1').status, 'done');
+
+    // New account workers use the same partition but must never accept another worker's result.
+    mod.cancelAll();
+    assert.equal(mod.setGlobalConcurrency(null).ok, true);
+    assert.equal(mod.updateAccount('lane-1', { maxConcurrent: null }).ok, true);
+    assert.equal(mod.setGlobalConcurrency(0).ok, false);
+    for (let i = 2; i <= 10; i++) {
+      mod.lanes.set('lane-1~' + i, {
+        win: { isDestroyed: () => false, webContents: { id: 100 + i, send: () => {} } },
+        partition: 'persist:lane-1', slots: new Set()
+      });
+    }
+    await mod.enqueueBatch(Array.from({ length: 10 }, (_, i) => ({
+      jobId: 'multi-' + i, projectId: 'proj-Q', sceneId: 'scene-' + i,
+      preferredAccountId: 'lane-1', prompt: 'Video'
+    })));
+    assert.equal(mod.getAccountsState().activeRunningCount, 10);
+    assert.equal(mod.getAccountsState().accounts[0].activeJobCount, 10);
+    const last = mod.activeTaskByLane.get('lane-1~10');
+    const mismatch = mod.handleCapturedVideo('lane-1', { base64: 'AA==', width: 1, height: 1, jobId: last.jobId, runId: last.runId });
+    assert.equal(mismatch.unassigned, true);
+    assert.equal(mod.getAccountsState().activeRunningCount, 10);
+    const matched = mod.handleCapturedVideo('lane-1~10', { base64: 'AA==', width: 1, height: 1, jobId: last.jobId, runId: last.runId });
+    assert.equal(matched.sceneId, 'scene-9');
+    assert.equal((await mod.importResult(last.jobId, last.runId)).ok, false);
   } finally {
     Module._load = origLoad;
     fs.rmSync(mlTmp, { recursive: true, force: true });

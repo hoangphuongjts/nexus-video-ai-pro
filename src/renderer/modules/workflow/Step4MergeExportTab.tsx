@@ -13,7 +13,7 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export default function Step4MergeExportTab() {
+export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?: (path: string) => void; sceneIds?: string[] } = {}) {
   const {
     activeProject,
     updateProjectById,
@@ -181,6 +181,7 @@ export default function Step4MergeExportTab() {
     }> = [];
     const seen = new Set<string>();
     for (const s of scenes) {
+      if (sceneIds && !sceneIds.includes(s.id)) continue;
       if (s.videoWorkName && !seen.has(s.videoWorkName)) {
         seen.add(s.videoWorkName);
         orderedClips.push({
@@ -192,7 +193,7 @@ export default function Step4MergeExportTab() {
         });
       }
     }
-    for (const c of capturedClips) {
+    for (const c of sceneIds ? [] : capturedClips) {
       if (c.workName && !seen.has(c.workName)) {
         seen.add(c.workName);
         orderedClips.push({ workName: c.workName, muteOnMerge: false });
@@ -372,6 +373,7 @@ export default function Step4MergeExportTab() {
       if (!exportRes?.ok) throw new Error(exportRes?.error || 'Lỗi ghi tệp MP4 ra thư mục đích');
       const savedPath = exportRes.path;
       setExportedPath(savedPath);
+      onExport?.(savedPath);
 
       const doneVideoItem = {
         id: jobId,

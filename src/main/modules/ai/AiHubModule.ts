@@ -6,6 +6,13 @@ import type { Container } from '../../core/Container';
 import type { ConfigStore } from '../../core/ConfigStore';
 import type { EventBus } from '../../core/EventBus';
 import type { ProxyModule } from '../proxy/ProxyModule';
+import type { SecretStore } from '../../core/SecretStore';
+
+interface AgentChatRequest {
+  model?: string;
+  role?: 'coordinator' | 'script';
+  messages: Array<{ role: 'user' | 'assistant'; text: string }>;
+}
 
 export type AiProviderId = 'chatgpt' | 'gemini' | 'muse';
 
@@ -73,6 +80,7 @@ export class AiHubModule implements AppModule {
   private store!: ConfigStore;
   private bus!: EventBus;
   private proxyModule!: ProxyModule;
+  private secrets?: SecretStore;
   private windows = new Map<AiProviderId, BrowserWindow>();
   private lastTaskByWebContents = new Map<number, { projectId?: string; jobId?: string; requestId?: string; provider?: AiProviderId }>();
   private requestsById = new Map<string, { requestId: string; projectId?: string; jobId?: string; provider: AiProviderId; createdAt: number; canceled?: boolean }>();
@@ -81,6 +89,7 @@ export class AiHubModule implements AppModule {
     this.store = container.resolve<ConfigStore>('store');
     this.bus = container.resolve<EventBus>('bus');
     this.proxyModule = container.resolve<ProxyModule>('proxyModule');
+    try { this.secrets = container.resolve<SecretStore>('secrets'); } catch {}
     const masterContent = loadMasterSkillMarkdown();
     const existing = this.store.get<SkillItem[]>('ai:skills');
     if (!Array.isArray(existing) || existing.length === 0) {
@@ -103,6 +112,8 @@ export class AiHubModule implements AppModule {
   }
 
   registerIpc(ipcMain: IpcMain): void {
+    ipcMain.handle('ai:agentChat', (_e, request: AgentChatRequest) => this.agentChat(request));
+    ipcMain.handle('ai:agentTranscribe', (_e, audio: ArrayBuffer) => this.agentTranscribe(audio));
     ipcMain.handle('ai:skillsList', () => this.listSkills());
     ipcMain.handle('ai:skillsSave', (_e, skills: SkillItem[]) => this.saveSkills(skills));
     ipcMain.handle('ai:skillsImportMd', () => this.importSkillMarkdown());
@@ -163,6 +174,71 @@ export class AiHubModule implements AppModule {
         }
       });
     });
+  }
+
+  private async agentRequest(route: 'responses' | 'audio/transcriptions', body: string | FormData) {
+    const apiKey = this.secrets?.getSecret('ai.openai.apiKey') || process.env.OPENAI_API_KEY;
+    if (!apiKey) return { ok: false, error: 'Hãy cấu hình khóa OpenAI trong tab AI Agent.' } as const;
+    try {
+      const response = await fetch('https://api.openai.com/v1/' + route, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + apiKey,
+          ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {})
+        },
+        signal: AbortSignal.timeout(90_000),
+        body
+      });
+      if (!response.ok) {
+        const error = response.status === 401 ? 'Khóa OpenAI không hợp lệ.'
+          : response.status === 429 ? 'OpenAI đang giới hạn yêu cầu hoặc tài khoản hết hạn mức.'
+          : 'OpenAI trả lỗi HTTP ' + response.status + '. Kiểm tra quyền dùng mô hình.';
+        return { ok: false, error } as const;
+      }
+      return { ok: true, data: await response.json() as Record<string, unknown> } as const;
+    } catch {
+      return { ok: false, error: 'Không nhận được phản hồi từ OpenAI. Kiểm tra kết nối rồi thử lại.' } as const;
+    }
+  }
+
+  async agentChat(request: AgentChatRequest) {
+    const model = String(request?.model || 'gpt-4.1-mini').trim();
+    if (!/^[\w.-]{1,100}$/.test(model) || !Array.isArray(request?.messages)) {
+      return { ok: false, error: 'Mô hình hoặc hội thoại không hợp lệ.' };
+    }
+    const input = request.messages.slice(-20)
+      .filter((message) => message?.role === 'user' || message?.role === 'assistant')
+      .map((message) => ({ role: message.role, content: String(message.text || '').slice(0, 18_000) }));
+    if (!input.some((message) => message.role === 'user' && message.content.trim())) {
+      return { ok: false, error: 'Hãy nhập nội dung trước khi gửi.' };
+    }
+    const script = request.role === 'script';
+    const role = script
+      ? 'Bạn phụ trách kịch bản Nexus. Trả đúng một đối tượng JSON action=create_scenes, aspectRatio và scenes. Mỗi cảnh có visualPrompt, dialogue, hasProduct, durationSec, characterIds và dialogueLines [{speakerId,text}]. Chỉ dùng mã nhân vật gửi kèm.'
+      : 'Bạn là Agent Điều phối Nexus. Trả lời tiếng Việt có dấu. Chỉ mô tả dữ liệu được cung cấp, nêu rõ khi thiếu dữ kiện. Không tự nhận đã tạo ảnh hoặc xuất phim.';
+    const skills = script ? this.listSkills().filter((item) => item.enabled)
+      .map((item) => item.content).join('\n').slice(0, 35_000) : '';
+    const result = await this.agentRequest('responses', JSON.stringify({
+      model, input, instructions: [role, skills].filter(Boolean).join('\n'), store: false,
+      ...(script ? { text: { format: { type: 'json_object' } } } : {})
+    }));
+    if (!result.ok) return result;
+    const output = result.data.output as Array<{ content?: Array<{ type?: string; text?: string }> }> | undefined;
+    const text = output?.flatMap((item) => item.content || [])
+      .filter((item) => item.type === 'output_text').map((item) => item.text).join('\n').trim();
+    return text ? { ok: true, text } : { ok: false, error: 'OpenAI chưa trả nội dung văn bản.' };
+  }
+
+  async agentTranscribe(audio: ArrayBuffer) {
+    if (!(audio instanceof ArrayBuffer) || audio.byteLength === 0 || audio.byteLength > 12 * 1024 * 1024) {
+      return { ok: false, error: 'Bản ghi trống hoặc quá lớn.' };
+    }
+    const form = new FormData();
+    form.set('model', 'gpt-transcribe');
+    form.set('file', new Blob([audio], { type: 'audio/webm' }), 'nexus-voice.webm');
+    const result = await this.agentRequest('audio/transcriptions', form);
+    if (!result.ok) return result;
+    return { ok: true, text: typeof result.data.text === 'string' ? result.data.text.trim() : '' };
   }
 
   listSkills(): SkillItem[] {
