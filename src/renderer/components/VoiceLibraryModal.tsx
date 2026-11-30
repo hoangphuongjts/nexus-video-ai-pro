@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, Volume2, Plus, Trash2, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../core/AppContext';
 import { BROKEN_VOICE_ID_FIXES } from '../../shared/voiceNameMap';
+import { KOKORO_VOICES, KOKORO_PREVIEW_TEXTS, kokoroVoiceLabel, isKokoroVoiceId, kokoroVoiceLanguage } from '../../shared/kokoroVoices';
 
 export interface VoicePreset {
   id: string;
@@ -128,7 +129,19 @@ const DEFAULT_VOICES: VoicePreset[] = [
     voiceId: 'Hải Đăng',
     region: 'Tiếng Việt',
     description: 'CIT Voice Studio (offline, miễn phí) • Nam Bắc • Tự nhiên • Giọng mặc định của CIT • Cần mở ứng dụng CIT Voice Studio (cổng 8001)'
-  }
+  },
+  // Giọng Kokoro (model Kokoro-82M tải thêm trong CIT, 24 kHz, miễn phí): mỗi giọng
+  // chỉ đọc đúng MỘT thứ tiếng — tên hiển thị ghi rõ ngôn ngữ để không chọn nhầm.
+  // Cần mở app CIT Voice Studio và tải model Kokoro thì các giọng này mới có trong
+  // GET /voices; chưa tải thì gọi sẽ lỗi 400 và Nexus tự quay về giọng Việt.
+  ...KOKORO_VOICES.map((v) => ({
+    id: `vp-cit-kokoro-${v.code}`,
+    name: kokoroVoiceLabel(v),
+    provider: 'cit' as const,
+    voiceId: v.code,
+    region: v.languageLabel,
+    description: `Kokoro-82M (CIT Voice Studio) • ${v.gender === 'female' ? 'Nữ' : 'Nam'} • ${v.languageLabel} • 24 kHz • Offline, miễn phí — cần mở app CIT và tải model Kokoro`
+  }))
 ];
 
 export default function VoiceLibraryModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -243,10 +256,16 @@ export default function VoiceLibraryModal({ open, onClose }: { open: boolean; on
     setPreviewStatus('Đang tạo âm thanh...');
     try {
       const ttsCfg = (await api?.store?.get?.('ttsCfg')) || {};
+      // Nghe thử giọng Kokoro phải dùng câu mẫu đúng thứ tiếng của giọng đó (câu mẫu
+      // mặc định là tiếng Việt — gửi sang Kokoro sẽ lỗi 400 vì Kokoro không đọc
+      // được tiếng Việt).
+      const previewText = isKokoroVoiceId(v.voiceId)
+        ? (KOKORO_PREVIEW_TEXTS[kokoroVoiceLanguage(v.voiceId) || 'en'] || sampleText.trim())
+        : (sampleText.trim() || 'Xin chào, đây là giọng đọc thử từ thư viện Nexus Video AI Pro.');
       const res = await api.ttsSynthesize({
         provider: v.provider,
         voiceId: v.voiceId,
-        text: sampleText.trim() || 'Xin chào, đây là giọng đọc thử từ thư viện Nexus Video AI Pro.',
+        text: previewText,
         endpoint: v.provider === 'vieneu' ? ttsCfg.vieneuEndpoint : v.provider === 'cit' ? ttsCfg.citEndpoint : undefined,
         fileName: `voice-lib-test-${Date.now()}`
       });

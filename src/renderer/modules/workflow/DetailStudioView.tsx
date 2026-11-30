@@ -22,7 +22,8 @@ import { queueMuseScenes } from './museSceneJobs';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
 import { validateCreateScenesPayload } from '../../../shared/projectState';
-import { resolvePresetForVoiceName, isKnownBrokenVoiceId } from '../../../shared/voiceNameMap';
+import { resolvePresetForVoiceName, isKnownBrokenVoiceId, DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
+import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
 
 const TEMPLATES = [
   'Review sản phẩm',
@@ -231,6 +232,23 @@ export default function DetailStudioView() {
       }));
       return;
     }
+    // Tự chọn giọng theo ngôn ngữ thoại (Kokoro): không bao giờ gửi văn bản tiếng
+    // Việt sang giọng Kokoro; ngôn ngữ nước ngoài + Engine CIT thì tự dùng giọng
+    // Kokoro của tiếng đó. Ghi chú/cảnh báo log ra để người dùng biết giọng đã đổi.
+    const dlg = resolveDialogueVoice({
+      language: scriptCfg.language,
+      voiceName: scriptCfg.voiceName,
+      voiceId,
+      provider,
+      sampleText: textToSpeak,
+      defaultVoiceId: DEFAULT_VOICE_ID
+    });
+    if (dlg.note) addLog(`[Giọng thoại] ${dlg.note}`, 'info');
+    if (dlg.warning) addLog(`[Giọng thoại] ${dlg.warning}`, 'warning');
+    // dlg.provider chỉ có thể là provider đã chọn hoặc 'cit' (giọng Kokoro chỉ có
+    // ở CIT) nên ép kiểu về union của scriptCfg.ttsProvider là an toàn.
+    provider = dlg.provider as typeof provider;
+    voiceId = dlg.voiceId;
     setSceneTtsState({ [scene.id]: { status: 'Đang tạo âm thanh...', lineId } });
     try {
       const endpoint =
@@ -243,9 +261,12 @@ export default function DetailStudioView() {
         provider,
         voiceId,
         text: textToSpeak,
+        language: dlg.languageCode,
+        fallbackVoiceId: dlg.fallbackVoiceId || undefined,
         endpoint,
         fileName: `scene-tts-${activeProject.id}-${scene.id}-${Date.now()}`
       });
+      if (res?.note) addLog(`[Giọng thoại] ${res.note}`, 'warning');
       if (!res?.ok) {
         setSceneTtsState({
           [scene.id]: { status: 'Lỗi', error: res?.error || 'Không tạo được âm thanh.', lineId }
@@ -266,6 +287,17 @@ export default function DetailStudioView() {
       });
     }
   };
+
+  // Ghi chú/cảnh báo giọng thoại sẽ dùng thật sau khi tự chọn theo ngôn ngữ
+  // (Kokoro) — hiện dưới mục LỜI THOẠI để người dùng thấy trước khi tạo thoại.
+  const dialogueVoiceHint = resolveDialogueVoice({
+    language: scriptCfg.language,
+    voiceName: scriptCfg.voiceName,
+    voiceId: scriptCfg.voiceId,
+    provider: scriptCfg.ttsProvider,
+    sampleText: scenes[0]?.dialogue || scriptCfg.generalIdea,
+    defaultVoiceId: DEFAULT_VOICE_ID
+  });
 
   const buildAiScriptPrompt = () => {
     const castList = castCharacterIds
@@ -931,6 +963,12 @@ export default function DetailStudioView() {
               Thư viện giọng
             </button>
           </div>
+          {dialogueVoiceHint.note && (
+            <div style={{ fontSize: 11, color: '#facc15', marginBottom: 8 }}>ℹ {dialogueVoiceHint.note}</div>
+          )}
+          {dialogueVoiceHint.warning && (
+            <div style={{ fontSize: 11, color: '#fca5a5', marginBottom: 8 }}>⚠ {dialogueVoiceHint.warning}</div>
+          )}
 
           <div className="grid-2" style={{ gap: 8, marginBottom: 4 }}>
             <input type="number" min={1} max={20} className="input" value={scriptCfg.sceneCount} onChange={(e) => updateCfg({ sceneCount: Number(e.target.value) || 6 })} />

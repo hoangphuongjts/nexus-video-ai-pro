@@ -16,6 +16,10 @@ export interface TtsRequest {
   endpoint?: string;
   modelId?: string;
   fileName?: string;
+  /** Mã ISO của ngôn ngữ thoại (vd 'en'/'zh') — CIT nhận `language`, VieNeu bỏ qua. */
+  language?: string;
+  /** Preset Việt để thử lại một lần nếu giọng Kokoro lỗi 400 (app CIT chưa tải model Kokoro). */
+  fallbackVoiceId?: string;
 }
 
 export interface TtsResult {
@@ -26,6 +30,8 @@ export interface TtsResult {
   mediaUrl?: string;
   dataUrl?: string;
   error?: string;
+  /** Ghi chú khi đã tự đổi giọng (vd đã thử lại bằng preset Việt vì Kokoro lỗi). */
+  note?: string;
 }
 
 export interface TtsProvider {
@@ -139,6 +145,27 @@ export class TtsModule implements AppModule {
     const result = await provider.synthesize({ ...req, apiKey, endpoint, fileName: baseName }, this.ffmpeg.workDir);
     if (result.ok && result.fileName && !result.mediaUrl) {
       result.mediaUrl = `nexus-media://work/${encodeURIComponent(result.fileName)}`;
+    }
+    // Giọng Kokoro lỗi 400 (app CIT chưa tải/chưa chọn model Kokoro, hoặc voice_id
+    // không có trong model đang chạy) thì thử lại MỘT lần bằng preset Việt đã chọn
+    // trước đó — render không hỏng vì thiếu model. Chỉ thử lại khi lỗi trông như lỗi
+    // giọng/model (400 / Voice not found / voice_id); lỗi kết nối thì không thử lại
+    // (thử lại cũng lỗi y vậy, chỉ tốn thời gian chờ).
+    if (
+      !result.ok &&
+      req.fallbackVoiceId &&
+      req.fallbackVoiceId !== req.voiceId &&
+      /400|not found|voice_id/i.test(result.error || '')
+    ) {
+      const retry = await provider.synthesize(
+        { ...req, apiKey, endpoint, fileName: baseName, voiceId: req.fallbackVoiceId, language: 'vi' },
+        this.ffmpeg.workDir
+      );
+      if (retry.ok && retry.fileName) {
+        if (!retry.mediaUrl) retry.mediaUrl = `nexus-media://work/${encodeURIComponent(retry.fileName)}`;
+        retry.note = `Giọng Kokoro ${req.voiceId} lỗi (${(result.error || '').slice(0, 80)}) — đã tự đổi sang giọng Việt ${req.fallbackVoiceId} để thoại vẫn ra tiếng. Mở app CIT Voice Studio và tải model Kokoro để dùng giọng Kokoro.`;
+        return retry;
+      }
     }
     return result;
   }

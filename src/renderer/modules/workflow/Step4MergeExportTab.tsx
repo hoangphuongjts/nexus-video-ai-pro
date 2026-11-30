@@ -3,7 +3,8 @@ import { Film, Music, Image as ImageIcon, Play, FolderOpen, Download, Upload, Sp
 import { useApp } from '../../core/AppContext';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { buildMergeFfmpegArgs, buildSrtContent, type ClipInputSpec, type SubtitleCue } from '../../../shared/ffmpegPipeline';
-import { resolvePresetForVoiceName, isKnownBrokenVoiceId } from '../../../shared/voiceNameMap';
+import { resolvePresetForVoiceName, isKnownBrokenVoiceId, DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
+import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -273,6 +274,21 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
           return { provider: scriptCfg.ttsProvider, voiceId: defaultVoiceId, label: scriptCfg.voiceName || 'Mặc định' };
         };
 
+        // Tự chọn giọng theo ngôn ngữ thoại (Kokoro): điểm nối duy nhất — giọng cuối
+        // cùng + mã language + preset Việt dự phòng đều đi qua đây. Ghi chú/cảnh báo
+        // chỉ log một lần cho mỗi giọng (không spam theo từng lượt thoại).
+        const loggedDialogueVoiceNotes = new Set<string>();
+        const logDialogueVoiceOnce = (dlg: { note: string | null; warning: string | null; voiceId: string }) => {
+          if (dlg.note) {
+            const key = `note:${dlg.voiceId}:${dlg.note}`;
+            if (!loggedDialogueVoiceNotes.has(key)) { loggedDialogueVoiceNotes.add(key); addLog(`[Giọng thoại] ${dlg.note}`, 'info'); }
+          }
+          if (dlg.warning) {
+            const key = `warn:${dlg.voiceId}:${dlg.warning}`;
+            if (!loggedDialogueVoiceNotes.has(key)) { loggedDialogueVoiceNotes.add(key); addLog(`[Giọng thoại] ${dlg.warning}`, 'warning'); }
+          }
+        };
+
         let segCounter = 0;
         for (const entry of clipTimeline) {
           const { startSec, effDur, item } = entry;
@@ -283,14 +299,26 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
             for (let li = 0; li < lines.length; li++) {
               const ln = lines[li];
               const spec = resolveSpeakerTts(ln.speakerId);
+              const dlg = resolveDialogueVoice({
+                language: scriptCfg.language,
+                voiceName: scriptCfg.voiceName,
+                voiceId: spec.voiceId,
+                provider: spec.provider,
+                sampleText: ln.text,
+                defaultVoiceId: defaultVoiceId || DEFAULT_VOICE_ID
+              });
+              logDialogueVoiceOnce(dlg);
               setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'} (${spec.label})...`);
               const ttsRes = await api.ttsSynthesize({
-                provider: spec.provider,
+                provider: dlg.provider,
                 text: ln.text,
-                voiceId: spec.voiceId,
-                endpoint: spec.provider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
+                voiceId: dlg.voiceId,
+                language: dlg.languageCode,
+                fallbackVoiceId: dlg.fallbackVoiceId || undefined,
+                endpoint: dlg.provider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
                 fileName: `voice-${jobId}-${++segCounter}`
               });
+              if (ttsRes?.note) addLog(`[Giọng thoại] ${ttsRes.note}`, 'warning');
               if (!ttsRes?.ok || !ttsRes.fileName) {
                 throw new Error(`Lỗi tạo giọng ở Cảnh #${item.sceneIndex || '?'} lượt #${li + 1} (${spec.label}): ${ttsRes?.error || 'Không tạo được âm thanh'}`);
               }
@@ -306,13 +334,25 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
             }
           } else if (item.dialogue?.trim()) {
             setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'}...`);
-            const ttsRes = await api.ttsSynthesize({
-              provider: scriptCfg.ttsProvider,
-              text: item.dialogue,
+            const dlg = resolveDialogueVoice({
+              language: scriptCfg.language,
+              voiceName: scriptCfg.voiceName,
               voiceId: defaultVoiceId,
-              endpoint: scriptCfg.ttsProvider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
+              provider: scriptCfg.ttsProvider,
+              sampleText: item.dialogue,
+              defaultVoiceId: defaultVoiceId || DEFAULT_VOICE_ID
+            });
+            logDialogueVoiceOnce(dlg);
+            const ttsRes = await api.ttsSynthesize({
+              provider: dlg.provider,
+              text: item.dialogue,
+              voiceId: dlg.voiceId,
+              language: dlg.languageCode,
+              fallbackVoiceId: dlg.fallbackVoiceId || undefined,
+              endpoint: dlg.provider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
               fileName: `voice-${jobId}-${++segCounter}`
             });
+            if (ttsRes?.note) addLog(`[Giọng thoại] ${ttsRes.note}`, 'warning');
             if (!ttsRes?.ok || !ttsRes.fileName) {
               throw new Error(`Lỗi tạo giọng Cảnh #${item.sceneIndex || '?'}: ${ttsRes?.error || 'Không tạo được âm thanh'}`);
             }

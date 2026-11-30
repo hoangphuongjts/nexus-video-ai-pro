@@ -4,8 +4,16 @@ import { useApp, type SceneItem } from '../../core/AppContext';
 import {
   resolvePresetForVoiceName,
   unmappedVoiceReason,
-  isOfflinePresetName
+  isOfflinePresetName,
+  DEFAULT_VOICE_ID,
+  DEFAULT_VOICE_NAME
 } from '../../../shared/voiceNameMap';
+import {
+  KOKORO_VOICES,
+  kokoroVoiceLabel,
+  kokoroVoiceByVoiceName,
+  resolveDialogueVoice
+} from '../../../shared/kokoroVoices';
 
 const TEMPLATES = [
   'Review sản phẩm',
@@ -80,6 +88,13 @@ export default function Step2ScriptConfigTab() {
   // Chọn tên giọng vùng miền phải đổi thật voiceId (trước đây dropdown chỉ gán voiceName
   // nên giọng không đổi — lỗi lớn nhất trong báo cáo test giọng 30/11/2026 §2).
   const handleVoiceNameChange = (name: string) => {
+    // Chọn tay giọng Kokoro: giọng Kokoro chỉ có ở CIT nên tự đổi Engine sang CIT
+    // cùng lúc (không thì mã giọng Kokoro gửi sang VieNeu/ElevenLabs sẽ lỗi).
+    const kokoro = kokoroVoiceByVoiceName(name);
+    if (kokoro) {
+      update({ voiceName: name, voiceId: kokoro.code, ttsProvider: 'cit' });
+      return;
+    }
     const preset = resolvePresetForVoiceName(name, scriptCfg.ttsProvider);
     update(preset ? { voiceName: name, voiceId: preset } : { voiceName: name });
   };
@@ -87,6 +102,12 @@ export default function Step2ScriptConfigTab() {
   // Đổi Engine thì tra lại preset cho tên giọng đang chọn; preset VieNeu/CIT mà đem
   // sang ElevenLabs/SAPI thì xóa voiceId để fallback toàn cục dùng, khỏi gửi nhầm.
   const handleProviderChange = (provider: typeof scriptCfg.ttsProvider) => {
+    // Đang chọn giọng Kokoro mà đổi Engine khỏi CIT: mã Kokoro không tồn tại ở
+    // Engine khác nên quay về giọng Việt mặc định thay vì giữ mã lỗi.
+    if (kokoroVoiceByVoiceName(scriptCfg.voiceName) && provider !== 'cit') {
+      update({ ttsProvider: provider, voiceName: DEFAULT_VOICE_NAME, voiceId: DEFAULT_VOICE_ID });
+      return;
+    }
     const preset = resolvePresetForVoiceName(scriptCfg.voiceName, provider);
     if (preset) {
       update({ ttsProvider: provider, voiceId: preset });
@@ -101,9 +122,20 @@ export default function Step2ScriptConfigTab() {
   // giọng Miền Tây) — để người dùng biết chứ không im lặng dùng giọng khác.
   const voicePreset = resolvePresetForVoiceName(scriptCfg.voiceName, scriptCfg.ttsProvider);
   const voiceWarning =
-    (scriptCfg.ttsProvider === 'vieneu' || scriptCfg.ttsProvider === 'cit') && !voicePreset
+    (scriptCfg.ttsProvider === 'vieneu' || scriptCfg.ttsProvider === 'cit') && !voicePreset && !kokoroVoiceByVoiceName(scriptCfg.voiceName)
       ? `Giọng "${scriptCfg.voiceName}" ${unmappedVoiceReason(scriptCfg.voiceName) ?? 'chưa có giọng tương ứng'} ở Engine ${scriptCfg.ttsProvider === 'vieneu' ? 'VieNeu' : 'CIT Voice Studio'} — khi tạo thoại sẽ dùng giọng mặc định của dự án thay vì giọng này.`
       : '';
+
+  // Giọng thoại sẽ dùng thật sau khi tự chọn theo ngôn ngữ (Kokoro): hiện ghi chú
+  // khi sẽ tự đổi giọng, cảnh báo khi ngôn ngữ không khớp giọng đã chọn tay hoặc
+  // chưa có giọng Kokoro — không im lặng đọc sai ngôn ngữ.
+  const dialogueVoice = resolveDialogueVoice({
+    language: scriptCfg.language,
+    voiceName: scriptCfg.voiceName,
+    voiceId: scriptCfg.voiceId,
+    provider: scriptCfg.ttsProvider,
+    sampleText: scriptCfg.generalIdea
+  });
 
   const handleSendForAiReview = async () => {
     if (reviewAi === 'none') return;
@@ -261,6 +293,9 @@ export default function Step2ScriptConfigTab() {
             <label className="label">Giọng có sẵn</label>
             <select className="select" value={scriptCfg.voiceName} onChange={(e) => handleVoiceNameChange(e.target.value)}>
               {regionVoices.map((v) => <option key={v} value={v}>{v}</option>)}
+              {KOKORO_VOICES.map((v) => (
+                <option key={v.code} value={kokoroVoiceLabel(v)}>{kokoroVoiceLabel(v)} (CIT, miễn phí)</option>
+              ))}
             </select>
           </div>
           <div>
@@ -276,6 +311,16 @@ export default function Step2ScriptConfigTab() {
         {voiceWarning && (
           <div style={{ fontSize: 12, color: 'var(--warning)', marginBottom: 12 }}>
             ⚠ {voiceWarning}
+          </div>
+        )}
+        {dialogueVoice.note && (
+          <div style={{ fontSize: 12, color: '#facc15', marginBottom: 12 }}>
+            ℹ {dialogueVoice.note}
+          </div>
+        )}
+        {dialogueVoice.warning && (
+          <div style={{ fontSize: 12, color: 'var(--warning)', marginBottom: 12 }}>
+            ⚠ {dialogueVoice.warning}
           </div>
         )}
         <button

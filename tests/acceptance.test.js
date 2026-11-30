@@ -1919,11 +1919,226 @@ test('19. Giọng offline (VieNeu/CIT): map 13 tên vùng miền -> preset thậ
       assert.equal(badRes.ok, false, 'Giọng không tồn tại phải lỗi rõ ràng thay vì trả file rỗng');
       assert.match(badRes.error || '', /400/);
     } finally {
+      // Hủy hết socket phía server trước khi đóng: fetch (undici) giữ pool
+      // keep-alive theo origin; socket cũ mà sống sang test sau sẽ làm POST đầu
+      // tiên tới cùng origin lỗi 'fetch failed' vì POST không được thử lại.
+      server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
       fs.rmSync(workDir, { recursive: true, force: true });
     }
   } finally {
     fs.rmSync(mapTmp, { recursive: true, force: true });
     fs.rmSync(citTmp, { recursive: true, force: true });
+  }
+});
+
+test('20. Giọng Kokoro (CIT): map ngôn ngữ -> giọng đã đối chiếu registry; tiếng Việt LUÔN quay về preset Việt; fallback êm khi Kokoro lỗi 400', async () => {
+  const { outFile: kokOut, tmpDir: kokTmp } = compileTsToTemp('src/shared/kokoroVoices.ts', 'kokoroVoices');
+  const { outFile: citOut, tmpDir: citTmp } = compileTsToTemp('src/main/modules/tts/providers/HttpTtsProviders.ts', 'httpTtsProvidersKokoro');
+  const { outFile: ttsOut, tmpDir: ttsTmp } = compileTsToTemp('src/main/modules/tts/TtsModule.ts', 'ttsModuleKokoro');
+  try {
+    const kok = require(kokOut);
+    // Map: đúng 7 thứ tiếng, mã giọng đã đối chiếu với registry CIT
+    // (apps/kokoro_engine.py LANGS + grep mã giọng toàn repo CIT).
+    const expected = {
+      en: 'af_heart', es: 'ef_dora', fr: 'ff_siwis', hi: 'hf_alpha',
+      ja: 'jf_alpha', pt: 'pf_dora', zh: 'zf_xiaoxiao'
+    };
+    assert.equal(kok.KOKORO_VOICES.length, 7, 'Chỉ map 7 thứ tiếng có mã giọng đã kiểm chứng trong repo CIT');
+    for (const [code, voiceId] of Object.entries(expected)) {
+      const v = kok.KOKORO_VOICE_BY_LANGUAGE[code];
+      assert.ok(v, `Phải có giọng Kokoro cho ${code}`);
+      assert.equal(v.code, voiceId, `Giọng mặc định của ${code} phải là ${voiceId}`);
+      assert.equal(kok.kokoroVoiceLanguage(voiceId), code);
+      assert.equal(kok.isKokoroVoiceId(voiceId), true);
+      assert.ok(kok.kokoroVoiceLabel(v).includes(v.languageLabel), 'Nhãn dropdown phải ghi rõ ngôn ngữ');
+    }
+    // Tiếng Ý có trong LANGS của Kokoro nhưng KHÔNG có mã giọng nào trong repo CIT
+    // -> không map, không bịa. Tiếng Hàn/Thái/Indo/Malay/Filipino cũng không có giọng.
+    assert.equal(kok.KOKORO_VOICE_BY_LANGUAGE['it'], undefined, 'Tiếng Ý chưa có mã giọng kiểm chứng — không được bịa');
+    for (const code of ['ko', 'th', 'id', 'ms', 'fil']) {
+      assert.equal(kok.KOKORO_VOICE_BY_LANGUAGE[code], undefined, `${code} chưa có giọng Kokoro — không được bịa`);
+    }
+    assert.equal(kok.isKokoroVoiceId('Trúc Ly'), false);
+    assert.equal(kok.isKokoroVoiceId('af_heart'), true);
+    assert.equal(kok.kokoroVoiceByDisplayName('Siwis (FR)').code, 'ff_siwis');
+    assert.equal(kok.kokoroVoiceByDisplayName('Alpha (JA)').code, 'jf_alpha');
+    assert.equal(kok.kokoroVoiceByVoiceName('Kokoro Heart — tiếng Anh').code, 'af_heart');
+    assert.equal(kok.kokoroVoiceByVoiceName('Kokoro Alpha (JA) — tiếng Nhật').code, 'jf_alpha');
+
+    // Đoán ngôn ngữ từ lời thoại (chỉ dùng khi để 'Tự nhận').
+    assert.equal(kok.detectDialogueLanguageCode('Xin chào cả nhà, hôm nay mình review sản phẩm này.'), 'vi');
+    assert.equal(kok.detectDialogueLanguageCode('Hello, this is a sample voice.'), 'en');
+    assert.equal(kok.detectDialogueLanguageCode('你好，这是示例声音。'), 'zh');
+    assert.equal(kok.detectDialogueLanguageCode('こんにちは、サンプル音声です。'), 'ja');
+    assert.equal(kok.detectDialogueLanguageCode(''), 'vi', 'Chuỗi rỗng -> mặc định an toàn là tiếng Việt');
+
+    const R = (o) => kok.resolveDialogueVoice({ provider: 'cit', ...o });
+
+    // (a) TIẾNG VIỆT + TỰ ĐỘNG -> preset Việt như cũ, tuyệt đối không sang Kokoro.
+    let r = R({ language: 'Tiếng Việt', voiceName: 'Nữ Hà Nội (Bạn bè)', voiceId: 'Trúc Ly', sampleText: 'Xin chào cả nhà.' });
+    assert.equal(r.voiceId, 'Trúc Ly');
+    assert.equal(r.kokoro, false);
+    assert.equal(r.languageCode, 'vi');
+    assert.equal(r.warning, null);
+
+    // (b) TIÊU CHÍ ĐẠT (anh chốt): tiếng Việt + giọng đã chọn là Kokoro Heart (tiếng
+    // Anh) -> kết quả thoại ra PHẢI là tiếng Việt: tự quay về preset Việt Trúc Ly,
+    // kèm cảnh báo; KHÔNG được ép giọng Anh đọc văn bản tiếng Việt.
+    r = R({ language: 'Tiếng Việt', voiceName: 'Kokoro Heart — tiếng Anh', voiceId: 'af_heart', sampleText: 'Xin chào cả nhà.' });
+    assert.equal(r.voiceId, 'Trúc Ly', 'Tiếng Việt + giọng Kokoro Heart -> phải quay về preset Việt Trúc Ly');
+    assert.equal(r.kokoro, false);
+    assert.equal(r.switched, true);
+    assert.match(r.warning || '', /không đọc được tiếng Việt/);
+
+    // (c) Tự động theo ngôn ngữ nước ngoài + Engine CIT -> giọng Kokoro của tiếng đó.
+    r = R({ language: 'English', voiceName: 'Nữ Hà Nội (Bạn bè)', voiceId: 'Trúc Ly' });
+    assert.equal(r.voiceId, 'af_heart');
+    assert.equal(r.kokoro, true);
+    assert.equal(r.languageCode, 'en');
+    assert.equal(r.fallbackVoiceId, 'Trúc Ly', 'Phải có preset Việt dự phòng khi app CIT chưa tải model Kokoro');
+    r = R({ language: '中文', voiceName: 'Nữ Hà Nội (Bạn bè)', voiceId: 'Trúc Ly' });
+    assert.equal(r.voiceId, 'zf_xiaoxiao');
+    assert.equal(r.languageCode, 'zh');
+    r = R({ language: 'Español', voiceName: 'Nữ Hà Nội (Bạn bè)', voiceId: 'Trúc Ly' });
+    assert.equal(r.voiceId, 'ef_dora');
+
+    // (d) 'Tự nhận' đoán từ lời thoại: tiếng Anh -> Kokoro, tiếng Việt -> preset Việt.
+    r = R({ language: 'Tự nhận theo ý tưởng', voiceName: 'Nữ Hà Nội (Bạn bè)', voiceId: 'Trúc Ly', sampleText: 'Hello, this is a test.' });
+    assert.equal(r.voiceId, 'af_heart');
+    r = R({ language: 'Tự nhận (Tiếng Việt)', voiceName: 'Nữ Hà Nội (Bạn bè)', voiceId: 'Trúc Ly', sampleText: 'Xin chào cả nhà.' });
+    assert.equal(r.voiceId, 'Trúc Ly');
+    assert.equal(r.kokoro, false);
+
+    // (e) Ngôn ngữ Kokoro chưa có -> giữ giọng hiện tại + cảnh báo, không bịa giọng.
+    r = R({ language: '한국어', voiceName: 'Nữ Hà Nội (Bạn bè)', voiceId: 'Trúc Ly' });
+    assert.equal(r.voiceId, 'Trúc Ly');
+    assert.equal(r.kokoro, false);
+    assert.match(r.warning || '', /chưa có giọng Kokoro/);
+    r = R({ language: 'ไทย', voiceName: 'Nữ Hà Nội (Bạn bè)', voiceId: 'Trúc Ly' });
+    assert.match(r.warning || '', /chưa có giọng Kokoro/);
+
+    // (f) Ngôn ngữ nước ngoài nhưng Engine không phải CIT -> không tự đổi Engine,
+    // giữ giọng hiện tại + cảnh báo đổi sang CIT.
+    r = kok.resolveDialogueVoice({ language: 'English', voiceName: 'Nữ Hà Nội (Bạn bè)', voiceId: 'Trúc Ly', provider: 'vieneu' });
+    assert.equal(r.voiceId, 'Trúc Ly');
+    assert.equal(r.kokoro, false);
+    assert.match(r.warning || '', /đổi Engine sang CIT/);
+
+    // (g) Chọn tay giọng Kokoro đúng tiếng -> giữ nguyên giọng đó; chọn tay giọng
+    // Kokoro khác tiếng -> giữ giọng đã chọn tay + cảnh báo rõ (không im lặng đọc sai).
+    r = R({ language: 'English', voiceName: 'Kokoro Heart — tiếng Anh', voiceId: 'af_heart' });
+    assert.equal(r.voiceId, 'af_heart');
+    assert.equal(r.warning, null);
+    r = R({ language: 'English', voiceName: 'Kokoro Siwis (FR) — tiếng Pháp', voiceId: 'ff_siwis' });
+    assert.equal(r.voiceId, 'ff_siwis', 'Chọn tay giọng Pháp thì giữ giọng Pháp đã chọn');
+    assert.equal(r.languageCode, 'fr', 'Mã language gửi lên phải theo tiếng của giọng (Kokoro đọc theo tiếng của giọng)');
+    assert.match(r.warning || '', /đọc tiếng Pháp/);
+
+    // Mức provider: fake server mô phỏng đúng contract CIT — giọng Kokoro + văn bản
+    // tiếng Việt -> 400 (như app CIT thật); giọng Kokoro + văn bản nước ngoài -> WAV
+    // 24 kHz; preset Việt -> WAV 48 kHz. Mã `language` phải đi kèm request CIT.
+    const wavBytes = (sampleRate) => {
+      const header = Buffer.alloc(44);
+      header.write('RIFF', 0);
+      header.writeUInt32LE(36 + 4800, 4);
+      header.write('WAVE', 8);
+      header.write('fmt ', 12);
+      header.writeUInt32LE(16, 16);
+      header.writeUInt16LE(1, 20);
+      header.writeUInt16LE(1, 22);
+      header.writeUInt32LE(sampleRate, 24);
+      header.writeUInt32LE(sampleRate * 2, 28);
+      header.writeUInt16LE(2, 32);
+      header.writeUInt16LE(16, 34);
+      header.write('data', 36);
+      header.writeUInt32LE(4800, 40);
+      return Buffer.concat([header, Buffer.alloc(4800)]);
+    };
+    const KOKORO_CODES = new Set(kok.KOKORO_VOICES.map((v) => v.code));
+    const VIETNAMESE_RE = /[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/i;
+    const seenBodies = [];
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}');
+        seenBodies.push({ url: req.url, body });
+        if (req.url !== '/api/tts/generate') { res.writeHead(404); res.end(); return; }
+        const isKokoro = KOKORO_CODES.has(body.voice_id);
+        const isVietnameseText = VIETNAMESE_RE.test(body.text || '');
+        if (isKokoro && isVietnameseText) {
+          // Đúng hành vi app CIT thật: Kokoro không có mã `vi` -> 400.
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ detail: 'Kokoro không đọc được tiếng Việt' }));
+          return;
+        }
+        if (!isKokoro && !['Trúc Ly', 'Hải Đăng'].includes(body.voice_id)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ detail: `Voice '${body.voice_id}' not found` }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'audio/wav', 'X-Sample-Rate': String(isKokoro ? 24000 : 48000) });
+        res.end(wavBytes(isKokoro ? 24000 : 48000));
+      });
+    });
+    // Fake server chạy cổng NGẪU NHIÊN (không dùng 8001): test 19 đã dùng cổng
+    // 8001 mặc định của CIT; fetch (undici) giữ pool keep-alive theo origin nên
+    // POST đầu tiên tới cùng origin 8001 sau test 19 có thể rơi vào socket cũ đã
+    // chết và lỗi 'fetch failed' (POST không được thử lại). Cổng ngẫu nhiên cho
+    // origin mới, pool mới — hành vi cần khóa (endpoint mặc định 8001) đã có ở
+    // test 19, test này truyền endpoint tường minh.
+    let port;
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    port = server.address().port;
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-kokoro-test-'));
+    try {
+      const { CitVoiceProvider } = require(citOut);
+      const provider = new CitVoiceProvider();
+      const endpoint = `http://127.0.0.1:${port}/api/tts/generate`;
+      // Kokoro + tiếng Anh -> audio thật, body mang language 'en'.
+      const enRes = await provider.synthesize(
+        { text: 'Hello, this is a sample voice.', voiceId: 'af_heart', speed: 1, language: 'en', endpoint },
+        workDir
+      );
+      assert.equal(enRes.ok, true, `Kokoro Heart phải đọc được tiếng Anh (port=${port}, error=${enRes.error}, seen=${JSON.stringify(seenBodies.map((b) => b.body.voice_id))})`);
+      assert.ok(fs.existsSync(enRes.path));
+      assert.equal(seenBodies[seenBodies.length - 1].body.language, 'en', 'Request CIT phải mang mã language');
+      // Kokoro + tiếng Việt -> 400 thô ở tầng provider (lớp resolver ở trên mới là
+      // chỗ chặn để không bao giờ gửi trường hợp này đi).
+      const viRes = await provider.synthesize(
+        { text: 'Xin chào cả nhà.', voiceId: 'af_heart', speed: 1, language: 'vi', endpoint },
+        workDir
+      );
+      assert.equal(viRes.ok, false, 'Ép giọng Kokoro đọc tiếng Việt phải lỗi 400 như app CIT thật');
+      assert.match(viRes.error || '', /400/);
+
+      // TtsModule: Kokoro lỗi 400 -> thử lại một lần bằng preset Việt dự phòng,
+      // kết quả cuối là audio tiếng Việt, không crash, không lộ lỗi 400 thô.
+      const { TtsModule } = require(ttsOut);
+      const mod = new TtsModule([provider]);
+      mod.ffmpeg = { workDir };
+      const retryRes = await mod.synthesize({
+        provider: 'cit',
+        text: 'Xin chào cả nhà, hôm nay mình review sản phẩm này.',
+        voiceId: 'af_heart',
+        language: 'en',
+        fallbackVoiceId: 'Trúc Ly',
+        endpoint
+      });
+      assert.equal(retryRes.ok, true, 'Thử lại bằng preset Việt phải ra audio');
+      assert.ok(retryRes.fileName && fs.existsSync(retryRes.path), 'File audio thử lại phải được ghi ra');
+      assert.ok((retryRes.note || '').includes('Trúc Ly'), 'Phải ghi chú đã tự đổi sang giọng Việt Trúc Ly');
+      assert.equal(seenBodies.filter((b) => b.body.voice_id === 'af_heart').length, 3, 'Đã gọi Kokoro 3 lần (en ok + vi 400 + lần thử đầu của TtsModule cũng 400)');
+      assert.ok(seenBodies.some((b) => b.body.voice_id === 'Trúc Ly'), 'Lần thử lại phải gọi preset Việt Trúc Ly');
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(kokTmp, { recursive: true, force: true });
+    fs.rmSync(citTmp, { recursive: true, force: true });
+    fs.rmSync(ttsTmp, { recursive: true, force: true });
   }
 });

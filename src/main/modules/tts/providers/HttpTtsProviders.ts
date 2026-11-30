@@ -21,7 +21,11 @@ async function callHttpTts(
         text: req.text,
         voice: req.voiceId,
         voice_id: req.voiceId,
-        speed: Number(req.speed) || 1.0
+        speed: Number(req.speed) || 1.0,
+        // Mã ngôn ngữ chỉ gửi cho CIT (docs CIT §3/§4.4: Kokoro bỏ qua `language`
+        // nhưng mã phải có trong `languages` của GET /health; VieNeu bỏ qua tham
+        // số này). Không gửi cho server VieNeu riêng để body giữ nguyên như cũ.
+        ...(providerId === 'cit' && req.language ? { language: req.language } : {})
       })
     });
 
