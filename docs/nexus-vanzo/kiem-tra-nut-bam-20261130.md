@@ -1,6 +1,6 @@
 # Báo cáo kiểm tra nút bấm Nexus Video AI Pro 1.0.0 so với Vanzo 1.4.29
 
-> **Cập nhật 30/11/2026:** 3 lỗi P0 trong báo cáo này đã được sửa — xem `sua-loi-p0-20261130.md`. (1) Nút "LÀM MỚI" xóa toàn bộ cảnh → đổi thành "Xóa cảnh" + hỏi xác nhận. (2) CloneIdea "TẠO N VIDEO" gửi mù tới lane-1 → đi qua hàng đợi `museEnqueueBatch` với jobId, job hiện trong khay tác vụ. (3) Job ảnh không có đường về tự động → preload bắt ảnh Muse kèm jobId/runId (`muse:capturedImage`).
+> **Cập nhật 30/11/2026:** Xóa cảnh đã có xác nhận và hàng đợi đã nối vào Sao chép ý tưởng trong Studio. Nhận ảnh tự động qua Muse còn mở. Dùng nút Nạp ảnh kết quả Muse theo tác vụ. [Biên bản sửa và kiểm chứng](sua-loi-p0-20261130.md).
 
 - **Ngày:** 30/11/2026
 - **Nexus:** repo `hoangphuongjts/nexus-video-ai-pro`, commit `6f405cb`
@@ -61,6 +61,8 @@
 ---
 
 ## §1. Bảng tổng kết verdict — 66 nút bấm/hành động đã audit
+
+> Bảng này ghi mốc lúc audit. Tình trạng P0 sau rà soát nằm trong [biên bản cập nhật](sua-loi-p0-20261130.md), gồm nút Xóa cảnh, hàng đợi ở tuyến Studio và phương án nạp ảnh Muse theo job.
 
 **Đếm:** 49 NỐI THẬT · 6 NỐI MỘT NỬA · 4 CHỈ MỞ MÀN HÌNH · 4 BẢN NHÁP-GIẢ LẬP · 3 CHƯA NỐI.
 

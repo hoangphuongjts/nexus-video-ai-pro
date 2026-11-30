@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Upload, Search, Plus, Trash2, Play, Sparkles, Video } from 'lucide-react';
-import { useApp, type CloneProduct, type QuickJob } from '../../core/AppContext';
+import { useApp, type CloneProduct } from '../../core/AppContext';
+import { queueCloneProducts } from './cloneMuseJobs';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 
 export default function CloneIdeaTab() {
@@ -136,42 +137,13 @@ export default function CloneIdeaTab() {
   };
 
   const handleCreateVideos = async () => {
-    const valid = products.filter((p) => p.title.trim() && p.scriptText.trim());
-    if (!valid.length) return addLog('Hãy phân tích & kiểm tra kịch bản trước khi tạo video.', 'warning');
-    const targetProjectId = activeProject.id;
-    const newJobs: QuickJob[] = [];
-    const batchPayload: any[] = [];
-    for (const p of valid) {
-      const jobId = `cjob-${Date.now()}-${p.id}`;
-      newJobs.push({
-        id: jobId,
-        productId: p.id,
-        kind: 'video',
-        prompt: p.scriptText,
-        title: p.title,
-        status: 'queued',
-        progress: 0,
-        eta: 'Đang chờ lane',
-        stepText: 'Chờ lane'
-      });
-      batchPayload.push({
-        jobId,
-        projectId: targetProjectId,
-        productId: p.id,
-        kind: 'video',
-        title: p.title,
-        slotId: p.id,
-        aspectRatio: scriptCfg.aspectRatio,
-        prompt: p.scriptText,
-        lockedProductImages: p.selectedImages
-      });
+    try {
+      const count = await queueCloneProducts(api, activeProject, products, updateProjectById);
+      addLog(count ? '[Sao chép ý tưởng] Đã xếp hàng ' + count + ' video.'
+        : 'Hãy phân tích và kiểm tra kịch bản, hoặc đợi các việc đang chạy.', count ? 'info' : 'warning');
+    } catch (error) {
+      addLog(error instanceof Error ? error.message : 'Không xếp được việc Muse.', 'error');
     }
-    updateProjectById(targetProjectId, (proj) => ({
-      ...proj,
-      quickJobs: [...newJobs, ...(proj.quickJobs || [])]
-    }));
-    const res = await api.museEnqueueBatch(batchPayload);
-    addLog(`[Sao chép ý tưởng] Đã xếp hàng ${res?.queuedCount ?? newJobs.length} video vào 2 lane cho dự án ${targetProjectId}.`);
   };
 
   return (

@@ -13,12 +13,13 @@ import {
   Lock,
   Eye
 } from 'lucide-react';
-import { useApp, type SceneItem, type SceneDialogueLine } from '../../core/AppContext';
+import { useApp, type QuickJob, type SceneItem, type SceneDialogueLine } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { BackgroundLibraryModal, PresetLibraryModal } from '../../components/BackgroundAndPresetModals';
 import Step4MergeExportTab from './Step4MergeExportTab';
 import { queueMuseScenes } from './museSceneJobs';
+import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
 import { validateCreateScenesPayload } from '../../../shared/projectState';
 
@@ -99,6 +100,8 @@ export default function DetailStudioView() {
   const [cloneSampleUrl, setCloneSampleUrl] = useState('');
   const [cloneNewProduct, setCloneNewProduct] = useState('');
   const [cloneAnalysis, setCloneAnalysis] = useState('Hook 3s mở đầu mạnh • Cảnh 2 cận cảnh tính năng • Cảnh 3 chốt CTA');
+  const cloneProducts = activeProject.cloneProducts || [];
+  const [cloneSending, setCloneSending] = useState(false);
 
   // Preview video & inline TTS states
   const [previewSrc, setPreviewSrc] = useState('');
@@ -370,6 +373,19 @@ export default function DetailStudioView() {
       return;
     }
     await enqueueScenes(scenes, 'video');
+  };
+
+  const enqueueCloneVideos = async (retry?: QuickJob) => {
+    setCloneSending(true);
+    try {
+      const count = await queueCloneProducts(api, activeProject, cloneProducts, updateProjectById, retry);
+      addLog(count ? '[Sao chép ý tưởng] Đã xếp hàng ' + count + ' video.'
+        : '[Sao chép ý tưởng] Hãy kiểm tra kịch bản và các tác vụ đang chờ.', count ? 'info' : 'warning');
+    } catch (error) {
+      addLog(error instanceof Error ? error.message : 'Không xếp được việc Muse.', 'error');
+    } finally {
+      setCloneSending(false);
+    }
   };
 
   const handleClonePushDraft = () => {
@@ -659,6 +675,30 @@ export default function DetailStudioView() {
               />
               <button className="btn btn-yellow" style={{ width: '100%', fontSize: 11.5 }} onClick={handleClonePushDraft}>
                 Đưa bản nháp vào Studio
+              </button>
+              <button className="btn" style={{ marginTop: 6 }} disabled={!cloneNewProduct.trim()} onClick={() => {
+                const title = cloneNewProduct.trim();
+                updateProjectById(activeProject.id, (current) => ({ ...current, cloneProducts: [...current.cloneProducts, {
+                  id: crypto.randomUUID(), title, price: '', images: [], selectedImages: [], scriptText: ''
+                }] }));
+                setCloneNewProduct('');
+              }}>Thêm sản phẩm vào lô</button>
+              {cloneProducts.map((item) => <div key={item.id} className="card" style={{ marginTop: 6 }}>
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <strong>{item.title}</strong>
+                  <button className="btn" type="button" aria-label={'Gỡ ' + item.title + ' khỏi lô'} onClick={() =>
+                    updateProjectById(activeProject.id, (current) => ({ ...current, cloneProducts: current.cloneProducts.filter((entry) => entry.id !== item.id) }))
+                  }>Gỡ</button>
+                </div>
+                <textarea className="textarea" aria-label={'Kịch bản Muse cho ' + item.title} placeholder="Nhập kịch bản đã duyệt" value={item.scriptText}
+                  onChange={(event) => {
+                    const scriptText = event.target.value;
+                    updateProjectById(activeProject.id, (current) => ({ ...current, cloneProducts: current.cloneProducts.map((entry) =>
+                      entry.id === item.id ? { ...entry, scriptText } : entry) }));
+                  }} />
+              </div>)}
+              <button className="btn btn-ruby" disabled={cloneSending || !cloneProducts.some(canQueueCloneProduct)} onClick={() => void enqueueCloneVideos()}>
+                Tạo {cloneProducts.filter(canQueueCloneProduct).length} video
               </button>
             </div>
           )}
@@ -1479,9 +1519,16 @@ export default function DetailStudioView() {
               <span style={{ fontSize: 12, fontWeight: 700, color: '#facc15' }}>
                 KHAY TÁC VỤ: {(activeProject.quickJobs || []).filter((j) => j.status === 'running').length} chạy • {(activeProject.quickJobs || []).filter((j) => j.status === 'queued').length} chờ • {(activeProject.quickJobs || []).filter((j) => j.status === 'failed').length} lỗi
               </span>
-              {activeProject.quickJobs.filter((job) => job.status === 'running' && job.runId && job.laneId).map((job) => (
+              {activeProject.quickJobs.filter((job) =>
+                (job.status === 'running' && job.runId && job.laneId) ||
+                (activeProject.mode === 'clone' && job.productId && job.kind === 'video' && ['queued', 'failed', 'interrupted', 'done'].includes(job.status))
+              ).map((job) => (
                 <div className="row" key={job.id}>
-                  <span>{job.title} — {job.stepText}</span>
+                  <span>{job.title} — {job.stepText}{job.error ? ' · ' + job.error : ''}</span>
+                  {activeProject.mode === 'clone' && job.productId && ['failed', 'interrupted'].includes(job.status) && (
+                    <button className="btn" disabled={cloneSending || !cloneProducts.some((item) => item.id === job.productId && canQueueCloneProduct(item))}
+                      onClick={() => void enqueueCloneVideos(job)}>Thử lại</button>
+                  )}
                   <MuseJobActions job={job} imageMediaId={job.kind === 'video' ? scenes.find((scene) => scene.id === job.sceneId)?.imageMediaId : undefined} />
                 </div>
               ))}

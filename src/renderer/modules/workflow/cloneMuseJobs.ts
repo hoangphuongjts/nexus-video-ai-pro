@@ -1,0 +1,66 @@
+import type { CloneProduct, ProjectData, QuickJob } from '../../core/AppContext';
+
+type UpdateProject = (id: string, updater: (project: ProjectData) => ProjectData) => void;
+type QueueApi = { museEnqueueBatch: (jobs: unknown[]) => Promise<{ ok: boolean; queuedCount: number }> };
+const submitting = new Set<string>();
+
+export function canQueueCloneProduct(product: CloneProduct): boolean {
+  return Boolean(product.title.trim() && product.scriptText.trim());
+}
+
+export async function queueCloneProducts(
+  api: QueueApi,
+  project: ProjectData,
+  products: CloneProduct[],
+  update: UpdateProject,
+  retry?: QuickJob
+): Promise<number> {
+  const keyFor = (productId: string) => JSON.stringify([project.id, productId]);
+  const selected = Array.from(new Map(products.map((product) => [product.id, product])).values()).filter((product) =>
+    canQueueCloneProduct(product) && !submitting.has(keyFor(product.id)) &&
+    !project.quickJobs.some((job) => job.productId === product.id && job.kind === 'video' && ['queued', 'running'].includes(job.status)) &&
+    (!retry || (retry.productId === product.id && ['failed', 'interrupted'].includes(retry.status)))
+  );
+  if (!selected.length) return 0;
+  const jobs: QuickJob[] = selected.map((product) => ({
+    id: retry?.id ?? crypto.randomUUID(),
+    productId: product.id,
+    kind: 'video',
+    title: product.title.trim(),
+    prompt: product.scriptText.trim(),
+    status: 'queued',
+    progress: 0,
+    eta: 'Đang chờ lane',
+    stepText: 'Chờ tài khoản Muse'
+  }));
+  const payloads = jobs.map((job, index) => ({
+    jobId: job.id,
+    projectId: project.id,
+    productId: job.productId,
+    kind: job.kind,
+    title: job.title,
+    slotId: job.productId,
+    aspectRatio: project.scriptCfg.aspectRatio,
+    preferredAccountId: project.scriptCfg.preferredAccountId || 'auto',
+    prompt: job.prompt,
+    lockedProductImages: selected[index].selectedImages
+  }));
+  const ids = new Set(jobs.map((job) => job.id));
+  for (const item of selected) submitting.add(keyFor(item.id));
+  try {
+    update(project.id, (current) => ({ ...current, quickJobs: [...jobs, ...current.quickJobs.filter((job) => !ids.has(job.id))] }));
+    const result = await api.museEnqueueBatch(payloads);
+    if (!result.ok || result.queuedCount !== jobs.length) throw new Error('Một hoặc nhiều video chưa được xếp hàng.');
+    return result.queuedCount;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Không kết nối được hàng đợi Muse.';
+    update(project.id, (current) => ({
+      ...current,
+      quickJobs: current.quickJobs.map((job) => ids.has(job.id) && job.status === 'queued' && !job.runId
+        ? { ...job, status: 'failed', stepText: 'Không xếp được việc', error: message } : job)
+    }));
+    throw error;
+  } finally {
+    for (const item of selected) submitting.delete(keyFor(item.id));
+  }
+}
