@@ -1,0 +1,414 @@
+export interface CapturedClipPayload {
+  projectId?: string;
+  sceneId?: string;
+  laneId?: string;
+  name: string;
+  workName: string;
+  mediaId?: string;
+  mediaUrl?: string;
+}
+
+export interface CapturedImagePayload {
+  projectId?: string;
+  sceneId?: string;
+  laneId?: string;
+  mediaId?: string;
+  imageUrl: string;
+}
+
+export interface SceneDialogueLine {
+  id: string;
+  speakerId?: string;
+  speakerName?: string;
+  text: string;
+  startSec?: number;
+  endSec?: number;
+}
+
+export interface ProjectSceneLike {
+  id: string;
+  index: number;
+  visualPrompt: string;
+  dialogue: string;
+  durationSec?: number;
+  characterIds?: string[];
+  dialogueLines?: SceneDialogueLine[];
+  hasProduct: boolean;
+  muteOnMerge: boolean;
+  imageUrl?: string;
+  imageMediaId?: string;
+  imageHistory?: string[];
+  imageApproved: boolean;
+  videoWorkName?: string;
+  videoMediaId?: string;
+  status: 'pending' | 'image_done' | 'video_done';
+}
+
+export interface ProjectRecordLike {
+  id: string;
+  name: string;
+  mode: 'detail' | 'quick' | 'clone';
+  product: any;
+  scriptCfg: any;
+  scenes: ProjectSceneLike[];
+  capturedClips: Array<{ id: string; name: string; workName: string; mediaId?: string }>;
+  updatedAt: string;
+  [key: string]: any;
+}
+
+export function updateProjectInList<T extends ProjectRecordLike>(
+  projects: T[],
+  targetProjectId: string,
+  updater: (p: T) => T
+): T[] {
+  return projects.map((p) =>
+    p.id === targetProjectId ? { ...updater(p), updatedAt: new Date().toISOString() } : p
+  );
+}
+
+export function applyCapturedClipToProjects<T extends ProjectRecordLike>(
+  projects: T[],
+  fallbackActiveProjectId: string,
+  clip: CapturedClipPayload
+): { nextProjects: T[]; targetProjectId: string } {
+  const targetProjectId = clip.projectId || fallbackActiveProjectId;
+  const nextProjects = updateProjectInList(projects, targetProjectId, (p) => ({
+    ...p,
+    capturedClips: [
+      ...p.capturedClips,
+      { id: clip.workName, name: clip.name, workName: clip.workName, mediaId: clip.mediaId }
+    ],
+    scenes: clip.sceneId
+      ? p.scenes.map((sc) =>
+          sc.id === clip.sceneId
+            ? { ...sc, videoWorkName: clip.workName, videoMediaId: clip.mediaId || sc.videoMediaId, status: 'video_done' }
+            : sc
+        )
+      : p.scenes
+  }));
+  return { nextProjects, targetProjectId };
+}
+
+export function applyCapturedImageToProjects<T extends ProjectRecordLike>(
+  projects: T[],
+  fallbackActiveProjectId: string,
+  img: CapturedImagePayload
+): { nextProjects: T[]; targetProjectId: string } {
+  const targetProjectId = img.projectId || fallbackActiveProjectId;
+  const nextProjects = updateProjectInList(projects, targetProjectId, (p) => ({
+    ...p,
+    scenes: img.sceneId
+      ? p.scenes.map((sc) =>
+          sc.id === img.sceneId
+            ? {
+                ...sc,
+                imageUrl: img.imageUrl,
+                imageMediaId: img.mediaId || sc.imageMediaId,
+                imageApproved: false, // Must be explicitly approved by user ("Chờ duyệt")
+                status: sc.videoWorkName ? sc.status : 'image_done'
+              }
+            : sc
+        )
+      : p.scenes
+  }));
+  return { nextProjects, targetProjectId };
+}
+
+export function restoreProjectsState<T extends ProjectRecordLike>(
+  savedList: unknown,
+  savedActiveId: unknown
+): { projects: T[]; activeProjectId: string } | null {
+  if (!Array.isArray(savedList) || savedList.length === 0) return null;
+  const list = (savedList as T[]).map((p) => {
+    const quickJobsRaw = Array.isArray(p.quickJobs) ? p.quickJobs : [];
+    const recoveredJobs = quickJobsRaw.map((j: any) =>
+      j?.status === 'running'
+        ? { ...j, status: 'interrupted', stepText: 'Bị gián đoạn khi tắt app — cần xử lý / Thử lại' }
+        : j
+    );
+    const legacyCast = [p.selectedChar1Id, p.selectedChar2Id].filter((x): x is string => typeof x === 'string' && x.length > 0);
+    const castCharacterIds = Array.isArray(p.castCharacterIds)
+      ? Array.from(new Set(p.castCharacterIds.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0)))
+      : Array.from(new Set(legacyCast));
+    return {
+      ...p,
+      castCharacterIds,
+      scenes: Array.isArray(p.scenes) ? p.scenes : [],
+      capturedClips: Array.isArray(p.capturedClips) ? p.capturedClips : [],
+      quickProducts: Array.isArray(p.quickProducts) ? p.quickProducts : [],
+      quickJobs: recoveredJobs,
+      cloneProducts: Array.isArray(p.cloneProducts) ? p.cloneProducts : []
+    };
+  });
+  const activeId =
+    typeof savedActiveId === 'string' && list.some((p) => p.id === savedActiveId)
+      ? savedActiveId
+      : list[0].id;
+  return { projects: list, activeProjectId: activeId };
+}
+
+export interface QuickJobStatusPayload {
+  jobId: string;
+  projectId?: string;
+  laneId?: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'canceled' | 'interrupted';
+  progress?: number;
+  stepText?: string;
+  error?: string;
+  workName?: string;
+}
+
+export function applyQuickJobStatusToProjects<T extends ProjectRecordLike>(
+  projects: T[],
+  payload: QuickJobStatusPayload
+): T[] {
+  if (!payload?.jobId) return projects;
+  return projects.map((p) => {
+    if (payload.projectId && p.id !== payload.projectId) return p;
+    if (!Array.isArray(p.quickJobs)) return p;
+    const hasJob = p.quickJobs.some((j: any) => j.id === payload.jobId);
+    if (!hasJob) return p;
+    return {
+      ...p,
+      quickJobs: p.quickJobs.map((j: any) => {
+        if (j.id !== payload.jobId) return j;
+        if (j.status === 'done' && payload.status !== 'done') return j;
+        return {
+          ...j,
+          status: payload.status,
+          laneId: payload.laneId ?? j.laneId,
+          progress: typeof payload.progress === 'number' ? payload.progress : j.progress,
+          stepText: payload.stepText ?? j.stepText,
+          error: payload.error,
+          workName: payload.workName ?? j.workName,
+          eta: payload.status === 'done' ? 'Hoàn tất' : payload.status === 'queued' ? 'Đang chờ lane' : payload.laneId || j.eta
+        };
+      }),
+      updatedAt: new Date().toISOString()
+    };
+  });
+}
+
+export interface AiActionApplyResult<T extends ProjectRecordLike> {
+  applied: boolean;
+  reason?: string;
+  targetProjectId: string;
+  nextProjects: T[];
+  gotoStep?: string;
+}
+
+const VALID_STEPS = new Set(['step1', 'step2', 'step3', 'step4', 'autovideo', 'aihub', 'publisher', 'archive', 'logs', 'proxy']);
+
+export interface NavigationResult {
+  ok: boolean;
+  reason?: string;
+  nextActiveProjectId?: string;
+  nextActiveTab?: string;
+  nextStudioView?: 'scenes' | 'merge';
+  nextStudioStep?: 'step1' | 'step2' | 'step3' | 'step4';
+}
+
+export function resolveStepNavigation<T extends ProjectRecordLike>(
+  projects: T[],
+  fallbackActiveProjectId: string,
+  step: string,
+  targetProjectId?: string
+): NavigationResult {
+  if (!VALID_STEPS.has(step)) {
+    return { ok: false, reason: `Bước không hợp lệ: ${step}` };
+  }
+  const resolvedId = targetProjectId || fallbackActiveProjectId;
+  const targetProject = projects.find((p) => p.id === resolvedId);
+  if (!targetProject) {
+    return { ok: false, reason: 'Dự án đích đã đóng hoặc không tồn tại.' };
+  }
+
+  if (step === 'step4') {
+    const hasClips =
+      targetProject.scenes.some((s) => Boolean(s.videoWorkName)) ||
+      (targetProject.capturedClips?.length || 0) > 0;
+    if (!hasClips) {
+      return { ok: false, reason: 'Dự án đích chưa có clip video nào để mở Ghép phim.' };
+    }
+    return {
+      ok: true,
+      nextActiveProjectId: targetProject.id,
+      nextActiveTab: 'step1',
+      nextStudioView: 'merge',
+      nextStudioStep: 'step4'
+    };
+  }
+
+  if (step === 'step1' || step === 'step2' || step === 'step3') {
+    return {
+      ok: true,
+      nextActiveProjectId: targetProject.id,
+      nextActiveTab: 'step1',
+      nextStudioView: 'scenes',
+      nextStudioStep: step
+    };
+  }
+
+  return {
+    ok: true,
+    nextActiveProjectId: targetProject.id,
+    nextActiveTab: step
+  };
+}
+
+export interface CreateScenesValidationOpts {
+  expectedAspectRatio?: '9:16' | '16:9';
+  hasDialogue?: boolean;
+  validCharacterIds?: string[];
+}
+
+export function validateCreateScenesPayload(
+  cmd: any,
+  opts?: CreateScenesValidationOpts
+): { ok: boolean; errors: string[]; normalizedScenes?: ProjectSceneLike[] } {
+  const errors: string[] = [];
+  if (!cmd || cmd.action !== 'create_scenes') {
+    return { ok: false, errors: ['Thiếu action="create_scenes".'] };
+  }
+  if (cmd.aspectRatio && cmd.aspectRatio !== '9:16' && cmd.aspectRatio !== '16:9') {
+    errors.push(`Tỷ lệ "${cmd.aspectRatio}" không hợp lệ (chỉ nhận 9:16 hoặc 16:9).`);
+  }
+  if (!Array.isArray(cmd.scenes) || cmd.scenes.length === 0) {
+    errors.push('Danh sách scenes đang trống.');
+    return { ok: false, errors };
+  }
+  if (cmd.scenes.length > 20) {
+    errors.push(`Số cảnh (${cmd.scenes.length}) vượt quá giới hạn tối đa 20 cảnh.`);
+  }
+  const validCharSet = opts?.validCharacterIds ? new Set(opts.validCharacterIds) : null;
+  const limited = cmd.scenes.slice(0, 20);
+  const normalizedScenes: ProjectSceneLike[] = limited.map((sc: any, i: number) => {
+    const vp = String(sc?.visualPrompt || '').trim();
+    if (!vp) errors.push(`Cảnh #${i + 1}: thiếu mô tả hình ảnh (visualPrompt).`);
+
+    const charIds = Array.isArray(sc?.characterIds)
+      ? sc.characterIds.map((x: any) => String(x || '').trim()).filter(Boolean)
+      : [];
+    if (validCharSet) {
+      for (const cid of charIds) {
+        if (!validCharSet.has(cid)) errors.push(`Cảnh #${i + 1}: characterId "${cid}" không có trong danh sách nhân vật.`);
+      }
+    }
+
+    const rawLines = Array.isArray(sc?.dialogueLines) ? sc.dialogueLines : [];
+    const dialogueLines: SceneDialogueLine[] = rawLines
+      .map((ln: any, lIdx: number) => ({
+        id: String(ln?.id || `line-${Date.now()}-${i + 1}-${lIdx + 1}`),
+        speakerId: ln?.speakerId ? String(ln.speakerId) : undefined,
+        speakerName: ln?.speakerName ? String(ln.speakerName) : undefined,
+        text: String(ln?.text || '').trim().slice(0, 500),
+        startSec: typeof ln?.startSec === 'number' ? ln.startSec : undefined,
+        endSec: typeof ln?.endSec === 'number' ? ln.endSec : undefined
+      }))
+      .filter((ln: SceneDialogueLine) => ln.text.length > 0);
+
+    if (validCharSet) {
+      for (const ln of dialogueLines) {
+        if (ln.speakerId && !validCharSet.has(ln.speakerId)) {
+          errors.push(`Cảnh #${i + 1}: speakerId "${ln.speakerId}" không hợp lệ.`);
+        }
+      }
+    }
+
+    const joinedDialogue = dialogueLines.length > 0
+      ? dialogueLines.map((l) => l.text).join(' ')
+      : String(sc?.dialogue || '').trim().slice(0, 500);
+
+    if (opts?.hasDialogue === false && joinedDialogue.length > 0) {
+      errors.push(`Cảnh #${i + 1}: dự án đang ở chế độ Không thoại nhưng có lời thoại.`);
+    }
+
+    const dur = typeof sc?.durationSec === 'number' && sc.durationSec > 0 ? Math.min(60, Math.max(2, sc.durationSec)) : 10;
+
+    return {
+      id: String(sc?.id || `scene-ai-${Date.now()}-${i + 1}`),
+      index: i + 1,
+      visualPrompt: vp.slice(0, 1000),
+      dialogue: opts?.hasDialogue === false ? '' : joinedDialogue,
+      durationSec: dur,
+      characterIds: charIds.length > 0 ? charIds : undefined,
+      dialogueLines: dialogueLines.length > 0 ? dialogueLines : undefined,
+      hasProduct: sc?.hasProduct !== false,
+      muteOnMerge: false,
+      imageApproved: false,
+      status: 'pending'
+    };
+  });
+
+  return { ok: errors.length === 0, errors, normalizedScenes };
+}
+
+export function applyAiActionToProjects<T extends ProjectRecordLike>(
+  projects: T[],
+  fallbackActiveProjectId: string,
+  cmd: any
+): AiActionApplyResult<T> {
+  const targetProjectId = cmd?.lockedProjectId || cmd?.targetProjectId || cmd?.projectId || fallbackActiveProjectId;
+  if (!cmd || typeof cmd.action !== 'string') {
+    return { applied: false, reason: 'Thiếu trường action hợp lệ', targetProjectId, nextProjects: projects };
+  }
+
+  if (cmd.action === 'create_scenes') {
+    const check = validateCreateScenesPayload(cmd);
+    if (!check.normalizedScenes || check.normalizedScenes.length === 0) {
+      return { applied: false, reason: check.errors[0] || 'Danh sách cảnh trống', targetProjectId, nextProjects: projects };
+    }
+    const mapped = check.normalizedScenes;
+    const nextProjects = updateProjectInList(projects, targetProjectId, (p) => ({
+      ...p,
+      scenes: mapped,
+      scriptCfg:
+        cmd.aspectRatio === '9:16' || cmd.aspectRatio === '16:9'
+          ? { ...p.scriptCfg, aspectRatio: cmd.aspectRatio }
+          : p.scriptCfg
+    }));
+    return { applied: true, targetProjectId, nextProjects };
+  }
+
+  if (cmd.action === 'set_product') {
+    const nextProjects = updateProjectInList(projects, targetProjectId, (p) => ({
+      ...p,
+      product: {
+        ...p.product,
+        title: cmd.title ? String(cmd.title).slice(0, 200) : p.product.title,
+        price: cmd.price ? String(cmd.price).slice(0, 60) : p.product.price,
+        description: cmd.description ? String(cmd.description).slice(0, 2000) : p.product.description
+      }
+    }));
+    return { applied: true, targetProjectId, nextProjects };
+  }
+
+  if (cmd.action === 'set_aspect_ratio') {
+    if (cmd.aspectRatio !== '9:16' && cmd.aspectRatio !== '16:9') {
+      return { applied: false, reason: 'Tỷ lệ phải là 9:16 hoặc 16:9', targetProjectId, nextProjects: projects };
+    }
+    const nextProjects = updateProjectInList(projects, targetProjectId, (p) => ({
+      ...p,
+      scriptCfg: { ...p.scriptCfg, aspectRatio: cmd.aspectRatio }
+    }));
+    return { applied: true, targetProjectId, nextProjects };
+  }
+
+  if (cmd.action === 'goto_step') {
+    const step = String(cmd.step || '');
+    const nav = resolveStepNavigation(projects, fallbackActiveProjectId, step, targetProjectId);
+    if (!nav.ok) {
+      return { applied: false, reason: nav.reason, targetProjectId, nextProjects: projects };
+    }
+    return {
+      applied: true,
+      targetProjectId: nav.nextActiveProjectId || targetProjectId,
+      nextProjects: projects,
+      gotoStep: nav.nextActiveTab,
+      studioView: nav.nextStudioView,
+      studioStep: nav.nextStudioStep
+    } as AiActionApplyResult<T> & { studioView?: 'scenes' | 'merge'; studioStep?: 'step1' | 'step2' | 'step3' | 'step4' };
+  }
+
+  return { applied: false, reason: `Hành động "${cmd.action}" bị từ chối (ngoài phạm vi hỗ trợ)`, targetProjectId, nextProjects: projects };
+}

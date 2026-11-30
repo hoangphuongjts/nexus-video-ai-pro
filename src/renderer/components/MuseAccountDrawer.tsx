@@ -1,0 +1,266 @@
+import React, { useEffect, useState } from 'react';
+import { X, Plus, RefreshCw, Eye, Trash2, CheckCircle2, ShieldAlert, PauseCircle, UserCheck } from 'lucide-react';
+import { useApp } from '../core/AppContext';
+
+export interface MuseAccountItem {
+  id: string;
+  name: string;
+  partition: string;
+  enabled: boolean;
+  maxConcurrent: number;
+  status: 'unchecked' | 'need_login' | 'ready' | 'busy' | 'quota' | 'error' | 'paused';
+  todayCount: number;
+  lastError?: string;
+  isOpen?: boolean;
+  activeJobId?: string | null;
+}
+
+const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
+  ready: { label: 'Sẵn sàng', cls: 'badge-green' },
+  busy: { label: 'Đang chạy', cls: 'badge-amber' },
+  need_login: { label: 'Cần đăng nhập', cls: 'badge-red' },
+  quota: { label: 'Hết lượt', cls: 'badge-red' },
+  error: { label: 'Lỗi', cls: 'badge-red' },
+  paused: { label: 'Tạm ngưng', cls: '' },
+  unchecked: { label: 'Chưa kiểm tra', cls: '' }
+};
+
+export default function MuseAccountDrawer() {
+  const { showMuseAccountDrawer, setShowMuseAccountDrawer, setActiveTab, addLog } = useApp();
+  const api = (window as any).api;
+
+  const [accounts, setAccounts] = useState<MuseAccountItem[]>([]);
+  const [globalConc, setGlobalConc] = useState(2);
+  const [activeRunning, setActiveRunning] = useState(0);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [search, setSearch] = useState('');
+  const [newAccName, setNewAccName] = useState('');
+  const [editingId, setEditingId] = useState('');
+  const [editingName, setEditingName] = useState('');
+  const [confirmRemoveId, setConfirmRemoveId] = useState('');
+  const [checkingId, setCheckingId] = useState('');
+  const [proxyInputs, setProxyInputs] = useState<Record<string, string>>({});
+
+  const applyState = (st: any) => {
+    if (!st) return;
+    if (Array.isArray(st.accounts)) setAccounts(st.accounts);
+    if (typeof st.globalConcurrency === 'number') setGlobalConc(st.globalConcurrency);
+    if (typeof st.activeRunningCount === 'number') setActiveRunning(st.activeRunningCount);
+    if (typeof st.queuedCount === 'number') setQueuedCount(st.queuedCount);
+  };
+
+  useEffect(() => {
+    if (!showMuseAccountDrawer) return;
+    api?.museAccounts?.getState?.().then(applyState).catch(() => {});
+    const unsub = api?.museAccounts?.onChanged?.(applyState);
+    return () => { unsub?.(); };
+  }, [showMuseAccountDrawer]);
+
+  if (!showMuseAccountDrawer) return null;
+
+  const readyCount = accounts.filter((a) => a.enabled && a.status !== 'need_login' && a.status !== 'quota' && a.status !== 'error').length;
+  const filtered = accounts.filter((a) => !search.trim() || a.name.toLowerCase().includes(search.toLowerCase()));
+
+  const handleAdd = async () => {
+    const res = await api?.museAccounts?.add?.(newAccName.trim() || undefined);
+    if (res?.state) applyState(res.state);
+    setNewAccName('');
+    addLog(`Đã thêm hồ sơ Muse: ${res?.account?.name || 'Mới'}`);
+  };
+
+  const handleCheck = async (id: string) => {
+    setCheckingId(id);
+    try {
+      const res = await api?.museAccounts?.check?.(id);
+      const st = await api?.museAccounts?.getState?.();
+      applyState(st);
+      addLog(`Kiểm tra tài khoản ${id}: ${res?.status || 'xong'}`);
+    } finally {
+      setCheckingId('');
+    }
+  };
+
+  const handleOpenSession = async (acc: MuseAccountItem) => {
+    await api?.museEnsure?.(acc.id);
+    await api?.museShow?.(acc.id, true);
+    const st = await api?.museAccounts?.getState?.();
+    applyState(st);
+    addLog(`Đã mở phiên trình duyệt riêng cho ${acc.name} (${acc.partition})`);
+  };
+
+  const handleSaveProxy = async (acc: MuseAccountItem) => {
+    const raw = (proxyInputs[acc.id] || '').trim();
+    if (!raw) {
+      await api?.proxySet?.(acc.id, { enabled: false }, acc.partition);
+      addLog(`Đã tắt proxy riêng cho ${acc.name}`);
+      return;
+    }
+    const [hostPort, auth] = raw.includes('@') ? raw.split('@').reverse() : [raw, ''];
+    const [host, portStr] = hostPort.split(':');
+    const [username, password] = auth ? auth.split(':') : ['', ''];
+    await api?.proxySet?.(acc.id, { enabled: true, host, port: Number(portStr) || 8080, username, password }, acc.partition);
+    addLog(`Đã lưu proxy cho ${acc.name} (mật khẩu không ghi vào log)`);
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={() => setShowMuseAccountDrawer(false)}>
+      <div
+        className="modal-card"
+        style={{ width: 780, maxHeight: '88vh', overflowY: 'auto', borderColor: '#e11d48' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 800, color: '#fda4af' }}>
+              TÀI KHOẢN MUSE ({readyCount}/{accounts.length}) • Đang chạy {activeRunning}/{globalConc} • Chờ {queuedCount}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+              Mỗi hồ sơ giữ phiên Electron partition bền vững riêng (giữ nguyên lane-1, lane-2 cũ).
+            </div>
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <button className="btn" style={{ fontSize: 11.5 }} onClick={() => { setShowMuseAccountDrawer(false); setActiveTab('proxy'); }}>
+              Proxy & Key nâng cao
+            </button>
+            <button className="btn" style={{ padding: 4 }} onClick={() => setShowMuseAccountDrawer(false)}>
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div className="card" style={{ padding: 10, marginBottom: 10 }}>
+          <div className="grid-2" style={{ gap: 10, marginBottom: 8 }}>
+            <div>
+              <label className="label" style={{ fontSize: 11 }}>Tổng việc chạy cùng lúc (toàn hệ thống)</label>
+              <select
+                className="select"
+                value={globalConc}
+                onChange={async (e) => {
+                  const res = await api?.museAccounts?.setConcurrency?.(Number(e.target.value));
+                  if (res?.state) applyState(res.state);
+                }}
+              >
+                {[1, 2, 3, 4, 6, 8].map((n) => (
+                  <option key={n} value={n}>{n} việc cùng lúc {n === 2 ? '(mặc định)' : n === 3 ? '(nên dùng 8GB RAM)' : ''}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="label" style={{ fontSize: 11 }}>Tìm hồ sơ</label>
+              <input className="input" placeholder="Tìm theo tên tài khoản..." value={search} onChange={(e) => setSearch(e.target.value)} />
+            </div>
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              className="input"
+              style={{ flex: 1 }}
+              placeholder="Tên tài khoản mới (VD: Tài khoản 3 - TikTok Shop)"
+              value={newAccName}
+              onChange={(e) => setNewAccName(e.target.value)}
+            />
+            <button className="btn btn-ruby" onClick={handleAdd}>
+              <Plus size={14} /> Thêm tài khoản Muse
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {filtered.map((acc, i) => {
+            const badge = STATUS_BADGE[acc.activeJobId ? 'busy' : acc.status] || STATUS_BADGE.unchecked;
+            return (
+              <div key={acc.id} className="card" style={{ padding: 10, marginBottom: 0 }}>
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span style={{ fontSize: 12, color: 'var(--muted)' }}>#{i + 1}</span>
+                    {editingId === acc.id ? (
+                      <div className="row" style={{ gap: 4 }}>
+                        <input className="input" style={{ width: 180, padding: '4px 8px' }} value={editingName} onChange={(e) => setEditingName(e.target.value)} />
+                        <button
+                          className="btn btn-success"
+                          style={{ padding: '4px 8px', fontSize: 11 }}
+                          onClick={async () => {
+                            const res = await api?.museAccounts?.update?.(acc.id, { name: editingName });
+                            if (res?.state) applyState(res.state);
+                            setEditingId('');
+                          }}
+                        >
+                          Lưu
+                        </button>
+                      </div>
+                    ) : (
+                      <strong style={{ cursor: 'pointer' }} onClick={() => { setEditingId(acc.id); setEditingName(acc.name); }} title="Bấm để đổi tên">
+                        {acc.name}
+                      </strong>
+                    )}
+                    <span className={`badge ${badge.cls}`}>{badge.label}</span>
+                    <span style={{ fontSize: 11, color: 'var(--muted)' }}>• hôm nay {acc.todayCount} việc</span>
+                  </div>
+
+                  <div className="row" style={{ gap: 6 }}>
+                    <label className="row" style={{ fontSize: 11.5, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={acc.enabled}
+                        onChange={async (e) => {
+                          const res = await api?.museAccounts?.update?.(acc.id, { enabled: e.target.checked });
+                          if (res?.state) applyState(res.state);
+                        }}
+                      />
+                      <span>Nhận việc</span>
+                    </label>
+                    <button className="btn" style={{ padding: '4px 8px', fontSize: 11.5 }} disabled={checkingId === acc.id} onClick={() => handleCheck(acc.id)}>
+                      <RefreshCw size={12} /> {checkingId === acc.id ? 'Đang kiểm tra...' : 'Kiểm tra'}
+                    </button>
+                    <button className="btn btn-primary" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => handleOpenSession(acc)}>
+                      <Eye size={12} /> Mở phiên
+                    </button>
+                    {accounts.length > 1 && (
+                      confirmRemoveId === acc.id ? (
+                        <div className="row" style={{ gap: 4 }}>
+                          <button
+                            className="btn btn-danger"
+                            style={{ padding: '4px 8px', fontSize: 11 }}
+                            onClick={async () => {
+                              const res = await api?.museAccounts?.remove?.(acc.id);
+                              if (res?.state) applyState(res.state);
+                              setConfirmRemoveId('');
+                            }}
+                          >
+                            Xác nhận gỡ
+                          </button>
+                          <button className="btn" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setConfirmRemoveId('')}>Hủy</button>
+                        </div>
+                      ) : (
+                        <button className="btn btn-danger" style={{ padding: '4px 7px' }} title="Gỡ hồ sơ" onClick={() => setConfirmRemoveId(acc.id)}>
+                          <Trash2 size={12} />
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                {acc.lastError && (
+                  <div style={{ fontSize: 11, color: '#fca5a5', marginBottom: 4 }}>⚠ {acc.lastError}</div>
+                )}
+
+                <div className="row" style={{ gap: 6 }}>
+                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>Partition: <code>{acc.partition}</code></span>
+                  <input
+                    className="input"
+                    style={{ flex: 1, padding: '4px 8px', fontSize: 11.5 }}
+                    placeholder="Proxy riêng (host:port hoặc user:pass@host:port) — để trống nếu dùng chung"
+                    value={proxyInputs[acc.id] || ''}
+                    onChange={(e) => setProxyInputs((p) => ({ ...p, [acc.id]: e.target.value }))}
+                  />
+                  <button className="btn" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => handleSaveProxy(acc)}>
+                    Lưu Proxy
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,336 @@
+import React, { useState } from 'react';
+import { X, Upload, Plus, Trash2, Lock, Unlock, Sparkles } from 'lucide-react';
+import { useApp, type CharacterRef } from '../core/AppContext';
+
+export function generateCharacterFromIdea(ideaRaw: string, indexOffset = 1): CharacterRef {
+  const idea = ideaRaw.trim();
+  // Strip region/country names containing "nam" before detecting gender
+  const genderText = idea.toLowerCase().replace(/miền\s*nam|phương\s*nam|việt\s*nam|nam\s*bộ/gi, ' ');
+  const lower = idea.toLowerCase();
+
+  const isMale = /\b(nam|anh|chú|ông|bác|trai|thiếu gia|hoàng tử|doanh nhân nam)\b/i.test(genderText);
+  const isFemale = /\b(nữ|cô|chị|em gái|bà|gái|mẹ|nàng|kol nữ)\b/i.test(genderText);
+  const gender: CharacterRef['gender'] = isMale && !isFemale ? 'Nam' : isFemale && !isMale ? 'Nữ' : 'Khác';
+
+  const ageMatch = idea.match(/\b(\d{2})(?:\s*[-–]\s*(\d{2}))?\s*tuổi\b/i);
+  const age = ageMatch ? (ageMatch[2] ? `${ageMatch[1]}-${ageMatch[2]}` : ageMatch[1]) : '24-28';
+
+  let region: CharacterRef['region'] = 'Miền Bắc (Hà Nội)';
+  if (/sài gòn|miền nam|nam bộ|tp\.?hcm/i.test(lower)) region = 'Miền Nam (Sài Gòn)';
+  else if (/miền tây|cần thơ/i.test(lower)) region = 'Miền Tây';
+
+  let mood: CharacterRef['mood'] = 'Tự nhiên, điềm đạm';
+  if (/năng động|vui|genz|trẻ trung|sôi nổi/i.test(lower)) mood = 'Vui tươi, năng động';
+  else if (/chuyên gia|doanh nhân|uy tín|trầm|cổ/i.test(lower)) mood = 'Chuyên gia, điềm tĩnh';
+
+  const voice =
+    gender === 'Nam'
+      ? region.includes('Nam') ? 'Nam Sài Gòn (Ấm)' : 'Nam Hà Nội (Trầm)'
+      : region.includes('Nam') ? 'Nữ Sài Gòn (Năng động)' : 'Nữ Hà Nội (Tự nhiên)';
+
+  const shortName = idea.split(/[,.(]/)[0].trim().slice(0, 32) || `Nhân vật AI ${indexOffset}`;
+  const seed = String(Math.floor(100000 + Math.random() * 899999));
+
+  return {
+    id: `char-ai-${Date.now()}`,
+    name: shortName,
+    gender,
+    age,
+    region,
+    voice,
+    mood,
+    appearance: `${idea}. Ánh sáng studio rõ nét, trang phục và bối cảnh đồng bộ xuyên suốt các cảnh.`,
+    faceDescription: `Khối khóa khuôn mặt (${gender}, ${age} tuổi): giữ nguyên đường nét gương mặt, kiểu tóc, màu da và trang phục theo seed ${seed} trong mọi góc máy.`,
+    faceImages: [],
+    seed,
+    locked: true,
+    faceLocked: true
+  };
+}
+
+export default function CharacterLibraryModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const {
+    characters,
+    setCharacters,
+    projects,
+    activeProject,
+    castCharacterIds,
+    addCharacterToCast,
+    removeCharacterFromCast,
+    setSelectedChar1Id,
+    updateProjectById,
+    addLog
+  } = useApp();
+  const [editingId, setEditingId] = useState(characters[0]?.id || '');
+  const [search, setSearch] = useState('');
+  const [ideaInput, setIdeaInput] = useState('');
+  const [draftChar, setDraftChar] = useState<CharacterRef | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState('');
+
+  if (!open) return null;
+
+  const filteredChars = characters.filter(
+    (c) => !search.trim() || c.name.toLowerCase().includes(search.toLowerCase()) || c.appearance.toLowerCase().includes(search.toLowerCase())
+  );
+  const current = characters.find((c) => c.id === editingId) || filteredChars[0] || characters[0];
+
+  const handleGenerateFromIdea = () => {
+    if (!ideaInput.trim()) {
+      addLog('Vui lòng nhập ý tưởng nhân vật trước khi tạo.', 'warning');
+      return;
+    }
+    const created = generateCharacterFromIdea(ideaInput, characters.length + 1);
+    setDraftChar(created);
+  };
+
+  const handleSaveDraftChar = () => {
+    if (!draftChar) return;
+    setCharacters([draftChar, ...characters]);
+    setEditingId(draftChar.id);
+    addCharacterToCast(draftChar.id);
+    setDraftChar(null);
+    setIdeaInput('');
+    addLog(`Đã lưu hồ sơ nhân vật "${draftChar.name}" (Seed ${draftChar.seed}) — chưa tạo ảnh chân dung.`);
+  };
+
+  const updateChar = (id: string, patch: Partial<CharacterRef>) => {
+    setCharacters(characters.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+  };
+
+  const handleAdd = () => {
+    const c: CharacterRef = {
+      id: `char-${Date.now()}`,
+      name: `Nhân vật ${characters.length + 1}`,
+      gender: 'Nữ',
+      age: '25-30',
+      region: 'Miền Bắc (Hà Nội)',
+      voice: 'Nữ Hà Nội (Chuẩn)',
+      mood: 'Tự nhiên, điềm đạm',
+      appearance: 'Áo sơ mi trắng, tóc dài, trang điểm nhẹ',
+      faceDescription: 'Gương mặt sắc nét, giữ nguyên đường nét giữa các cảnh',
+      faceImages: [],
+      seed: String(Math.floor(100000 + Math.random() * 899999)),
+      locked: true,
+      faceLocked: true
+    };
+    setCharacters([...characters, c]);
+    setEditingId(c.id);
+  };
+
+  const handleUploadFaces = async (id: string, files: FileList | null) => {
+    if (!files || !files.length) return;
+    const target = characters.find((c) => c.id === id);
+    if (!target) return;
+    const readFile = (f: File) =>
+      new Promise<string>((resolve) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result || ''));
+        r.onerror = () => resolve('');
+        r.readAsDataURL(f);
+      });
+    const newUrls = (await Promise.all(Array.from(files).slice(0, 3).map(readFile))).filter(Boolean);
+    if (newUrls.length) {
+      updateChar(id, { faceImages: [...(target.faceImages || []), ...newUrls].slice(0, 3) });
+    }
+  };
+
+  const handleDeleteChar = (charId: string) => {
+    const affected = projects.filter(
+      (p) =>
+        p.selectedChar1Id === charId ||
+        p.selectedChar2Id === charId ||
+        (Array.isArray(p.castCharacterIds) && p.castCharacterIds.includes(charId))
+    );
+    if (affected.length > 0 && deleteConfirmId !== charId) {
+      setDeleteConfirmId(charId);
+      return;
+    }
+    const remaining = characters.filter((c) => c.id !== charId);
+    const fallbackId = remaining[0]?.id || '';
+    for (const p of affected) {
+      updateProjectById(p.id, (prev) => ({
+        ...prev,
+        selectedChar1Id: prev.selectedChar1Id === charId ? fallbackId : prev.selectedChar1Id,
+        selectedChar2Id: prev.selectedChar2Id === charId ? '' : prev.selectedChar2Id,
+        castCharacterIds: (prev.castCharacterIds || []).filter((x) => x !== charId)
+      }));
+    }
+    setCharacters(remaining);
+    setDeleteConfirmId('');
+    setEditingId(fallbackId);
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ width: 820 }} onClick={(e) => e.stopPropagation()}>
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
+          <div style={{ fontSize: 15, fontWeight: 800, color: '#facc15' }}>THƯ VIỆN NHÂN VẬT ({characters.length})</div>
+          <input
+            className="input"
+            style={{ width: 220, padding: '5px 10px', fontSize: 12 }}
+            placeholder="Tìm theo tên hoặc ngoại hình..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <div className="row">
+            <button className="btn btn-ruby" onClick={handleAdd}><Plus size={14} /> Thêm nhân vật</button>
+            <button className="btn" style={{ padding: 4 }} onClick={onClose}><X size={15} /></button>
+          </div>
+        </div>
+
+        <div className="card" style={{ padding: 10, marginBottom: 12, borderColor: '#eab308', background: 'rgba(234, 179, 8, 0.06)' }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>
+            <Sparkles size={13} /> TỰ TẠO NHÂN VẬT AI CHỈ BẰNG Ý TƯỞNG
+          </div>
+          <div className="row">
+            <input
+              className="input"
+              style={{ flex: 1 }}
+              placeholder="VD: Cô gái 22 tuổi tóc ngắn năng động review mỹ phẩm, giọng miền Nam..."
+              value={ideaInput}
+              onChange={(e) => setIdeaInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleGenerateFromIdea(); }}
+            />
+            <button className="btn btn-yellow" onClick={handleGenerateFromIdea}>
+              <Sparkles size={13} /> Tạo hồ sơ từ ý tưởng
+            </button>
+          </div>
+          {draftChar && (
+            <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: '#eab308', marginBottom: 6 }}>
+                Rà lại thông số suy ra trước khi lưu (chưa tạo ảnh chân dung):
+              </div>
+              <div className="grid-3" style={{ gap: 6, marginBottom: 8 }}>
+                <input className="input" value={draftChar.name} onChange={(e) => setDraftChar({ ...draftChar, name: e.target.value })} />
+                <select className="select" value={draftChar.gender} onChange={(e) => setDraftChar({ ...draftChar, gender: e.target.value as any })}>
+                  <option value="Nữ">Nữ</option>
+                  <option value="Nam">Nam</option>
+                  <option value="Khác">Khác</option>
+                </select>
+                <select className="select" value={draftChar.region} onChange={(e) => setDraftChar({ ...draftChar, region: e.target.value as any })}>
+                  <option value="Miền Bắc (Hà Nội)">Miền Bắc (Hà Nội)</option>
+                  <option value="Miền Nam (Sài Gòn)">Miền Nam (Sài Gòn)</option>
+                  <option value="Miền Tây">Miền Tây</option>
+                </select>
+              </div>
+              <div className="row">
+                <button className="btn btn-success" onClick={handleSaveDraftChar}>Lưu hồ sơ vào thư viện</button>
+                <button className="btn" onClick={() => setDraftChar(null)}>Hủy bản nháp</button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="row" style={{ marginBottom: 14, flexWrap: 'wrap', gap: 6 }}>
+          {filteredChars.map((c) => {
+            const inCast = castCharacterIds.includes(c.id);
+            return (
+              <button
+                key={c.id}
+                className={`btn ${current?.id === c.id ? 'btn-yellow' : ''}`}
+                onClick={() => setEditingId(c.id)}
+              >
+                {c.name} {inCast ? '✓' : ''}
+              </button>
+            );
+          })}
+        </div>
+
+        {current && (
+          <div className="grid-2" style={{ gap: 18 }}>
+            <div>
+              <label className="label">ẢNH KHUÔN MẶT (1–3 ẢNH, GÓC KHÁC NHAU GIÚP GIỮ MẶT TỐT HƠN)</label>
+              <div className="row" style={{ marginBottom: 10 }}>
+                {(current.faceImages || []).map((img, i) => (
+                  <div key={i} style={{ position: 'relative' }}>
+                    <img src={img} alt="face" style={{ width: 78, height: 78, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--border)' }} />
+                    <button
+                      onClick={() => updateChar(current.id, { faceImages: (current.faceImages || []).filter((_, idx) => idx !== i) })}
+                      style={{ position: 'absolute', top: -6, right: -6, width: 20, height: 20, borderRadius: '50%', border: 'none', background: 'var(--danger)', color: '#fff', cursor: 'pointer', fontSize: 11 }}
+                      title="Gỡ ảnh này"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+                <label className="btn" style={{ width: 78, height: 78, flexDirection: 'column', justifyContent: 'center', cursor: 'pointer' }}>
+                  <Upload size={16} />
+                  <span style={{ fontSize: 11 }}>Tải ảnh</span>
+                  <input type="file" accept="image/*" multiple hidden onChange={(e) => handleUploadFaces(current.id, e.target.files)} />
+                </label>
+              </div>
+              <div className="row" style={{ marginBottom: 10 }}>
+                <button className={`btn ${current.faceLocked ? 'btn-warning' : ''}`} onClick={() => updateChar(current.id, { faceLocked: !current.faceLocked })}>
+                  {current.faceLocked ? <Lock size={13} /> : <Unlock size={13} />} Khóa khuôn mặt xuyên suốt
+                </button>
+              </div>
+              <label className="label">Face Seed cố định</label>
+              <input className="input" value={current.seed} onChange={(e) => updateChar(current.id, { seed: e.target.value })} />
+            </div>
+
+            <div>
+              <label className="label">TÊN GỌI</label>
+              <input className="input" style={{ marginBottom: 8 }} value={current.name} onChange={(e) => updateChar(current.id, { name: e.target.value })} />
+              <div className="grid-2" style={{ marginBottom: 8 }}>
+                <div>
+                  <label className="label">GIỚI TÍNH</label>
+                  <select className="select" value={current.gender} onChange={(e) => updateChar(current.id, { gender: e.target.value as any })}>
+                    <option value="Nữ">Nữ</option>
+                    <option value="Nam">Nam</option>
+                    <option value="Khác">Khác</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="label">ĐỘ TUỔI</label>
+                  <input className="input" value={current.age} onChange={(e) => updateChar(current.id, { age: e.target.value })} />
+                </div>
+              </div>
+              <div className="grid-2" style={{ marginBottom: 8 }}>
+                <div>
+                  <label className="label">VÙNG MIỀN</label>
+                  <select className="select" value={current.region} onChange={(e) => updateChar(current.id, { region: e.target.value as any })}>
+                    <option value="Miền Bắc (Hà Nội)">Miền Bắc (Hà Nội)</option>
+                    <option value="Miền Nam (Sài Gòn)">Miền Nam (Sài Gòn)</option>
+                    <option value="Miền Tây">Miền Tây</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="label">GIỌNG</label>
+                  <input className="input" value={current.voice} onChange={(e) => updateChar(current.id, { voice: e.target.value })} />
+                </div>
+              </div>
+              <label className="label">TRANG PHỤC, PHONG CÁCH</label>
+              <input className="input" style={{ marginBottom: 12 }} value={current.appearance} onChange={(e) => updateChar(current.id, { appearance: e.target.value })} />
+              {deleteConfirmId === current.id && (
+                <div style={{ fontSize: 12, color: '#facc15', marginBottom: 8 }}>
+                  ⚠ Nhân vật này đang được dùng ở:{' '}
+                  {projects.filter((p) => p.selectedChar1Id === current.id || p.selectedChar2Id === current.id).map((p) => p.name).join(', ')}.
+                  Bấm Xóa lần nữa để thay thế bằng nhân vật đầu tiên.
+                </div>
+              )}
+              <div className="row" style={{ justifyContent: 'flex-end' }}>
+                {characters.length > 1 && (
+                  <button className="btn btn-danger" onClick={() => handleDeleteChar(current.id)}>
+                    <Trash2 size={14} /> {deleteConfirmId === current.id ? 'Xác nhận xóa' : 'Xóa'}
+                  </button>
+                )}
+                {castCharacterIds.includes(current.id) ? (
+                  <button className="btn" onClick={() => removeCharacterFromCast(current.id)}>
+                    Gỡ khỏi dàn ({activeProject.name})
+                  </button>
+                ) : (
+                  <button className="btn btn-ruby" onClick={() => { addCharacterToCast(current.id); setSelectedChar1Id(current.id); }}>
+                    Dùng trong dự án ({activeProject.name})
+                  </button>
+                )}
+                <button className="btn btn-yellow" onClick={onClose}>
+                  Xong
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

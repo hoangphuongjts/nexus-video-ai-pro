@@ -1,0 +1,147 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+function subscribe(channel: string, cb: (payload: any) => void) {
+  const listener = (_event: unknown, payload: any) => cb(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld('api', {
+  store: {
+    get: (key: string) => ipcRenderer.invoke('store:get', key),
+    set: (key: string, val: unknown) => ipcRenderer.invoke('store:set', key, val),
+    remove: (key: string) => ipcRenderer.invoke('store:remove', key)
+  },
+  secret: {
+    set: (key: string, val: string) => ipcRenderer.invoke('secret:set', key, val),
+    has: (key: string) => ipcRenderer.invoke('secret:has', key),
+    getMasked: (key: string) => ipcRenderer.invoke('secret:getMasked', key)
+  },
+  media: {
+    save: (projectId: string, kind: string, fileName: string, data: any) =>
+      ipcRenderer.invoke('media:save', projectId, kind, fileName, data),
+    resolve: (mediaId: string) => ipcRenderer.invoke('media:resolve', mediaId)
+  },
+  machineTraits: () => ipcRenderer.invoke('sys:machineTraits'),
+  sysInfo: () => ipcRenderer.invoke('sys:info'),
+  pickFolder: (def?: string) => ipcRenderer.invoke('fs:pickFolder', def),
+  defaultFolder: () => ipcRenderer.invoke('fs:defaultFolder'),
+  saveToFolder: (folder: string, name: string, data: any, isBase64?: boolean) =>
+    ipcRenderer.invoke('fs:saveToFolder', folder, name, data, isBase64),
+  openPath: (target: string) => ipcRenderer.invoke('fs:openPath', target),
+  fileExists: (target: string) => ipcRenderer.invoke('fs:fileExists', target),
+  systemFont: () => ipcRenderer.invoke('font:system'),
+  notify: (title: string, body: string) => ipcRenderer.invoke('sys:notify', title, body),
+
+  proxyGet: (laneId: string) => ipcRenderer.invoke('proxy:get', laneId),
+  proxySet: (laneId: string, cfg: unknown, partition?: string) => ipcRenderer.invoke('proxy:set', laneId, cfg, partition),
+  proxyCheck: (cfg: unknown) => ipcRenderer.invoke('proxy:check', cfg),
+
+  perfGet: () => ipcRenderer.invoke('perf:get'),
+  perfSet: (cfg: unknown) => ipcRenderer.invoke('perf:set', cfg),
+
+  license: {
+    status: () => ipcRenderer.invoke('license:status'),
+    activate: (token: string) => ipcRenderer.invoke('license:activate', token),
+    deactivate: () => ipcRenderer.invoke('license:deactivate')
+  },
+
+  shopRead: (url: string) => ipcRenderer.invoke('shop:read', url),
+  shopMusic: (url: string) => ipcRenderer.invoke('shop:music', url),
+  shopStop: () => ipcRenderer.invoke('shop:stop'),
+  shopShow: (visible: boolean, url?: string) => ipcRenderer.invoke('shop:show', visible, url),
+  shopImage: (url: string) => ipcRenderer.invoke('shop:image', url),
+  onShopCaptcha: (cb: (p: any) => void) => subscribe('shop:captcha', cb),
+  onShopVisibility: (cb: (p: any) => void) => subscribe('shop:visibility', cb),
+
+  museEnsure: (laneId: string) => ipcRenderer.invoke('muse:ensure', laneId),
+  musePrepare: (laneId: string) => ipcRenderer.invoke('muse:prepare', laneId),
+  museShow: (laneId: string, visible: boolean) => ipcRenderer.invoke('muse:show', laneId, visible),
+  museSend: (laneId: string, payload: unknown) => ipcRenderer.send('muse:send', laneId, payload),
+  museCloseSlot: (laneId: string, slotId: string, hard?: boolean) =>
+    ipcRenderer.invoke('muse:closeSlot', laneId, slotId, Boolean(hard)),
+  museCloseLane: (laneId: string) => ipcRenderer.invoke('muse:closeLane', laneId),
+  museOpenLanes: () => ipcRenderer.invoke('muse:openLanes'),
+  museRecycle: (laneId: string) => ipcRenderer.invoke('muse:recycle', laneId),
+  museReload: (laneId: string) => ipcRenderer.invoke('muse:reload', laneId),
+  museKill: (laneId: string) => ipcRenderer.invoke('muse:kill', laneId),
+  museFocus: (laneId: string) => ipcRenderer.invoke('muse:focus', laneId),
+  museEnqueueBatch: (jobs: unknown[]) => ipcRenderer.invoke('muse:enqueueBatch', jobs),
+  museCancelJob: (jobId: string) => ipcRenderer.invoke('muse:cancelJob', jobId),
+  museCancelAll: (projectId?: string) => ipcRenderer.invoke('muse:cancelAll', projectId),
+  museAccounts: {
+    getState: () => ipcRenderer.invoke('muse:accounts:state'),
+    add: (name?: string) => ipcRenderer.invoke('muse:accounts:add', name),
+    update: (id: string, patch: unknown) => ipcRenderer.invoke('muse:accounts:update', id, patch),
+    remove: (id: string) => ipcRenderer.invoke('muse:accounts:remove', id),
+    check: (id: string) => ipcRenderer.invoke('muse:accounts:check', id),
+    setConcurrency: (n: number) => ipcRenderer.invoke('muse:accounts:setConcurrency', n),
+    onChanged: (cb: (p: any) => void) => subscribe('muse:accountsChanged', cb)
+  },
+  veoLogin: (laneId: string, force?: boolean) => ipcRenderer.invoke('veo:login', laneId, Boolean(force)),
+  onMuseVisibility: (cb: (p: any) => void) => subscribe('muse:visibility', cb),
+  onMuseLaneReset: (cb: (p: any) => void) => subscribe('muse:laneReset', cb),
+  onMuseEvent: (cb: (p: any) => void) => subscribe('muse:event', cb),
+  onMuseJobStatus: (cb: (p: any) => void) => subscribe('muse:jobStatus', cb),
+  onMuseUnassignedClip: (cb: (p: any) => void) => subscribe('muse:unassignedClip', cb),
+  onMuseVideoCaptured: (cb: (p: any) => void) => subscribe('muse:videoCaptured', cb),
+  onMuseImageCaptured: (cb: (p: any) => void) => subscribe('muse:imageCaptured', cb),
+
+  ttsProviders: () => ipcRenderer.invoke('tts:providers'),
+  ttsStatus: () => ipcRenderer.invoke('tts:status'),
+  ttsVoices: () => ipcRenderer.invoke('tts:voices'),
+  ttsVoicesDetailed: () => ipcRenderer.invoke('tts:voicesDetailed'),
+  ttsSynthesize: (opts: unknown) => ipcRenderer.invoke('tts:synthesize', opts),
+
+  ffmpeg: {
+    write: (name: string, data: any) => ipcRenderer.invoke('ffmpeg:write', name, data),
+    read: (name: string) => ipcRenderer.invoke('ffmpeg:read', name),
+    remove: (name: string) => ipcRenderer.invoke('ffmpeg:remove', name),
+    run: (args: string[], jobId?: string) => ipcRenderer.invoke('ffmpeg:run', args, jobId),
+    probeDuration: (target: string) => ipcRenderer.invoke('ffmpeg:probeDuration', target),
+    measureLoudness: (target: string, targetLufs?: number) =>
+      ipcRenderer.invoke('ffmpeg:measureLoudness', target, targetLufs),
+    exportToFolder: (workName: string, folder: string, outName: string, extras?: { projectSubfolder?: string; caption?: string; coverBase64?: string }) =>
+      ipcRenderer.invoke('ffmpeg:exportToFolder', workName, folder, outName, extras)
+  },
+  onFfmpegProgress: (cb: (p: any) => void) => subscribe('ffmpeg:progress', cb),
+
+  autovideo: {
+    list: () => ipcRenderer.invoke('autovideo:list'),
+    checkEnv: () => ipcRenderer.invoke('autovideo:checkEnv'),
+    download: (url: string) => ipcRenderer.invoke('autovideo:download', url),
+    importLocal: () => ipcRenderer.invoke('autovideo:importLocal'),
+    importArticle: (url: string) => ipcRenderer.invoke('autovideo:importArticle', url),
+    setCopyright: (jobId: string, status: string, note: string) =>
+      ipcRenderer.invoke('autovideo:setCopyright', jobId, status, note),
+    transcribe: (jobId: string, model?: string) => ipcRenderer.invoke('autovideo:transcribe', jobId, model),
+    saveTranscript: (jobId: string, transcript: any[]) =>
+      ipcRenderer.invoke('autovideo:saveTranscript', jobId, transcript),
+    renderDraft: (opts: unknown) => ipcRenderer.invoke('autovideo:renderDraft', opts)
+  },
+
+  publish: {
+    list: () => ipcRenderer.invoke('publish:list'),
+    add: (item: unknown) => ipcRenderer.invoke('publish:add', item),
+    remove: (id: string) => ipcRenderer.invoke('publish:remove', id),
+    runNow: (id: string) => ipcRenderer.invoke('publish:runNow', id),
+    syncMetrics: (id: string) => ipcRenderer.invoke('publish:syncMetrics', id)
+  },
+
+  ai: {
+    skillsList: () => ipcRenderer.invoke('ai:skillsList'),
+    skillsSave: (skills: unknown[]) => ipcRenderer.invoke('ai:skillsSave', skills),
+    skillsImportMd: () => ipcRenderer.invoke('ai:skillsImportMd'),
+    open: (provider: string) => ipcRenderer.invoke('ai:open', provider),
+    hide: (provider: string) => ipcRenderer.invoke('ai:hide', provider),
+    sendTask: (opts: unknown) => ipcRenderer.invoke('ai:sendTask', opts),
+    cancelTask: (requestId: string) => ipcRenderer.invoke('ai:cancelTask', requestId),
+    onPromptStatus: (cb: (p: any) => void) => subscribe('ai:promptStatus', cb),
+    onAction: (cb: (p: any) => void) => subscribe('ai:action', cb)
+  },
+
+  appendLog: (line: string) => ipcRenderer.send('log:append', line),
+  saveReport: (data: unknown) => ipcRenderer.invoke('log:saveReport', data),
+  modules: () => ipcRenderer.invoke('core:modules'),
+  appVersion: '1.0.0'
+});

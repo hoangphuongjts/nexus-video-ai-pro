@@ -1,0 +1,10 @@
+node_modules/
+dist-main/
+dist-renderer/
+dist-installer/
+dist-installer-*/
+.keys/
+*.log
+*.exe
+*.zip
+*.blockmap

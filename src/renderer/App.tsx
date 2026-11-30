@@ -1,0 +1,232 @@
+import React from 'react';
+import {
+  Zap,
+  Sliders,
+  Copy,
+  Plus,
+  X,
+  HelpCircle,
+  Bug,
+  BarChart3,
+  Film,
+  Users,
+  Sparkles,
+  Send,
+  Bot
+} from 'lucide-react';
+import { AppProvider, useApp } from './core/AppContext';
+import QuickModeTab from './modules/workflow/QuickModeTab';
+import CloneIdeaTab from './modules/workflow/CloneIdeaTab';
+import DetailStudioView from './modules/workflow/DetailStudioView';
+import AutoVideoTab from './modules/autovideo/AutoVideoTab';
+import AutoPublishTab from './modules/publisher/AutoPublishTab';
+import AiHubTab from './modules/ai/AiHubTab';
+import ArchiveStatsTab from './modules/archive/ArchiveStatsTab';
+import ProxySettingsTab from './modules/settings/ProxySettingsTab';
+import LogsTab from './modules/logs/LogsTab';
+import MuseAccountDrawer from './components/MuseAccountDrawer';
+
+function TopBar() {
+  const {
+    projects,
+    activeProjectId,
+    setActiveProjectId,
+    closeProject,
+    setShowNewProjectModal,
+    setShowMuseAccountDrawer,
+    activeTab,
+    setActiveTab,
+    saveStatus,
+    saveErrorMsg,
+    sysInfo
+  } = useApp();
+  const [museSummary, setMuseSummary] = React.useState({ ready: 2, total: 2, running: 0, conc: 2 });
+
+  React.useEffect(() => {
+    const api = (window as any).api;
+    const updateSum = (st: any) => {
+      if (!st) return;
+      const list = Array.isArray(st.accounts) ? st.accounts : [];
+      const ready = list.filter((a: any) => a.enabled && a.status !== 'need_login' && a.status !== 'quota' && a.status !== 'error').length;
+      setMuseSummary({
+        ready,
+        total: list.length || 2,
+        running: Number(st.activeRunningCount) || 0,
+        conc: Number(st.globalConcurrency) || 2
+      });
+    };
+    api?.museAccounts?.getState?.().then(updateSum).catch(() => {});
+    const unsub = api?.museAccounts?.onChanged?.(updateSum);
+    return () => { unsub?.(); };
+  }, []);
+
+  return (
+    <header className="topbar" style={{ justifyContent: 'space-between', flexWrap: 'nowrap', gap: 8 }}>
+      <div className="row" style={{ gap: 6, flexWrap: 'nowrap', overflowX: 'auto', minWidth: 0, flex: 1 }}>
+        {projects.map((p) => {
+          const isActive = p.id === activeProjectId && activeTab === 'step1';
+          const doneCount = p.scenes.filter((s) => s.status === 'video_done').length;
+          return (
+            <div key={p.id} className={`proj-tab ${isActive ? 'active' : ''}`} style={{ paddingRight: projects.length > 1 ? 6 : 12, flexShrink: 0, whiteSpace: 'nowrap' }}>
+              <span
+                onClick={() => {
+                  setActiveProjectId(p.id);
+                  setActiveTab('step1');
+                }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
+                title={`${p.product.title || p.name} (${p.scriptCfg.aspectRatio})`}
+              >
+                <span className={`dot ${doneCount > 0 ? 'green' : ''}`} />
+                {p.mode === 'quick' && <Zap size={12} color="#facc15" />}
+                {p.mode === 'clone' && <Copy size={12} color="#f472b6" />}
+                <span>{p.product.title ? p.product.title.slice(0, 18) : p.name}</span>
+                <span style={{ fontSize: 10, color: '#93c5fd' }}>{p.scriptCfg.aspectRatio}</span>
+                {p.scenes.length > 0 && (
+                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>{doneCount}/{p.scenes.length}</span>
+                )}
+              </span>
+              {projects.length > 1 && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); closeProject(p.id); }}
+                  style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', padding: '0 2px', fontSize: 13 }}
+                  title="Đóng dự án"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          );
+        })}
+        <button className="btn-new-proj" style={{ flexShrink: 0, whiteSpace: 'nowrap' }} onClick={() => setShowNewProjectModal(true)}>
+          <Plus size={14} /> Mới
+        </button>
+      </div>
+
+      <div className="row" style={{ gap: 5, flexWrap: 'nowrap', flexShrink: 0 }}>
+        <span
+          className={`badge ${saveStatus === 'error' ? 'badge-red' : saveStatus === 'saving' ? 'badge-amber' : 'badge-green'}`}
+          style={{ fontSize: 10.5 }}
+          title={saveErrorMsg || 'Trạng thái lưu dự án'}
+        >
+          {saveStatus === 'error' ? 'Lỗi lưu' : saveStatus === 'saving' ? 'Đang lưu...' : 'Đã lưu'}
+        </span>
+        <button className={`btn ${activeTab === 'autovideo' ? 'btn-yellow' : ''}`} style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setActiveTab('autovideo')}>
+          <Sparkles size={13} /> AutoVideo
+        </button>
+        <button className={`btn ${activeTab === 'publisher' ? 'btn-yellow' : ''}`} style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setActiveTab('publisher')}>
+          <Send size={13} /> Đăng bài
+        </button>
+        <button className={`btn ${activeTab === 'aihub' ? 'btn-yellow' : ''}`} style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setActiveTab('aihub')}>
+          <Bot size={13} /> AI & Skills
+        </button>
+
+        <span style={{ fontSize: 11, color: 'var(--muted)', margin: '0 4px' }}>v{sysInfo?.appVersion || '1.0.0'}</span>
+        <button className="btn" style={{ padding: '4px 7px' }} title="Studio" onClick={() => setActiveTab('step1')}>
+          <HelpCircle size={14} />
+        </button>
+        <button className={`btn ${activeTab === 'logs' ? 'btn-yellow' : ''}`} style={{ padding: '4px 7px' }} title="Báo lỗi & Nhật ký" onClick={() => setActiveTab('logs')}>
+          <Bug size={14} />
+        </button>
+        <button className={`btn ${activeTab === 'archive' ? 'btn-yellow' : ''}`} style={{ padding: '4px 7px' }} title="Thống kê" onClick={() => setActiveTab('archive')}>
+          <BarChart3 size={14} />
+        </button>
+        <button className="btn" style={{ padding: '4px 7px' }} title="Video đã làm" onClick={() => setActiveTab('archive')}>
+          <Film size={14} />
+        </button>
+        <button
+          className="btn"
+          style={{ padding: '4px 9px', fontSize: 11.5, borderColor: 'rgba(225,29,72,0.55)', color: '#fda4af' }}
+          title="Quản lý Tài khoản Muse & Phiên chạy"
+          onClick={() => setShowMuseAccountDrawer(true)}
+        >
+          <Users size={13} /> <span>Muse {museSummary.ready}/{museSummary.total} • ▶{museSummary.running}/{museSummary.conc}</span>
+        </button>
+        <button className={`btn ${activeTab === 'proxy' ? 'btn-yellow' : ''}`} style={{ padding: '4px 7px', fontSize: 11.5 }} title="Cài đặt Proxy & Key" onClick={() => setActiveTab('proxy')}>
+          <Sliders size={13} />
+        </button>
+      </div>
+    </header>
+  );
+}
+
+function NewProjectModal() {
+  const { showNewProjectModal, setShowNewProjectModal, createNewProject } = useApp();
+  if (!showNewProjectModal) return null;
+
+  return (
+    <div className="modal-backdrop" onClick={() => setShowNewProjectModal(false)}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
+          <div style={{ width: 24 }} />
+          <div style={{ fontSize: 16, fontWeight: 800, color: '#facc15', letterSpacing: 0.6 }}>
+            CHỌN CÁCH LÀM VIDEO
+          </div>
+          <button className="btn" style={{ padding: 4 }} onClick={() => setShowNewProjectModal(false)}>
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="grid-2" style={{ marginBottom: 14 }}>
+          <div className="mode-card" style={{ borderColor: '#eab308', background: 'rgba(234,179,8,0.06)' }} onClick={() => createNewProject('quick')}>
+            <div className="row" style={{ marginBottom: 8, color: '#facc15' }}><Zap size={17} /><strong>Làm nhanh</strong></div>
+            <div style={{ fontSize: 13, lineHeight: 1.5, marginBottom: 8 }}>
+              Dán tối đa 10 link Shopee / TikTok Shop. Tool tự đọc sản phẩm, viết kịch bản, tạo video, ghép phim, viết caption cho từng sản phẩm.
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>Hợp làm số lượng nhiều. Cần nhiều tài khoản Muse cho nhanh.</div>
+          </div>
+
+          <div className="mode-card" style={{ borderColor: '#3b82f6', background: 'rgba(59,130,246,0.06)' }} onClick={() => createNewProject('detail')}>
+            <div className="row" style={{ marginBottom: 8, color: '#60a5fa' }}><Sliders size={17} /><strong>Chi tiết</strong></div>
+            <div style={{ fontSize: 13, lineHeight: 1.5, marginBottom: 8 }}>
+              Tự tải ảnh, nhập ý tưởng, duyệt kịch bản và ảnh từng cảnh trước khi tạo video.
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>Hợp làm từng video kỹ lưỡng.</div>
+          </div>
+        </div>
+
+        <div className="mode-card" style={{ borderColor: '#ec4899', background: 'rgba(236,72,153,0.06)' }} onClick={() => createNewProject('clone')}>
+          <div className="row" style={{ marginBottom: 8, color: '#f472b6' }}><Copy size={17} /><strong>Sao chép ý tưởng</strong></div>
+          <div style={{ fontSize: 13, lineHeight: 1.5, marginBottom: 8 }}>
+            Tải video mẫu, ảnh và thông tin sản phẩm mới. Muse xem video mẫu và viết kịch bản mới giống hệt cho sản phẩm của bạn, rồi làm tối đa 10 video song song.
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--muted)' }}>Hợp làm theo video đang hot.</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ShellContent() {
+  const { activeTab } = useApp();
+
+  const renderBody = () => {
+    if (activeTab === 'autovideo') return <div className="main-content"><AutoVideoTab /></div>;
+    if (activeTab === 'publisher') return <div className="main-content"><AutoPublishTab /></div>;
+    if (activeTab === 'aihub') return <div className="main-content"><AiHubTab /></div>;
+    if (activeTab === 'archive') return <div className="main-content"><ArchiveStatsTab /></div>;
+    if (activeTab === 'proxy') return <div className="main-content"><ProxySettingsTab /></div>;
+    if (activeTab === 'logs') return <div className="main-content"><LogsTab /></div>;
+
+    // Unified Studio for all 3 modes (detail, quick, clone)
+    return <DetailStudioView />;
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+      <TopBar />
+      <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+        {renderBody()}
+      </div>
+      <NewProjectModal />
+      <MuseAccountDrawer />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppProvider>
+      <ShellContent />
+    </AppProvider>
+  );
+}

@@ -1,0 +1,195 @@
+import fs from 'fs';
+import path from 'path';
+import { pathToFileURL } from 'url';
+import { app, BrowserWindow, ipcMain, net, protocol } from 'electron';
+import { Container } from './core/Container';
+import { EventBus } from './core/EventBus';
+import { ModuleRegistry } from './core/ModuleRegistry';
+import { ConfigStore } from './core/ConfigStore';
+import { SecretStore } from './core/SecretStore';
+import { LicenseService } from './core/LicenseService';
+import * as SysUtils from './core/SysUtils';
+
+import { ProxyModule } from './modules/proxy/ProxyModule';
+import { FfmpegModule } from './modules/media/FfmpegModule';
+import { TtsModule } from './modules/tts/TtsModule';
+import { ElevenLabsProvider } from './modules/tts/providers/ElevenLabsProvider';
+import { VieNeuProvider, CitVoiceProvider } from './modules/tts/providers/HttpTtsProviders';
+import { WindowsSapiProvider } from './modules/tts/providers/WindowsSapiProvider';
+import { ShopScraperModule } from './modules/scraper/ShopScraperModule';
+import { MuseLaneModule } from './modules/automation/MuseLaneModule';
+import { AutoVideoModule } from './modules/autovideo/AutoVideoModule';
+import { AutoPublishModule } from './modules/publisher/AutoPublishModule';
+import { AiHubModule } from './modules/ai/AiHubModule';
+
+let mainWindow: BrowserWindow | null = null;
+const container = new Container();
+const bus = new EventBus();
+const registry = new ModuleRegistry();
+
+if (!app.isPackaged && process.env.NEXUS_CDP_PORT) {
+  app.commandLine.appendSwitch('remote-debugging-port', process.env.NEXUS_CDP_PORT);
+}
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'nexus-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+]);
+
+function resolveAppIcon(): string {
+  const candidates = [
+    path.join(__dirname, '..', 'resources', 'icon.png'),
+    path.join(process.resourcesPath || '', 'resources', 'icon.png'),
+    path.join(__dirname, '..', 'resources', 'icon128.png')
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) || candidates[0];
+}
+
+function createMainWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1380,
+    height: 880,
+    minWidth: 1100,
+    minHeight: 720,
+    title: 'Nexus Video AI Pro — Studio Sản xuất & Xuất bản Video AI',
+    icon: resolveAppIcon(),
+    backgroundColor: '#05070e',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload', 'preload-app.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL || (!app.isPackaged ? 'http://localhost:5173' : null);
+  if (devUrl && process.env.NODE_ENV !== 'production') {
+    mainWindow.loadURL(devUrl).catch(() => {
+      mainWindow?.loadFile(path.join(__dirname, '..', 'dist-renderer', 'index.html'));
+    });
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist-renderer', 'index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function registerCoreIpc(
+  store: ConfigStore,
+  secrets: SecretStore,
+  mediaStore: SysUtils.MediaStore,
+  license: LicenseService,
+  logger: SysUtils.Logger
+) {
+  secrets.registerIpc(ipcMain);
+  ipcMain.handle('media:save', (_e, projectId: string, kind: string, fileName: string, data: any) =>
+    mediaStore.saveMedia(projectId, kind, fileName, data)
+  );
+  ipcMain.handle('media:resolve', (_e, mediaId: string) => mediaStore.resolveMedia(mediaId));
+  ipcMain.handle('store:get', (_e, key: string) => store.get(key));
+  ipcMain.handle('store:set', (_e, key: string, val: unknown) => store.set(key, val));
+  ipcMain.handle('store:remove', (_e, key: string) => store.remove(key));
+
+  ipcMain.handle('sys:machineTraits', () => SysUtils.getMachineTraits());
+  ipcMain.handle('sys:info', () => SysUtils.getSysInfo());
+  ipcMain.handle('fs:pickFolder', (_e, def?: string) => SysUtils.pickFolder(def));
+  ipcMain.handle('fs:defaultFolder', () => SysUtils.getDefaultOutputFolder());
+  ipcMain.handle('fs:saveToFolder', (_e, folder: string, name: string, data: any, isBase64?: boolean) =>
+    SysUtils.saveToFolder(folder, name, data, isBase64)
+  );
+  ipcMain.handle('fs:openPath', (_e, target: string) => SysUtils.openPathInExplorer(target));
+  ipcMain.handle('fs:fileExists', (_e, target: string) => SysUtils.fileExists(target));
+  ipcMain.handle('font:system', () => SysUtils.getSystemFont());
+  ipcMain.handle('sys:notify', (_e, title: string, body: string) => SysUtils.showNotification(title, body));
+
+  ipcMain.handle('perf:get', () => store.get('perf') || { maxLanes: 2, videoResolution: '1080x1920', fps: 30 });
+  ipcMain.handle('perf:set', (_e, cfg: unknown) => store.set('perf', cfg));
+
+  ipcMain.handle('license:status', () => license.getStatus());
+  ipcMain.handle('license:activate', (_e, token: string) => license.activate(token));
+  ipcMain.handle('license:deactivate', () => license.deactivate());
+
+  ipcMain.on('log:append', (_e, line: string) => logger.append(line));
+  ipcMain.handle('log:saveReport', (_e, data: unknown) => logger.saveReport(data));
+  ipcMain.handle('core:modules', () => registry.list());
+}
+
+app.whenReady().then(async () => {
+  const userData = app.getPath('userData');
+  const store = new ConfigStore(userData);
+  const secrets = new SecretStore(userData, store);
+  const mediaStore = new SysUtils.MediaStore(userData);
+  const logger = new SysUtils.Logger(userData);
+  const license = new LicenseService(store, SysUtils.getMachineTraits);
+
+  container
+    .register('bus', bus)
+    .register('store', store)
+    .register('secrets', secrets)
+    .register('mediaStore', mediaStore)
+    .register('logger', logger)
+    .register('license', license);
+
+  bus.on<{ channel: string; payload: unknown }>('renderer:send', ({ channel, payload }) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(channel, payload);
+    }
+  });
+
+  registry
+    .use(new ProxyModule())
+    .use(new FfmpegModule())
+    .use(
+      new TtsModule([
+        new VieNeuProvider(),
+        new ElevenLabsProvider(),
+        new CitVoiceProvider(),
+        new WindowsSapiProvider()
+      ])
+    )
+    .use(new ShopScraperModule())
+    .use(new MuseLaneModule())
+    .use(new AutoVideoModule())
+    .use(new AutoPublishModule())
+    .use(new AiHubModule());
+
+  await registry.initAll(container);
+  const ffmpegMod = container.resolve<FfmpegModule>('ffmpegModule');
+  protocol.handle('nexus-media', (request) => {
+    try {
+      const u = new URL(request.url);
+      const rawKey = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+      if (u.hostname === 'media') {
+        const res = mediaStore.resolveMedia(rawKey);
+        const mediaRoot = path.resolve(mediaStore.getMediaDir());
+        if (!res.exists || !path.resolve(res.path).startsWith(mediaRoot)) {
+          return new Response('Not Found', { status: 404 });
+        }
+        return net.fetch(pathToFileURL(res.path).href, { headers: request.headers });
+      }
+      if (u.hostname === 'work') {
+        const safePath = ffmpegMod.resolveSafe(rawKey);
+        const workRoot = path.resolve(ffmpegMod.workDir);
+        if (!fs.existsSync(safePath) || !path.resolve(safePath).startsWith(workRoot)) {
+          return new Response('Not Found', { status: 404 });
+        }
+        return net.fetch(pathToFileURL(safePath).href, { headers: request.headers });
+      }
+      return new Response('Forbidden', { status: 403 });
+    } catch {
+      return new Response('Bad Request', { status: 400 });
+    }
+  });
+  registerCoreIpc(store, secrets, mediaStore, license, logger);
+  registry.registerAllIpc(ipcMain, container);
+
+  createMainWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+  });
+});
+
+app.on('window-all-closed', async () => {
+  await registry.disposeAll();
+  if (process.platform !== 'darwin') app.quit();
+});

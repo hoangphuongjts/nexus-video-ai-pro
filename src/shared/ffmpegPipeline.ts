@@ -1,0 +1,241 @@
+export interface ClipInputSpec {
+  workName: string;
+  durationSec: number;
+  hasAudio: boolean;
+  muteOnMerge?: boolean;
+}
+
+export interface SubtitleCue {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface VoiceSegmentSpec {
+  workName: string;
+  startSec: number;
+  durationSec?: number;
+}
+
+export interface MergePipelineOptions {
+  clips: ClipInputSpec[];
+  aspectRatio: '9:16' | '16:9';
+  playbackSpeed: number;
+  voiceWorkName?: string;
+  voiceSegments?: VoiceSegmentSpec[];
+  trimSilence?: boolean;
+  bgmWorkName?: string;
+  bgmVolume?: number;
+  logoWorkName?: string;
+  logoPos?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  srtFileName?: string;
+  subStyle?: 'TikTok' | 'Cổ điển' | 'Nền đen';
+  subColor?: 'Trắng' | 'Vàng';
+  endCardText?: string;
+  fontPath?: string;
+  audioProfile?: 'standard' | 'whiteboard';
+  outputWorkName: string;
+}
+
+function formatSrtTime(sec: number): string {
+  const s = Math.max(0, sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  const whole = Math.floor(rem);
+  const ms = Math.round((rem - whole) * 1000);
+  const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+  return `${pad(h)}:${pad(m)}:${pad(whole)},${pad(ms, 3)}`;
+}
+
+export function buildSrtContent(cues: SubtitleCue[]): string {
+  return cues
+    .filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec)
+    .map((c, idx) => `${idx + 1}\n${formatSrtTime(c.startSec)} --> ${formatSrtTime(c.endSec)}\n${c.text.trim()}\n`)
+    .join('\n');
+}
+
+function escapeDrawtext(text: string): string {
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\'")
+    .replace(/\n/g, ' ');
+}
+
+function escapeFilterPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+}
+
+export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string[]; expectedDurationSec: number } {
+  const [w, h] = opts.aspectRatio === '16:9' ? [1920, 1080] : [1080, 1920];
+  const speed = opts.playbackSpeed > 0 ? opts.playbackSpeed : 1;
+  const ptsExpr = speed !== 1 ? `,setpts=${(1 / speed).toFixed(4)}*PTS` : '';
+  const atempoExpr = speed !== 1 ? `,atempo=${speed.toFixed(2)}` : '';
+
+  const args: string[] = [];
+  const filterParts: string[] = [];
+
+  opts.clips.forEach((c) => {
+    args.push('-i', `@work/${c.workName}`);
+  });
+
+  let nextInputIdx = opts.clips.length;
+  const voiceSegs = (opts.voiceSegments || []).filter((v) => Boolean(v.workName));
+  const voiceSegIndices: Array<{ idx: number; startSec: number }> = [];
+  if (voiceSegs.length > 0) {
+    for (const seg of voiceSegs) {
+      voiceSegIndices.push({ idx: nextInputIdx++, startSec: Math.max(0, seg.startSec || 0) });
+      args.push('-i', `@work/${seg.workName}`);
+    }
+  }
+  const voiceIdx = voiceSegIndices.length === 0 && opts.voiceWorkName ? nextInputIdx++ : -1;
+  if (voiceIdx >= 0 && opts.voiceWorkName) args.push('-i', `@work/${opts.voiceWorkName}`);
+
+  const bgmIdx = opts.bgmWorkName ? nextInputIdx++ : -1;
+  if (opts.bgmWorkName) args.push('-stream_loop', '-1', '-i', `@work/${opts.bgmWorkName}`);
+
+  const logoIdx = opts.logoWorkName ? nextInputIdx++ : -1;
+  if (opts.logoWorkName) args.push('-i', `@work/${opts.logoWorkName}`);
+
+  let baseDurationSec = 0;
+  opts.clips.forEach((c, i) => {
+    const effDur = Math.max(0.5, c.durationSec / speed);
+    baseDurationSec += effDur;
+    filterParts.push(
+      `[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30${ptsExpr}[v${i}]`
+    );
+    if (c.hasAudio && !c.muteOnMerge) {
+      filterParts.push(
+        `[${i}:a]aformat=sample_rates=44100:channel_layouts=stereo${atempoExpr}[a${i}]`
+      );
+    } else {
+      filterParts.push(
+        `anullsrc=channel_layout=stereo:sample_rate=44100:duration=${effDur.toFixed(3)}[a${i}]`
+      );
+    }
+  });
+
+  const concatInputs = opts.clips.map((_, i) => `[v${i}][a${i}]`).join('');
+  filterParts.push(`${concatInputs}concat=n=${opts.clips.length}:v=1:a=1[cv][ca]`);
+
+  let currentV = 'cv';
+  let totalDurationSec = baseDurationSec;
+
+  if (opts.srtFileName) {
+    const colorHex = opts.subColor === 'Vàng' ? '&H0000FFFF' : '&H00FFFFFF';
+    const borderStyle = opts.subStyle === 'Nền đen' ? 3 : 1;
+    const outline = opts.subStyle === 'TikTok' ? 2 : 1;
+    const style = `FontSize=18,PrimaryColour=${colorHex},BorderStyle=${borderStyle},Outline=${outline},Alignment=2,MarginV=36`;
+    filterParts.push(`[${currentV}]subtitles=${opts.srtFileName}:force_style='${style}'[vsub]`);
+    currentV = 'vsub';
+  }
+
+  if (logoIdx >= 0) {
+    const posMap: Record<string, string> = {
+      'top-left': '24:24',
+      'top-right': 'W-w-24:24',
+      'bottom-left': '24:H-h-24',
+      'bottom-right': 'W-w-24:H-h-24'
+    };
+    const xy = posMap[opts.logoPos || 'top-right'] || 'W-w-24:24';
+    filterParts.push(`[${logoIdx}:v]scale=140:-1[logoscaled]`);
+    filterParts.push(`[${currentV}][logoscaled]overlay=${xy}[vlogo]`);
+    currentV = 'vlogo';
+  }
+
+  if (opts.endCardText && opts.endCardText.trim()) {
+    const endStart = baseDurationSec;
+    totalDurationSec = Number((baseDurationSec + 2.5).toFixed(2));
+    const fontArg = opts.fontPath ? `fontfile='${escapeFilterPath(opts.fontPath)}':` : '';
+    const txt = escapeDrawtext(opts.endCardText.trim());
+    filterParts.push(
+      `[${currentV}]tpad=stop_mode=clone:stop_duration=2.5,drawbox=enable='gte(t,${endStart.toFixed(2)})':color=black@0.72:t=fill,drawtext=${fontArg}text='${txt}':fontcolor=white:fontsize=46:x=(w-text_w)/2:y=(h-text_h)/2:enable='gte(t,${endStart.toFixed(2)})'[vend]`
+    );
+    currentV = 'vend';
+  }
+
+  // Audio mixing: always pad to totalDurationSec so shorter voiceover NEVER truncates video
+  const audioStreams: string[] = [];
+  filterParts.push(`[ca]apad=whole_dur=${totalDurationSec.toFixed(3)}[capad]`);
+  audioStreams.push('[capad]');
+
+  if (voiceSegIndices.length > 0) {
+    const segPads: string[] = [];
+    const sil = opts.trimSilence
+      ? 'silenceremove=start_periods=1:start_threshold=-45dB:stop_periods=-1:stop_duration=0.4:stop_threshold=-45dB,'
+      : '';
+    voiceSegIndices.forEach((vs, k) => {
+      const delayMs = Math.max(0, Math.round(vs.startSec * 1000));
+      const delayFilter = delayMs > 0 ? `,adelay=${delayMs}|${delayMs}` : '';
+      filterParts.push(
+        `[${vs.idx}:a]${sil}aformat=sample_rates=44100:channel_layouts=stereo${atempoExpr}${delayFilter}[vseg${k}]`
+      );
+      segPads.push(`[vseg${k}]`);
+    });
+    if (segPads.length === 1) {
+      filterParts.push(`${segPads[0]}apad=whole_dur=${totalDurationSec.toFixed(3)}[vopad]`);
+    } else {
+      filterParts.push(
+        `${segPads.join('')}amix=inputs=${segPads.length}:duration=longest:normalize=0,apad=whole_dur=${totalDurationSec.toFixed(3)}[vopad]`
+      );
+    }
+    audioStreams.push('[vopad]');
+  } else if (voiceIdx >= 0) {
+    const sil = opts.trimSilence
+      ? 'silenceremove=start_periods=1:start_threshold=-45dB:stop_periods=-1:stop_duration=0.4:stop_threshold=-45dB,'
+      : '';
+    filterParts.push(
+      `[${voiceIdx}:a]${sil}aformat=sample_rates=44100:channel_layouts=stereo${atempoExpr},apad=whole_dur=${totalDurationSec.toFixed(3)}[vopad]`
+    );
+    audioStreams.push('[vopad]');
+  }
+
+  if (bgmIdx >= 0) {
+    const vol = typeof opts.bgmVolume === 'number' ? opts.bgmVolume : 0.2;
+    filterParts.push(
+      `[${bgmIdx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${vol.toFixed(2)}[bgmv]`
+    );
+    audioStreams.push('[bgmv]');
+  }
+
+  const targetLufs = opts.audioProfile === 'whiteboard' ? -16 : -14;
+
+  if (audioStreams.length === 1) {
+    filterParts.push(`${audioStreams[0]}loudnorm=I=${targetLufs}:TP=-1.5:LRA=11[aout]`);
+  } else {
+    filterParts.push(
+      `${audioStreams.join('')}amix=inputs=${audioStreams.length}:duration=first:normalize=0,loudnorm=I=${targetLufs}:TP=-1.5:LRA=11[aout]`
+    );
+  }
+
+  args.push(
+    '-filter_complex',
+    filterParts.join(';'),
+    '-map',
+    `[${currentV}]`,
+    '-map',
+    '[aout]',
+    '-t',
+    totalDurationSec.toFixed(3),
+    '-c:v',
+    'libx264',
+    '-crf',
+    '18',
+    '-preset',
+    'fast',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '192k',
+    '-ar',
+    '48000',
+    '-movflags',
+    '+faststart',
+    `@work/${opts.outputWorkName}`
+  );
+
+  return { args, expectedDurationSec: Number(totalDurationSec.toFixed(2)) };
+}

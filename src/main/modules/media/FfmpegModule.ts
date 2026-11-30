@@ -1,0 +1,218 @@
+import fs from 'fs';
+import path from 'path';
+import { spawn } from 'child_process';
+import { app, type IpcMain } from 'electron';
+import type { AppModule } from '../../core/ModuleRegistry';
+import type { Container } from '../../core/Container';
+import type { EventBus } from '../../core/EventBus';
+
+export function getFfmpegPath(): string {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  let bin: string = require('ffmpeg-static');
+  if (bin && bin.includes('app.asar')) {
+    bin = bin.replace('app.asar', 'app.asar.unpacked');
+  }
+  return bin;
+}
+
+export class FfmpegModule implements AppModule {
+  id = 'ffmpeg';
+  version = '1.0.0';
+  workDir!: string;
+  private bus!: EventBus;
+
+  init(container: Container): void {
+    this.bus = container.resolve<EventBus>('bus');
+    this.workDir = path.join(app.getPath('temp'), 'nexus-video-ffmpeg');
+    fs.mkdirSync(this.workDir, { recursive: true });
+    container.register('ffmpegModule', this);
+  }
+
+  registerIpc(ipcMain: IpcMain): void {
+    ipcMain.handle('ffmpeg:write', (_e, name: string, data: any) => this.write(name, data));
+    ipcMain.handle('ffmpeg:read', (_e, name: string) => this.read(name));
+    ipcMain.handle('ffmpeg:remove', (_e, name: string) => this.remove(name));
+    ipcMain.handle('ffmpeg:run', (_e, args: string[], jobId?: string) => this.run(args, jobId));
+    ipcMain.handle('ffmpeg:probeDuration', (_e, target: string) => this.probeDuration(target));
+    ipcMain.handle('ffmpeg:measureLoudness', (_e, target: string, targetLufs?: number) =>
+      this.measureLoudness(target, targetLufs)
+    );
+    ipcMain.handle('ffmpeg:exportToFolder', (_e, workName: string, folder: string, outName: string, extras?: { projectSubfolder?: string; caption?: string; coverBase64?: string }) =>
+      this.exportToFolder(workName, folder, outName, extras)
+    );
+  }
+
+  resolveSafe(name: string): string {
+    const clean = path.basename(String(name || ''));
+    if (!clean) throw new Error('Tên file không hợp lệ');
+    return path.join(this.workDir, clean);
+  }
+
+  write(name: string, data: any) {
+    const target = this.resolveSafe(name);
+    let buf: Buffer;
+    if (typeof data === 'string') {
+      buf = Buffer.from(data.replace(/^data:.*;base64,/, ''), 'base64');
+    } else if (data instanceof Uint8Array || Buffer.isBuffer(data) || Array.isArray(data)) {
+      buf = Buffer.from(data);
+    } else {
+      throw new Error('Định dạng dữ liệu không hỗ trợ');
+    }
+    fs.writeFileSync(target, buf);
+    return { ok: true, path: target, size: buf.length };
+  }
+
+  read(name: string) {
+    const target = this.resolveSafe(name);
+    if (!fs.existsSync(target)) throw new Error(`Không tìm thấy file: ${name}`);
+    const buf = fs.readFileSync(target);
+    return { ok: true, base64: buf.toString('base64'), size: buf.length, path: target };
+  }
+
+  remove(name: string) {
+    const target = this.resolveSafe(name);
+    if (fs.existsSync(target)) fs.unlinkSync(target);
+    return { ok: true };
+  }
+
+  run(args: string[] = [], jobId = 'default'): Promise<{ ok: boolean; jobId: string; workDir?: string; code?: number; error?: string }> {
+    const ffmpegBin = getFfmpegPath();
+    if (!ffmpegBin || !fs.existsSync(ffmpegBin)) {
+      return Promise.resolve({ ok: false, jobId, error: 'Không tìm thấy ffmpeg.exe' });
+    }
+
+    const mappedArgs = args.map((arg) =>
+      typeof arg === 'string' && arg.startsWith('@work/') ? this.resolveSafe(arg.slice(6)) : String(arg)
+    );
+
+    return new Promise((resolve) => {
+      const proc = spawn(ffmpegBin, ['-y', ...mappedArgs], { cwd: this.workDir });
+      let stderr = '';
+
+      proc.stderr.on('data', (chunk) => {
+        const text = chunk.toString();
+        stderr += text;
+        const timeMatch = text.match(/time=(\d{2}:\d{2}:\d{2}\.\d{2})/);
+        if (timeMatch) {
+          this.bus.emit('renderer:send', {
+            channel: 'ffmpeg:progress',
+            payload: { jobId, time: timeMatch[1], raw: text.trim() }
+          });
+        }
+      });
+
+      proc.on('close', (code) => {
+        if (code === 0) resolve({ ok: true, jobId, workDir: this.workDir });
+        else resolve({ ok: false, jobId, code: code ?? -1, error: stderr.slice(-800) });
+      });
+
+      proc.on('error', (err) => resolve({ ok: false, jobId, error: err.message }));
+    });
+  }
+
+  probeDuration(target: string): Promise<{ ok: boolean; durationSec?: number; hasAudio?: boolean; error?: string }> {
+    const ffmpegBin = getFfmpegPath();
+    if (!ffmpegBin || !fs.existsSync(ffmpegBin)) {
+      return Promise.resolve({ ok: false, error: 'Không tìm thấy ffmpeg.exe' });
+    }
+    const resolved = target.startsWith('@work/') ? this.resolveSafe(target.slice(6)) : target;
+    if (!fs.existsSync(resolved)) {
+      return Promise.resolve({ ok: false, error: `Không tìm thấy file: ${resolved}` });
+    }
+
+    return new Promise((resolve) => {
+      const proc = spawn(ffmpegBin, ['-i', resolved], { cwd: this.workDir });
+      let stderr = '';
+      proc.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+      proc.on('close', () => {
+        const match = stderr.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)/);
+        if (!match) {
+          resolve({ ok: false, error: 'Không đọc được thời lượng media' });
+          return;
+        }
+        const hours = Number(match[1]);
+        const mins = Number(match[2]);
+        const secs = Number(match[3]);
+        const durationSec = Number((hours * 3600 + mins * 60 + secs).toFixed(2));
+        const hasAudio = /Stream #\d+:\d+.*Audio:/i.test(stderr);
+        resolve({ ok: true, durationSec, hasAudio });
+      });
+      proc.on('error', (err) => resolve({ ok: false, error: err.message }));
+    });
+  }
+
+  measureLoudness(
+    target: string,
+    targetLufs = -14
+  ): Promise<{ ok: boolean; lufs?: number; truePeak?: number; compliant?: boolean; error?: string }> {
+    const ffmpegBin = getFfmpegPath();
+    if (!ffmpegBin || !fs.existsSync(ffmpegBin)) {
+      return Promise.resolve({ ok: false, error: 'Không tìm thấy ffmpeg.exe' });
+    }
+    const resolved = target.startsWith('@work/') ? this.resolveSafe(target.slice(6)) : target;
+    if (!fs.existsSync(resolved)) {
+      return Promise.resolve({ ok: false, error: `Không tìm thấy file: ${resolved}` });
+    }
+    return new Promise((resolve) => {
+      const proc = spawn(
+        ffmpegBin,
+        ['-i', resolved, '-af', `loudnorm=I=${targetLufs}:TP=-1.5:LRA=11:print_format=json`, '-f', 'null', '-'],
+        { cwd: this.workDir }
+      );
+      let stderr = '';
+      proc.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+      proc.on('close', () => {
+        const jsonMatch = stderr.match(/\{[\s\S]*"input_i"\s*:[\s\S]*\}/);
+        if (!jsonMatch) {
+          resolve({ ok: false, error: 'Không đọc được số đo LUFS/TP từ FFmpeg' });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(jsonMatch[0]);
+          const lufs = Number(Number(parsed.input_i).toFixed(2));
+          const truePeak = Number(Number(parsed.input_tp).toFixed(2));
+          const compliant = Math.abs(lufs - targetLufs) <= 1.5 && truePeak <= -1.0;
+          resolve({ ok: true, lufs, truePeak, compliant });
+        } catch (err: any) {
+          resolve({ ok: false, error: err.message });
+        }
+      });
+      proc.on('error', (err) => resolve({ ok: false, error: err.message }));
+    });
+  }
+
+  exportToFolder(
+    workName: string,
+    folder: string,
+    outName: string,
+    extras?: { projectSubfolder?: string; caption?: string; coverBase64?: string }
+  ): { ok: boolean; path?: string; captionPath?: string; coverPath?: string; error?: string } {
+    try {
+      const src = this.resolveSafe(workName);
+      if (!fs.existsSync(src)) return { ok: false, error: `Không tìm thấy file nguồn: ${workName}` };
+      const safeSub = extras?.projectSubfolder
+        ? extras.projectSubfolder.replace(/[<>:"/\\|?*]/g, '_').trim()
+        : '';
+      const destDir = safeSub ? path.join(folder, safeSub) : folder;
+      fs.mkdirSync(destDir, { recursive: true });
+      const safeOut = path.basename(outName || workName);
+      const dest = path.join(destDir, safeOut);
+      fs.copyFileSync(src, dest);
+      const baseNoExt = safeOut.replace(/\.[^.]+$/, '');
+      let captionPath: string | undefined;
+      if (extras?.caption && extras.caption.trim()) {
+        captionPath = path.join(destDir, `${baseNoExt}.caption.txt`);
+        fs.writeFileSync(captionPath, extras.caption.trim(), 'utf8');
+      }
+      let coverPath: string | undefined;
+      if (extras?.coverBase64 && extras.coverBase64.trim()) {
+        coverPath = path.join(destDir, `${baseNoExt}-cover.png`);
+        const raw = extras.coverBase64.replace(/^data:.*;base64,/, '');
+        fs.writeFileSync(coverPath, Buffer.from(raw, 'base64'));
+      }
+      return { ok: true, path: dest, captionPath, coverPath };
+    } catch (err: any) {
+      return { ok: false, error: err.message };
+    }
+  }
+}

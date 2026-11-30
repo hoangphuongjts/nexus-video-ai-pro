@@ -1,0 +1,595 @@
+import React, { useEffect, useState } from 'react';
+import { Film, Music, Image as ImageIcon, Play, FolderOpen, Download, Upload, Sparkles, Volume2, AlertCircle } from 'lucide-react';
+import { useApp } from '../../core/AppContext';
+import VoiceLibraryModal from '../../components/VoiceLibraryModal';
+import { buildMergeFfmpegArgs, buildSrtContent, type ClipInputSpec, type SubtitleCue } from '../../../shared/ffmpegPipeline';
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+}
+
+export default function Step4MergeExportTab() {
+  const {
+    activeProject,
+    updateProjectById,
+    scenes,
+    capturedClips,
+    characters,
+    product,
+    scriptCfg,
+    outputFolder,
+    addCompletedVideo,
+    createPublishDraftFromVideo,
+    setActiveTab,
+    addLog
+  } = useApp();
+  const api = (window as any).api;
+
+  const mCfg = activeProject.mergeCfg || {
+    trimSilence: true,
+    subEnabled: true,
+    subStyle: 'TikTok' as const,
+    subColor: 'Trắng' as const,
+    endCardText: '',
+    logoWorkName: '',
+    logoPos: 'top-right' as const,
+    playbackSpeed: '1' as const,
+    audioProfile: 'standard' as const,
+    bgmTitle: '',
+    bgmFileName: '',
+    bgmVolume: 0.2,
+    manualVoiceFile: '',
+    caption: ''
+  };
+  const patchMerge = (patch: Partial<typeof mCfg>) =>
+    updateProjectById(activeProject.id, (p) => ({
+      ...p,
+      mergeCfg: { ...(p.mergeCfg || mCfg), ...patch }
+    }));
+
+  const trimSilence = mCfg.trimSilence;
+  const setTrimSilence = (v: boolean) => patchMerge({ trimSilence: v });
+  const subEnabled = mCfg.subEnabled;
+  const setSubEnabled = (v: boolean) => patchMerge({ subEnabled: v });
+  const subStyle = mCfg.subStyle;
+  const setSubStyle = (v: 'TikTok' | 'Cổ điển' | 'Nền đen') => patchMerge({ subStyle: v });
+  const subColor = mCfg.subColor;
+  const setSubColor = (v: 'Trắng' | 'Vàng') => patchMerge({ subColor: v });
+  const endCardText = mCfg.endCardText;
+  const setEndCardText = (v: string) => patchMerge({ endCardText: v });
+  const logoWorkName = mCfg.logoWorkName;
+  const setLogoWorkName = (v: string) => patchMerge({ logoWorkName: v });
+  const logoPos = mCfg.logoPos;
+  const setLogoPos = (v: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right') => patchMerge({ logoPos: v });
+  const playbackSpeed = mCfg.playbackSpeed;
+  const setPlaybackSpeed = (v: '1' | '1.15' | '1.25') => patchMerge({ playbackSpeed: v });
+  const audioProfile = mCfg.audioProfile;
+  const setAudioProfile = (v: 'standard' | 'whiteboard') => patchMerge({ audioProfile: v });
+
+  const [tiktokMusicUrl, setTiktokMusicUrl] = useState('');
+  const bgm = { title: mCfg.bgmTitle, fileName: mCfg.bgmFileName, volume: mCfg.bgmVolume };
+  const setBgm = (updater: (p: { title: string; fileName: string; volume: number }) => { title: string; fileName: string; volume: number }) => {
+    const next = updater(bgm);
+    patchMerge({ bgmTitle: next.title, bgmFileName: next.fileName, bgmVolume: next.volume });
+  };
+  const manualVoiceFile = mCfg.manualVoiceFile;
+  const setManualVoiceFile = (v: string) => patchMerge({ manualVoiceFile: v });
+  const caption = mCfg.caption;
+  const setCaption = (v: string) => patchMerge({ caption: v });
+
+  const [rendering, setRendering] = useState(false);
+  const [renderProgress, setRenderProgress] = useState('');
+  const [renderError, setRenderError] = useState('');
+  const [exportedPath, setExportedPath] = useState('');
+  const [lastExportedItem, setLastExportedItem] = useState<any>(null);
+  const [ttsStatusMap, setTtsStatusMap] = useState<Record<string, { configured: boolean; detail: string }>>({});
+  const [testingTts, setTestingTts] = useState(false);
+  const [ttsPreviewUrl, setTtsPreviewUrl] = useState('');
+  const [showVoiceModal, setShowVoiceModal] = useState(false);
+  const [useProjectSubfolder, setUseProjectSubfolder] = useState(true);
+
+  useEffect(() => {
+    api.ttsStatus?.().then((s: any) => { if (s) setTtsStatusMap(s); }).catch(() => {});
+    const unsub = api.onFfmpegProgress?.((p: any) => {
+      if (p?.time) setRenderProgress(`Đang render... (${p.time})`);
+    });
+    return () => { unsub?.(); };
+  }, []);
+
+  const resolveVoiceId = (provider: string, ttsCfg: any): string => {
+    // Per-project voiceId takes precedence; fallback to global ttsCfg for legacy projects
+    if (scriptCfg.voiceId) return scriptCfg.voiceId;
+    if (provider === 'elevenlabs') return ttsCfg.elevenlabsVoice || '';
+    if (provider === 'cit') return ttsCfg.citVoice || '';
+    if (provider === 'vieneu') return ttsCfg.vieneuVoice || '';
+    return ttsCfg.windowsVoice || '';
+  };
+
+  const handleTestVoice = async () => {
+    setTestingTts(true);
+    setRenderError('');
+    try {
+      const ttsCfg = (await api.store.get('ttsCfg')) || {};
+      const res = await api.ttsSynthesize({
+        provider: scriptCfg.ttsProvider,
+        text: 'Xin chào, đây là giọng đọc thử nghiệm từ Nexus Video AI Pro.',
+        voiceId: resolveVoiceId(scriptCfg.ttsProvider, ttsCfg),
+        endpoint: scriptCfg.ttsProvider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
+        fileName: `tts-test-${Date.now()}`
+      });
+      if (!res?.ok) {
+        const msg = res?.error || 'Lỗi tạo giọng đọc thử';
+        setRenderError(`Lỗi TTS (${scriptCfg.ttsProvider}): ${msg}`);
+        addLog(`Lỗi thử giọng ${scriptCfg.ttsProvider}: ${msg}`, 'error');
+      } else {
+        setTtsPreviewUrl(res.dataUrl || '');
+        addLog(`Thử giọng ${scriptCfg.ttsProvider} thành công`);
+      }
+    } catch (err: any) {
+      setRenderError(`Lỗi TTS: ${err.message}`);
+    } finally {
+      setTestingTts(false);
+    }
+  };
+
+  const handleUploadLogo = async (file?: File) => {
+    if (!file) return;
+    const b64 = await fileToBase64(file);
+    const workName = `logo-${Date.now()}.png`;
+    await api.ffmpeg.write(workName, b64);
+    setLogoWorkName(workName);
+    addLog(`Đã nạp logo shop: ${file.name}`);
+  };
+
+  const handleUploadBgm = async (file?: File) => {
+    if (!file) return;
+    const b64 = await fileToBase64(file);
+    const workName = `bgm-${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    await api.ffmpeg.write(workName, b64);
+    setBgm((p) => ({ ...p, title: file.name, fileName: workName }));
+    addLog(`Đã nạp nhạc nền: ${file.name}`);
+  };
+
+  const handleFetchTiktokBgm = async () => {
+    if (!tiktokMusicUrl.trim()) return;
+    const res = await api.shopMusic(tiktokMusicUrl.trim());
+    if (res?.ok && res.music) {
+      setBgm((p) => ({ ...p, title: res.music.title, fileName: res.music.fileName }));
+      addLog(`Đã lấy nhạc TikTok: ${res.music.title}`);
+    } else {
+      addLog(res?.error || 'Lỗi lấy nhạc TikTok', 'error');
+    }
+  };
+
+  const handleGenerateCaption = () => {
+    const text = `${product.title || 'Sản phẩm hot'} ${product.price ? `- Chỉ ${product.price}` : ''}\n${product.description || ''}\n#review #sanphamhot #xuhuong`;
+    setCaption(text.trim());
+  };
+
+  const handleMergeExport = async () => {
+    const orderedClips: Array<{
+      workName: string;
+      muteOnMerge?: boolean;
+      dialogue?: string;
+      sceneIndex?: number;
+      dialogueLines?: Array<{ id: string; speakerId?: string; speakerName?: string; text: string }>;
+    }> = [];
+    const seen = new Set<string>();
+    for (const s of scenes) {
+      if (s.videoWorkName && !seen.has(s.videoWorkName)) {
+        seen.add(s.videoWorkName);
+        orderedClips.push({
+          workName: s.videoWorkName,
+          muteOnMerge: s.muteOnMerge,
+          dialogue: s.dialogue,
+          sceneIndex: s.index,
+          dialogueLines: s.dialogueLines
+        });
+      }
+    }
+    for (const c of capturedClips) {
+      if (c.workName && !seen.has(c.workName)) {
+        seen.add(c.workName);
+        orderedClips.push({ workName: c.workName, muteOnMerge: false });
+      }
+    }
+    if (orderedClips.length === 0) {
+      return addLog('Chưa có clip video nào để ghép. Hãy tạo/nạp video ở Bước 3.', 'warning');
+    }
+
+    setRendering(true);
+    setRenderError('');
+    setRenderProgress('Đang kiểm tra các clip đầu vào...');
+    const jobId = `merge-${Date.now()}`;
+    const speedFactor = Number(playbackSpeed) || 1;
+
+    try {
+      const clipSpecs: ClipInputSpec[] = [];
+      const cues: SubtitleCue[] = [];
+      const clipTimeline: Array<{ startSec: number; effDur: number; item: (typeof orderedClips)[number] }> = [];
+      let cursorSec = 0;
+
+      for (const item of orderedClips) {
+        const probe = await api.ffmpeg.probeDuration(`@work/${item.workName}`);
+        const dur = probe?.ok && probe.durationSec ? probe.durationSec : 5;
+        clipSpecs.push({
+          workName: item.workName,
+          durationSec: dur,
+          hasAudio: Boolean(probe?.hasAudio),
+          muteOnMerge: item.muteOnMerge
+        });
+        const effDur = dur / speedFactor;
+        clipTimeline.push({ startSec: cursorSec, effDur, item });
+        cursorSec += effDur;
+      }
+
+      // Tạo giọng TTS (hỗ trợ nhiều giọng theo phân vai từng lượt thoại) hoặc dùng giọng thoại thủ công
+      let voiceFile = manualVoiceFile;
+      const voiceSegments: Array<{ workName: string; startSec: number; durationSec?: number }> = [];
+      if (!voiceFile && scriptCfg.hasDialogue) {
+        const ttsCfg = (await api.store.get('ttsCfg')) || {};
+        const voiceLib: any[] = (await api.store.get('voiceLibrary')) || [];
+        const defaultVoiceId = resolveVoiceId(scriptCfg.ttsProvider, ttsCfg);
+
+        const resolveSpeakerTts = (speakerId?: string): { provider: string; voiceId: string; label: string } => {
+          if (speakerId) {
+            const ch = characters.find((c) => c.id === speakerId);
+            if (ch?.voice) {
+              const matchedPreset = voiceLib.find(
+                (v) => v.voiceId === ch.voice || v.name === ch.voice || ch.voice.includes(v.name)
+              );
+              if (matchedPreset) {
+                return { provider: matchedPreset.provider, voiceId: matchedPreset.voiceId, label: ch.name };
+              }
+              return { provider: scriptCfg.ttsProvider, voiceId: ch.voice, label: ch.name };
+            }
+          }
+          return { provider: scriptCfg.ttsProvider, voiceId: defaultVoiceId, label: scriptCfg.voiceName || 'Mặc định' };
+        };
+
+        let segCounter = 0;
+        for (const entry of clipTimeline) {
+          const { startSec, effDur, item } = entry;
+          const lines = (item.dialogueLines || []).filter((l) => l.text.trim().length > 0);
+          if (lines.length > 0) {
+            let lineCursor = startSec;
+            let sceneVoiceTotal = 0;
+            for (let li = 0; li < lines.length; li++) {
+              const ln = lines[li];
+              const spec = resolveSpeakerTts(ln.speakerId);
+              setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'} (${spec.label})...`);
+              const ttsRes = await api.ttsSynthesize({
+                provider: spec.provider,
+                text: ln.text,
+                voiceId: spec.voiceId,
+                endpoint: spec.provider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
+                fileName: `voice-${jobId}-${++segCounter}`
+              });
+              if (!ttsRes?.ok || !ttsRes.fileName) {
+                throw new Error(`Lỗi tạo giọng ở Cảnh #${item.sceneIndex || '?'} lượt #${li + 1} (${spec.label}): ${ttsRes?.error || 'Không tạo được âm thanh'}`);
+              }
+              const vProbe = await api.ffmpeg.probeDuration(`@work/${ttsRes.fileName}`);
+              const vDur = (vProbe?.ok && vProbe.durationSec ? vProbe.durationSec : 2.0) / speedFactor;
+              voiceSegments.push({ workName: ttsRes.fileName, startSec: lineCursor, durationSec: vDur });
+              cues.push({ startSec: lineCursor + 0.05, endSec: Math.max(lineCursor + 0.4, lineCursor + vDur), text: ln.text });
+              lineCursor += vDur;
+              sceneVoiceTotal += vDur;
+            }
+            if (sceneVoiceTotal > effDur + 0.3) {
+              addLog(`Cảnh báo: Thoại Cảnh #${item.sceneIndex || '?'} (${sceneVoiceTotal.toFixed(1)}s) dài hơn clip (${effDur.toFixed(1)}s).`, 'warning');
+            }
+          } else if (item.dialogue?.trim()) {
+            setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'}...`);
+            const ttsRes = await api.ttsSynthesize({
+              provider: scriptCfg.ttsProvider,
+              text: item.dialogue,
+              voiceId: defaultVoiceId,
+              endpoint: scriptCfg.ttsProvider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
+              fileName: `voice-${jobId}-${++segCounter}`
+            });
+            if (!ttsRes?.ok || !ttsRes.fileName) {
+              throw new Error(`Lỗi tạo giọng Cảnh #${item.sceneIndex || '?'}: ${ttsRes?.error || 'Không tạo được âm thanh'}`);
+            }
+            const vProbe = await api.ffmpeg.probeDuration(`@work/${ttsRes.fileName}`);
+            const vDur = (vProbe?.ok && vProbe.durationSec ? vProbe.durationSec : effDur) / speedFactor;
+            voiceSegments.push({ workName: ttsRes.fileName, startSec, durationSec: vDur });
+            cues.push({ startSec: startSec + 0.1, endSec: Math.max(startSec + 0.5, startSec + Math.min(effDur, vDur)), text: item.dialogue });
+          }
+        }
+      } else {
+        for (const entry of clipTimeline) {
+          if (entry.item.dialogue?.trim()) {
+            cues.push({
+              startSec: entry.startSec + 0.1,
+              endSec: Math.max(entry.startSec + 0.5, entry.startSec + entry.effDur - 0.1),
+              text: entry.item.dialogue
+            });
+          }
+        }
+      }
+
+      let srtFileName: string | undefined;
+      if (subEnabled) {
+        if (cues.length === 0 && product.title?.trim()) {
+          cues.push({ startSec: 0.2, endSec: Math.max(1.5, cursorSec - 0.2), text: product.title.trim() });
+        }
+        const srtContent = buildSrtContent(cues);
+        if (srtContent.trim()) {
+          srtFileName = `subs-${jobId}.srt`;
+          const b64 = btoa(unescape(encodeURIComponent(srtContent)));
+          await api.ffmpeg.write(srtFileName, b64);
+        }
+      }
+
+      const fontPath = endCardText.trim() ? await api.systemFont() : '';
+      const finalWork = `final-${jobId}.mp4`;
+      const { args, expectedDurationSec } = buildMergeFfmpegArgs({
+        clips: clipSpecs,
+        aspectRatio: scriptCfg.aspectRatio,
+        playbackSpeed: speedFactor,
+        voiceWorkName: voiceSegments.length === 0 ? (voiceFile || undefined) : undefined,
+        voiceSegments: voiceSegments.length > 0 ? voiceSegments : undefined,
+        trimSilence,
+        bgmWorkName: bgm.fileName || undefined,
+        bgmVolume: bgm.volume,
+        logoWorkName: logoWorkName || undefined,
+        logoPos,
+        srtFileName,
+        subStyle,
+        subColor,
+        endCardText: endCardText.trim() || undefined,
+        fontPath: fontPath || undefined,
+        audioProfile,
+        outputWorkName: finalWork
+      });
+
+      setRenderProgress('Đang ghép & xử lý FFmpeg...');
+      const finRes = await api.ffmpeg.run(args, jobId);
+      if (!finRes.ok) throw new Error(finRes.error || 'FFmpeg render thất bại');
+
+      const outProbe = await api.ffmpeg.probeDuration(`@work/${finalWork}`);
+      const realDurationSec = outProbe?.ok && outProbe.durationSec ? outProbe.durationSec : expectedDurationSec;
+
+      const targetLufs = audioProfile === 'whiteboard' ? -16 : -14;
+      const loudRes = await api.ffmpeg.measureLoudness(`@work/${finalWork}`, targetLufs);
+      const lufs = loudRes?.ok ? loudRes.lufs : undefined;
+      const truePeak = loudRes?.ok ? loudRes.truePeak : undefined;
+      if (loudRes?.ok && loudRes.compliant === false) {
+        addLog(`Cảnh báo âm thanh lệch chuẩn (${lufs} LUFS, TP ${truePeak} dBTP; mục tiêu ${targetLufs} LUFS)`, 'warning');
+      }
+
+      const outName = `nexus-${scriptCfg.aspectRatio.replace(':', 'x')}-${Date.now()}.mp4`;
+      const exportRes = await api.ffmpeg.exportToFolder(finalWork, outputFolder, outName, {
+        projectSubfolder: useProjectSubfolder ? (product.title || activeProject.name) : undefined,
+        caption: caption.trim() || undefined,
+        coverBase64: mCfg.coverImageUrl || undefined
+      });
+      if (!exportRes?.ok) throw new Error(exportRes?.error || 'Lỗi ghi tệp MP4 ra thư mục đích');
+      const savedPath = exportRes.path;
+      setExportedPath(savedPath);
+
+      const doneVideoItem = {
+        id: jobId,
+        title: product.title || outName,
+        path: savedPath,
+        aspectRatio: scriptCfg.aspectRatio,
+        durationSec: realDurationSec,
+        lufs,
+        truePeak,
+        audioProfile,
+        caption,
+        createdAt: new Date().toISOString()
+      };
+      addCompletedVideo(doneVideoItem);
+      setLastExportedItem(doneVideoItem);
+      addLog(`Ghép phim hoàn tất (${lufs ?? targetLufs} LUFS, TP ${truePeak ?? '-1.5'} dBTP): ${savedPath}`);
+    } catch (err: any) {
+      const msg = err?.message || 'Lỗi ghép phim không xác định';
+      setRenderError(msg);
+      addLog(`Lỗi ghép phim: ${msg}`, 'error');
+    } finally {
+      setRendering(false);
+      setRenderProgress('');
+    }
+  };
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Bước 4: Ghép phim, Phụ đề, Logo & Xuất</h1>
+          <div className="page-sub">Cắt khoảng lặng, phụ đề TikTok/Cổ điển/Nền đen, Logo góc, Tốc độ 1x–1.25x & chuẩn hóa -14 LUFS</div>
+        </div>
+        <button className="btn btn-yellow" disabled={rendering} onClick={handleMergeExport}>
+          <Play size={15} /> {rendering ? 'ĐANG GHÉP PHIM...' : 'GHÉP LẠI & XUẤT MP4'}
+        </button>
+      </div>
+
+      {renderProgress && (
+        <div className="card" style={{ borderColor: 'var(--accent)' }}>
+          <span className="badge badge-indigo">{renderProgress}</span>
+        </div>
+      )}
+
+      {renderError && (
+        <div className="card" style={{ borderColor: 'var(--danger)' }}>
+          <div className="row" style={{ color: 'var(--danger)' }}>
+            <AlertCircle size={16} />
+            <span>{renderError}</span>
+          </div>
+        </div>
+      )}
+
+      <div className="card" style={{ padding: 10, marginBottom: 12 }}>
+        <div style={{ fontSize: 12, fontWeight: 700, color: '#facc15', marginBottom: 4 }}>TÓM TẮT ĐẦU VÀO TRƯỚC KHI XUẤT</div>
+        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+          Dự án: <strong>{activeProject.name}</strong> • Tỷ lệ: <strong>{scriptCfg.aspectRatio}</strong> • Clip: <strong>{scenes.filter((s) => s.videoWorkName).length || capturedClips.length}</strong> • Giọng: <strong>{scriptCfg.ttsProvider}</strong> (<code>{scriptCfg.voiceId || 'mặc định'}</code>) • Thư mục: <code>{outputFolder}</code>
+        </div>
+      </div>
+
+      {exportedPath && (
+        <div className="card" style={{ borderColor: 'var(--success)' }}>
+          <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <span>Đã lưu video: <strong>{exportedPath}</strong></span>
+            <div className="row">
+              <button className="btn" onClick={() => api.openPath(exportedPath)}>Mở MP4</button>
+              <button className="btn btn-success" onClick={() => api.openPath(outputFolder)}>
+                <FolderOpen size={14} /> Mở thư mục
+              </button>
+              <button className="btn" onClick={() => setActiveTab('archive')}>Mở Kho video</button>
+              {lastExportedItem && (
+                <button className="btn btn-yellow" onClick={() => createPublishDraftFromVideo(lastExportedItem)}>
+                  Tạo bản nháp đăng
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-title"><Film size={16} /> Phụ đề & Tốc độ</div>
+          <div className="row" style={{ marginBottom: 12 }}>
+            <label className="row" style={{ cursor: 'pointer' }}>
+              <input type="checkbox" checked={trimSilence} onChange={(e) => setTrimSilence(e.target.checked)} />
+              <span>Tự cắt khoảng lặng đầu/cuối</span>
+            </label>
+            <label className="row" style={{ cursor: 'pointer' }}>
+              <input type="checkbox" checked={subEnabled} onChange={(e) => setSubEnabled(e.target.checked)} />
+              <span>Phụ đề theo lời thoại</span>
+            </label>
+          </div>
+
+          <div style={{ marginBottom: 12 }}>
+            <label className="label">KIỂU PHỤ ĐỀ</label>
+            <div className="seg-group">
+              {(['TikTok', 'Cổ điển', 'Nền đen'] as const).map((st) => (
+                <button key={st} className={`seg-btn ${subStyle === st ? 'active' : ''}`} onClick={() => setSubStyle(st)}>{st}</button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ marginBottom: 12 }}>
+            <label className="label">MÀU CHỮ</label>
+            <div className="seg-group">
+              {(['Trắng', 'Vàng'] as const).map((cl) => (
+                <button key={cl} className={`seg-btn ${subColor === cl ? 'active' : ''}`} onClick={() => setSubColor(cl)}>{cl}</button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ marginBottom: 12 }}>
+            <label className="label">TỐC ĐỘ & CHUẨN ÂM THANH</label>
+            <div className="row" style={{ gap: 8 }}>
+              <div className="seg-group">
+                {(['1', '1.15', '1.25'] as const).map((sp) => (
+                  <button key={sp} className={`seg-btn ${playbackSpeed === sp ? 'active' : ''}`} onClick={() => setPlaybackSpeed(sp)}>{sp}x</button>
+                ))}
+              </div>
+              <div className="seg-group">
+                <button className={`seg-btn ${audioProfile === 'standard' ? 'active' : ''}`} onClick={() => setAudioProfile('standard')}>-14 LUFS Chuẩn</button>
+                <button className={`seg-btn ${audioProfile === 'whiteboard' ? 'active' : ''}`} onClick={() => setAudioProfile('whiteboard')}>-16 LUFS Ngắn</button>
+              </div>
+            </div>
+          </div>
+
+          <label className="label">CẢNH KẾT BẰNG CHỮ (+2,5 GIÂY)</label>
+          <input className="input" placeholder="Ví dụ: Mua ngay ở giỏ hàng góc trái!" value={endCardText} onChange={(e) => setEndCardText(e.target.value)} />
+        </div>
+
+        <div className="card">
+          <div className="card-title"><ImageIcon size={16} /> Logo Shop & Nhạc nền</div>
+          <div className="row" style={{ marginBottom: 10 }}>
+            <label className="btn" style={{ cursor: 'pointer' }}>
+              <Upload size={14} /> {logoWorkName ? 'Đổi Logo Shop' : 'Tải Logo Shop'}
+              <input type="file" accept="image/*" hidden onChange={(e) => handleUploadLogo(e.target.files?.[0])} />
+            </label>
+            <select className="select" style={{ width: 170 }} value={logoPos} onChange={(e) => setLogoPos(e.target.value as any)}>
+              <option value="top-left">Góc trên trái</option>
+              <option value="top-right">Góc trên phải</option>
+              <option value="bottom-left">Góc dưới trái</option>
+              <option value="bottom-right">Góc dưới phải</option>
+            </select>
+          </div>
+
+          <div className="row" style={{ marginBottom: 10 }}>
+            <input className="input" style={{ flex: 1 }} placeholder="Link nhạc TikTok..." value={tiktokMusicUrl} onChange={(e) => setTiktokMusicUrl(e.target.value)} />
+            <button className="btn btn-primary" onClick={handleFetchTiktokBgm}><Download size={14} /> Lấy nhạc TikTok</button>
+          </div>
+
+          <div className="row" style={{ marginBottom: 10 }}>
+            <label className="btn" style={{ cursor: 'pointer' }}>
+              <Music size={14} /> Chọn nhạc MP3/M4A/WAV
+              <input type="file" accept="audio/*" hidden onChange={(e) => handleUploadBgm(e.target.files?.[0])} />
+            </label>
+            {bgm.title && <span className="badge badge-green">{bgm.title}</span>}
+          </div>
+
+          <div className="row" style={{ marginBottom: 10 }}>
+            <span style={{ fontSize: 12 }}>Âm lượng nhạc nền: {Math.round(bgm.volume * 100)}%</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={bgm.volume}
+              onChange={(e) => setBgm((p) => ({ ...p, volume: Number(e.target.value) }))}
+            />
+          </div>
+
+          <div className="row" style={{ marginBottom: 10 }}>
+            <span className={`badge ${ttsStatusMap[scriptCfg.ttsProvider]?.configured ? 'badge-green' : 'badge-amber'}`}>
+              TTS ({scriptCfg.ttsProvider}): {ttsStatusMap[scriptCfg.ttsProvider]?.detail || 'Đang kiểm tra...'}
+            </span>
+            <button className="btn" disabled={testingTts} onClick={handleTestVoice}>
+              <Volume2 size={14} /> {testingTts ? 'Đang tạo...' : 'Thử giọng'}
+            </button>
+            <button className="btn btn-yellow" onClick={() => setShowVoiceModal(true)}>
+              Thư viện giọng
+            </button>
+          </div>
+
+          {ttsPreviewUrl && (
+            <audio controls src={ttsPreviewUrl} style={{ width: '100%', height: 32, marginBottom: 8 }} />
+          )}
+
+          <div className="row">
+            <label className="btn" style={{ cursor: 'pointer' }}>
+              <Upload size={14} /> {manualVoiceFile ? 'Đổi giọng thoại thủ công' : 'Nạp giọng thoại thủ công'}
+              <input
+                type="file"
+                accept="audio/*"
+                hidden
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  const b64 = await fileToBase64(f);
+                  const wn = `manual-voice-${Date.now()}.mp3`;
+                  await api.ffmpeg.write(wn, b64);
+                  setManualVoiceFile(wn);
+                  addLog(`Đã nạp giọng thoại thủ công: ${f.name}`);
+                }}
+              />
+            </label>
+            {manualVoiceFile && <span className="badge badge-indigo">Đã nạp giọng thoại</span>}
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+          <div className="card-title" style={{ margin: 0 }}><Sparkles size={16} /> Caption & Hashtag</div>
+          <button className="btn" onClick={handleGenerateCaption}>Tạo Caption + Hashtag</button>
+        </div>
+        <textarea className="textarea" value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="Caption & hashtag tự động để đăng..." />
+      </div>
+      <VoiceLibraryModal open={showVoiceModal} onClose={() => setShowVoiceModal(false)} />
+    </div>
+  );
+}
