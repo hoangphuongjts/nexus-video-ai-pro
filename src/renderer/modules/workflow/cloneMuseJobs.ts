@@ -1,4 +1,5 @@
-import type { CloneProduct, ProjectData, QuickJob } from '../../core/AppContext';
+import type { CharacterRef, CloneProduct, ProjectData, QuickJob } from '../../core/AppContext';
+import { resolveCastIds } from '../../../shared/projectState';
 
 type UpdateProject = (id: string, updater: (project: ProjectData) => ProjectData) => void;
 type QueueApi = { museEnqueueBatch: (jobs: unknown[]) => Promise<{ ok: boolean; queuedCount: number }> };
@@ -13,7 +14,10 @@ export async function queueCloneProducts(
   project: ProjectData,
   products: CloneProduct[],
   update: UpdateProject,
-  retry?: QuickJob
+  retry?: QuickJob,
+  // Dàn nhân vật đã chọn (không giới hạn số lượng) — gửi kèm lockedCharacters
+  // để Muse giữ đúng mặt; bỏ trống = không kèm nhân vật nào.
+  characters: CharacterRef[] = []
 ): Promise<number> {
   const keyFor = (productId: string) => JSON.stringify([project.id, productId]);
   const selected = Array.from(new Map(products.map((product) => [product.id, product])).values()).filter((product) =>
@@ -42,7 +46,12 @@ export async function queueCloneProducts(
     slotId: job.productId,
     aspectRatio: project.scriptCfg.aspectRatio,
     preferredAccountId: project.scriptCfg.preferredAccountId || 'auto',
-    prompt: job.prompt,
+    // Nhắc Muse dùng ảnh sản phẩm đã đính kèm làm tham chiếu (ảnh không tự
+    // đính kèm — người dùng vẫn đính kèm tay trong cửa sổ Muse).
+    prompt: (selected[index].selectedImages?.length ?? 0) > 0
+      ? `${job.prompt}\nDùng ảnh sản phẩm đã đính kèm làm tham chiếu, giữ đúng sản phẩm trong ảnh.`
+      : job.prompt,
+    lockedCharacters: characters.filter((c) => resolveCastIds(project).includes(c.id)),
     lockedProductImages: selected[index].selectedImages
   }));
   const ids = new Set(jobs.map((job) => job.id));

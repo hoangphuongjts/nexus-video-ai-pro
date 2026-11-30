@@ -9,8 +9,9 @@ export default function CloneIdeaTab() {
     activeProject,
     updateProjectById,
     characters,
-    selectedChar1Id,
-    setSelectedChar1Id,
+    castCharacterIds,
+    addCharacterToCast,
+    removeCharacterFromCast,
     scriptCfg,
     setScriptCfg,
     setProjectMode,
@@ -97,7 +98,7 @@ export default function CloneIdeaTab() {
             title: p.title || 'Sản phẩm mới',
             price: p.price || '',
             images: p.images || [],
-            selectedImages: (p.images || []).slice(0, 3),
+            selectedImages: (p.images || []).slice(0, 5),
             scriptText: ''
           }
         ]);
@@ -116,13 +117,21 @@ export default function CloneIdeaTab() {
   const handleAnalyzeSample = () => {
     if (!products.length) return addLog('Hãy thêm ít nhất 1 sản phẩm mới ở Bước 2.', 'warning');
     setAnalyzing(true);
+    // Dàn nhân vật Sao chép ý tưởng (không giới hạn số lượng): nhân vật đầu
+    // làm chính, các nhân vật còn lại vẫn kèm vào kịch bản để Muse giữ mặt.
+    // Trước đây dropdown chỉ chọn 1 nhân vật mà kịch bản lẫn payload đều
+    // không mang theo lockedCharacters — nay toàn bộ dàn đã chọn đều đi kèm.
+    const cast = characters.filter((c) => castCharacterIds.includes(c.id));
+    const castLine = charMode === 'Lộ mặt' && cast.length > 0
+      ? `giữ đúng nhân vật: ${cast.map((c) => `${c.name} (${c.appearance}${c.faceLocked ? `, FACE-LOCK seed:${c.seed}` : ''})`).join(' + ')}`
+      : `giữ đúng nhân vật (${charMode})`;
     setTimeout(() => {
       setProducts((prev) =>
         prev.map((p) => ({
           ...p,
           scriptText: [
             `Video giới thiệu ${p.title || 'sản phẩm'} theo cấu trúc video mẫu (${scriptCfg.template}).`,
-            `Cảnh 1 (hình): Mở đầu cận cảnh ${p.title || 'sản phẩm'}, ánh sáng tự nhiên, giữ đúng nhân vật (${charMode}).`,
+            `Cảnh 1 (hình): Mở đầu cận cảnh ${p.title || 'sản phẩm'}, ánh sáng tự nhiên, ${castLine}.`,
             `Cảnh 1: "Mọi người ơi, nhìn thiết kế của ${p.title || 'em này'} là thấy mê rồi, lên dáng cực kỳ gọn và sang."`,
             `Cảnh 2 (hình): Quay trung toàn thử thực tế sản phẩm, soi chi tiết chất liệu.`,
             `Cảnh 2: "Chất liệu mặc hay dùng hằng ngày đều thoải mái, phối đồ cực dễ."`,
@@ -138,7 +147,7 @@ export default function CloneIdeaTab() {
 
   const handleCreateVideos = async () => {
     try {
-      const count = await queueCloneProducts(api, activeProject, products, updateProjectById);
+      const count = await queueCloneProducts(api, activeProject, products, updateProjectById, undefined, characters);
       addLog(count ? '[Sao chép ý tưởng] Đã xếp hàng ' + count + ' video.'
         : 'Hãy phân tích và kiểm tra kịch bản, hoặc đợi các việc đang chạy.', count ? 'info' : 'warning');
     } catch (error) {
@@ -205,11 +214,18 @@ export default function CloneIdeaTab() {
             <button key={m} className={`seg-btn ${charMode === m ? 'active' : ''}`} onClick={() => setCharMode(m)}>{m}</button>
           ))}
         </div>
-        <div className="row">
-          <select className="select" style={{ flex: 1 }} value={selectedChar1Id} onChange={(e) => setSelectedChar1Id(e.target.value)}>
-            <option value="">AI tạo 1 nhân vật dùng chung (theo video mẫu)</option>
-            {characters.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+        <div>
+          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>NHÂN VẬT (CHỌN NHIỀU, KHÔNG GIỚI HẠN)</div>
+          {characters.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>Chưa có nhân vật — bấm Thư viện để thêm.</div>
+          ) : (
+            characters.map((c) => (
+              <label key={c.id} className="row" style={{ gap: 6, fontSize: 12.5, marginBottom: 4, cursor: 'pointer' }}>
+                <input type="checkbox" checked={castCharacterIds.includes(c.id)} onChange={(e) => (e.target.checked ? addCharacterToCast(c.id) : removeCharacterFromCast(c.id))} />
+                <span>{c.name}</span>
+              </label>
+            ))
+          )}
           <button className="btn btn-yellow" onClick={() => setShowCharModal(true)}>Thư viện</button>
         </div>
       </div>

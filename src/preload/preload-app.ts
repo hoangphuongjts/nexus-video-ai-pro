@@ -69,6 +69,8 @@ contextBridge.exposeInMainWorld('api', {
   museEnqueueBatch: (jobs: unknown[]) => ipcRenderer.invoke('muse:enqueueBatch', jobs),
   museCancelJob: (jobId: string) => ipcRenderer.invoke('muse:cancelJob', jobId),
   museImportResult: (jobId: string, runId: string) => ipcRenderer.invoke('muse:importResult', jobId, runId),
+  museAssignUnassignedImage: (imageId: string, jobId: string) => ipcRenderer.invoke('muse:assignUnassignedImage', imageId, jobId),
+  museDiscardUnassignedImage: (imageId: string) => ipcRenderer.invoke('muse:discardUnassignedImage', imageId),
   museCancelAll: (projectId?: string) => ipcRenderer.invoke('muse:cancelAll', projectId),
   museAccounts: {
     getState: () => ipcRenderer.invoke('muse:accounts:state'),
@@ -85,6 +87,7 @@ contextBridge.exposeInMainWorld('api', {
   onMuseEvent: (cb: (p: any) => void) => subscribe('muse:event', cb),
   onMuseJobStatus: (cb: (p: any) => void) => subscribe('muse:jobStatus', cb),
   onMuseUnassignedClip: (cb: (p: any) => void) => subscribe('muse:unassignedClip', cb),
+  onMuseUnassignedImage: (cb: (p: any) => void) => subscribe('muse:unassignedImage', cb),
   onMuseVideoCaptured: (cb: (p: any) => void) => subscribe('muse:videoCaptured', cb),
   onMuseImageCaptured: (cb: (p: any) => void) => subscribe('muse:imageCaptured', cb),
 

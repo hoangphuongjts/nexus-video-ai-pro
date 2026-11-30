@@ -22,6 +22,7 @@ import { queueMuseScenes } from './museSceneJobs';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
 import { validateCreateScenesPayload } from '../../../shared/projectState';
+import { resolvePresetForVoiceName, isKnownBrokenVoiceId } from '../../../shared/voiceNameMap';
 
 const TEMPLATES = [
   'Review sản phẩm',
@@ -43,10 +44,6 @@ export default function DetailStudioView() {
     product,
     setProduct,
     characters,
-    selectedChar1Id,
-    setSelectedChar1Id,
-    selectedChar2Id,
-    setSelectedChar2Id,
     castCharacterIds,
     setCastCharacterIds,
     addCharacterToCast,
@@ -74,6 +71,9 @@ export default function DetailStudioView() {
     confirmAiAction,
     unassignedClips,
     assignUnassignedClip,
+    unassignedImages,
+    assignUnassignedImage,
+    discardUnassignedImage,
     createNewProject,
     addLog
   } = useApp();
@@ -84,6 +84,7 @@ export default function DetailStudioView() {
   const [showBgModal, setShowBgModal] = useState(false);
   const [showPresetModal, setShowPresetModal] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [imageAssignTarget, setImageAssignTarget] = useState<Record<string, string>>({});
   const commonStylePrompt = activeProject.commonStylePrompt || '';
   const setCommonStylePrompt = (commonStylePrompt: string) => updateProjectById(activeProject.id, (project) => ({ ...project, commonStylePrompt }));
   const [missingMediaScenes, setMissingMediaScenes] = useState<string[]>([]);
@@ -211,9 +212,17 @@ export default function DetailStudioView() {
           provider = matched.provider;
           voiceId = matched.voiceId;
         } else {
-          voiceId = ch.voice;
+          // Không gửi tên hiển thị của nhân vật làm voiceId (VieNeu/CIT trả lỗi
+          // "Voice not found"): tra map tên vùng miền -> preset thật; không có
+          // thì giữ giọng của dự án.
+          const mapped = resolvePresetForVoiceName(ch.voice, scriptCfg.ttsProvider);
+          if (mapped) voiceId = mapped;
         }
       }
+    }
+    // voiceId đã lưu mà hỏng (vd 'vieneu-hn-nu' của dự án cũ) thì tra map theo tên giọng.
+    if ((!voiceId || isKnownBrokenVoiceId(voiceId)) && (provider === 'vieneu' || provider === 'cit')) {
+      voiceId = resolvePresetForVoiceName(scriptCfg.voiceName, provider) || '';
     }
     if (!provider || !voiceId) {
       setSceneTtsState((prev) => ({
@@ -378,7 +387,7 @@ export default function DetailStudioView() {
   const enqueueCloneVideos = async (retry?: QuickJob) => {
     setCloneSending(true);
     try {
-      const count = await queueCloneProducts(api, activeProject, cloneProducts, updateProjectById, retry);
+      const count = await queueCloneProducts(api, activeProject, cloneProducts, updateProjectById, retry, characters);
       addLog(count ? '[Sao chép ý tưởng] Đã xếp hàng ' + count + ' video.'
         : '[Sao chép ý tưởng] Hãy kiểm tra kịch bản và các tác vụ đang chờ.', count ? 'info' : 'warning');
     } catch (error) {
@@ -419,18 +428,16 @@ export default function DetailStudioView() {
       const r = new FileReader();
       r.onload = () => {
         const url = String(r.result || '');
-        setProduct((p) => ({ ...p, images: [...p.images, url], lockedImages: [...p.lockedImages, url] }));
+        setProduct((p) => ({ ...p, images: [...p.images, url], lockedImages: p.lockedImages.length < 5 ? [...p.lockedImages, url] : p.lockedImages }));
       };
       r.readAsDataURL(f);
     });
   };
 
   const handleGenerateScript = () => {
-    const char1 = characters.find((c) => c.id === selectedChar1Id);
-    const char2 = characters.find((c) => c.id === selectedChar2Id);
-    const charParts = [char1, char2]
-      .filter(Boolean)
-      .map((c) => `${c!.name} (${c!.appearance}${c!.faceLocked ? `, FACE-LOCK seed:${c!.seed}` : ''})`);
+    const cast = characters.filter((c) => castCharacterIds.includes(c.id));
+    const charParts = cast
+      .map((c) => `${c.name} (${c.appearance}${c.faceLocked ? `, FACE-LOCK seed:${c.seed}` : ''})`);
     const charAnchor =
       charParts.length > 0 && scriptCfg.cameraMode === 'Lộ mặt'
         ? charParts.join(' + ')
@@ -789,7 +796,7 @@ export default function DetailStudioView() {
           <input
             className="input"
             style={{ marginBottom: 10, fontSize: 12.5 }}
-            placeholder="Tên sản phẩm (SP1–SP3)..."
+            placeholder="Tên sản phẩm (SP1–SP5)..."
             value={product.title}
             onChange={(e) => setProduct((p) => ({ ...p, title: e.target.value }))}
           />
@@ -1513,7 +1520,7 @@ export default function DetailStudioView() {
         </div>
 
         {/* Khay tác vụ */}
-        {((activeProject.quickJobs || []).length > 0 || (unassignedClips || []).length > 0) && (
+        {((activeProject.quickJobs || []).length > 0 || (unassignedClips || []).length > 0 || (unassignedImages || []).length > 0) && (
           <div className="card" style={{ marginBottom: 0, padding: 10 }}>
             <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
               <span style={{ fontSize: 12, fontWeight: 700, color: '#facc15' }}>
@@ -1536,6 +1543,34 @@ export default function DetailStudioView() {
                 <button className="btn btn-warning" style={{ fontSize: 11 }} onClick={() => assignUnassignedClip(unassignedClips[0].id, activeProject.id)}>
                   Gán clip chờ ({(unassignedClips || []).length}) vào dự án này
                 </button>
+              )}
+              {(unassignedImages || []).length > 0 && (
+                <div style={{ width: '100%' }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>
+                    ẢNH CHỜ GÁN ({(unassignedImages || []).length}) — ảnh Muse trả về nhưng chưa xác định đúng cảnh, chọn cảnh để gán tay
+                  </div>
+                  {(unassignedImages || []).map((img) => {
+                    const runningImageJobs = (activeProject.quickJobs || []).filter((j) => j.kind === 'image' && j.status === 'running');
+                    const target = imageAssignTarget[img.id] || runningImageJobs[0]?.id || '';
+                    return (
+                      <div key={img.id} className="row" style={{ gap: 8, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' }}>
+                        {img.imageUrl ? <img src={img.imageUrl} alt={img.name} style={{ width: 72, height: 72, objectFit: 'cover', borderRadius: 6 }} /> : null}
+                        <span style={{ fontSize: 12 }}>{img.name}{img.reason ? ` — ${img.reason}` : ''}</span>
+                        {runningImageJobs.length > 0 ? (
+                          <>
+                            <select className="input" value={target} onChange={(e) => setImageAssignTarget((prev) => ({ ...prev, [img.id]: e.target.value }))} style={{ maxWidth: 220 }}>
+                              {runningImageJobs.map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
+                            </select>
+                            <button className="btn btn-yellow" disabled={!target} onClick={() => void assignUnassignedImage(img.id, target)}>Gán cho cảnh này</button>
+                          </>
+                        ) : (
+                          <span style={{ fontSize: 12, color: '#facc15' }}>Không có tác vụ ảnh nào đang chạy — ảnh nằm chờ ở đây.</span>
+                        )}
+                        <button className="btn" onClick={() => void discardUnassignedImage(img.id)}>Bỏ ảnh</button>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>

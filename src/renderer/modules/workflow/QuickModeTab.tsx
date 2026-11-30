@@ -8,8 +8,9 @@ export default function QuickModeTab() {
     activeProject,
     updateProjectById,
     characters,
-    selectedChar1Id,
-    setSelectedChar1Id,
+    castCharacterIds,
+    addCharacterToCast,
+    removeCharacterFromCast,
     scriptCfg,
     setScriptCfg,
     unassignedClips,
@@ -30,6 +31,15 @@ export default function QuickModeTab() {
   const [noPriceMention, setNoPriceMention] = useState(true);
   const [variantsPerProd, setVariantsPerProd] = useState(1);
   const [showCharModal, setShowCharModal] = useState(false);
+
+  // Dàn nhân vật Làm nhanh (không giới hạn số lượng): nhân vật đầu làm chính,
+  // các nhân vật còn lại vẫn kèm vào prompt + payload để Muse giữ đúng mặt.
+  // Trước đây dropdown chỉ chọn 1 nhân vật mà payload không hề mang theo
+  // lockedCharacters — nay toàn bộ dàn đã chọn đều được gửi kèm.
+  const cast = characters.filter((c) => castCharacterIds.includes(c.id));
+  const castAnchor = cast.length > 0 && scriptCfg.cameraMode === 'Lộ mặt'
+    ? ` Nhân vật: ${cast.map((c) => `${c.name} (${c.appearance}${c.faceLocked ? `, FACE-LOCK seed:${c.seed}` : ''})`).join(' + ')}.`
+    : '';
 
   const handleReadLinks = async () => {
     const urls = linksText
@@ -54,7 +64,7 @@ export default function QuickModeTab() {
             price: p.price || '',
             description: p.description || '',
             images: p.images || [],
-            selectedImages: (p.images || []).slice(0, 3),
+            selectedImages: (p.images || []).slice(0, 5),
             note: ''
           }
         ]);
@@ -147,7 +157,8 @@ export default function QuickModeTab() {
           title: p.title,
           slotId: `${p.id}-v${v}`,
           aspectRatio: scriptCfg.aspectRatio,
-          prompt: `Review sản phẩm: ${p.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${p.price}.`} ${p.note}`,
+          prompt: `Review sản phẩm: ${p.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${p.price}.`} ${p.note}${castAnchor}`,
+          lockedCharacters: cast,
           lockedProductImages: p.selectedImages
         });
       }
@@ -177,7 +188,8 @@ export default function QuickModeTab() {
         title: prod.title,
         slotId: `${prod.id}-v${job.variantIndex || 1}`,
         aspectRatio: scriptCfg.aspectRatio,
-        prompt: `Review sản phẩm: ${prod.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${prod.price}.`} ${prod.note}`,
+        prompt: `Review sản phẩm: ${prod.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${prod.price}.`} ${prod.note}${castAnchor}`,
+        lockedCharacters: cast,
         lockedProductImages: prod.selectedImages
       }
     ]);
@@ -199,7 +211,8 @@ export default function QuickModeTab() {
           title: prod.title,
           slotId: `${prod.id}-v${j.variantIndex || 1}`,
           aspectRatio: scriptCfg.aspectRatio,
-          prompt: `Review sản phẩm: ${prod.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${prod.price}.`} ${prod.note}`,
+          prompt: `Review sản phẩm: ${prod.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${prod.price}.`} ${prod.note}${castAnchor}`,
+          lockedCharacters: cast,
           lockedProductImages: prod.selectedImages
         };
       })
@@ -231,11 +244,18 @@ export default function QuickModeTab() {
           <button className={`seg-btn ${scriptCfg.cameraMode === 'POV' ? 'active' : ''}`} onClick={() => setScriptCfg((s) => ({ ...s, cameraMode: 'POV' }))}>POV (chỉ tay)</button>
         </div>
 
-        <div className="row" style={{ marginBottom: 10, flexWrap: 'nowrap' }}>
-          <select className="select" value={selectedChar1Id} onChange={(e) => setSelectedChar1Id(e.target.value)}>
-            <option value="">AI tự chọn nhân vật</option>
-            {characters.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+        <div style={{ marginBottom: 10 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>NHÂN VẬT (CHỌN NHIỀU, KHÔNG GIỚI HẠN)</div>
+          {characters.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>Chưa có nhân vật — bấm Thư viện để thêm. Không chọn ai = AI tự chọn / POV.</div>
+          ) : (
+            characters.map((c) => (
+              <label key={c.id} className="row" style={{ gap: 6, fontSize: 12.5, marginBottom: 4, cursor: 'pointer' }}>
+                <input type="checkbox" checked={castCharacterIds.includes(c.id)} onChange={(e) => (e.target.checked ? addCharacterToCast(c.id) : removeCharacterFromCast(c.id))} />
+                <span>{c.name}</span>
+              </label>
+            ))
+          )}
           <button className="btn" onClick={() => setShowCharModal(true)}>Thư viện</button>
         </div>
 
@@ -336,7 +356,7 @@ export default function QuickModeTab() {
                     </div>
                   );
                 })}
-                <label className="btn" style={{ width: 78, height: 78, flexDirection: 'column', justifyContent: 'center', cursor: 'pointer' }}>
+                <label className="btn" style={{ width: 78, height: 78, flexDirection: 'column', justifyContent: 'center', cursor: 'pointer' }} title="Thêm 4–5 ảnh để giữ đúng sản phẩm: 1 chính diện, 1 bên hông, 1 mặt sau hoặc nhãn, 1 cận cảnh chi tiết (logo, chất liệu, khóa...). Thêm ảnh so kích thước hoặc ảnh đang dùng nếu cần. Ảnh phải cùng một sản phẩm, cùng màu, cùng phiên bản.">
                   <Plus size={16} />
                   <span style={{ fontSize: 11 }}>Ảnh</span>
                   <input type="file" accept="image/*" multiple hidden onChange={(e) => handleUploadProdImg(prod.id, e.target.files)} />

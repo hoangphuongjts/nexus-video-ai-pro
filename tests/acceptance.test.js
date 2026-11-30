@@ -1303,13 +1303,193 @@ test('15. Image A/B late attribution: late image of canceled A never lands on B;
     assert.equal(jobOnlyC.ok, true);
     assert.equal(jobOnlyC.sceneId, 'scene-A2');
 
-    // 8. Ghi nhận hành vi hiện tại: handler không chặn ảnh theo kích thước/nội dung.
-    // Không có bộ bắt tự động nên ảnh giao diện không tự lọt vào; đường nạp tay yêu cầu
-    // người dùng chọn tệp và importResult kiểm tra ảnh đọc được. Xem biên bản rà soát P0.
+    // 8. Ghi nhận hành vi hiện tại: handler không chặn ảnh theo kích thước/nội dung
+    // khi ảnh kèm mã runId hợp lệ (bộ bắt tự động ở preload chỉ lọc nhiễu giao
+    // diện <200px; ảnh không mã thì vào khay "Ảnh chờ gán", xem test 15b).
+    // Đường nạp tay yêu cầu người dùng chọn tệp và importResult kiểm tra ảnh đọc được.
     assert.equal(mod.send('lane-1', { projectId: 'proj-A', jobId: 'job-D', runId: 'run-D1', sceneId: 'scene-A3', kind: 'image' }).ok, true);
     const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
     const tiny = mod.handleCapturedImage('lane-1', { base64: tinyPng, mimeType: 'image/png', width: 1, height: 1, jobId: 'job-D', runId: 'run-D1' });
     assert.equal(tiny.ok, true, 'Handler hiện không lọc ảnh theo kích thước — xem biên bản rà soát P0');
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(mlTmp, { recursive: true, force: true });
+  }
+});
+
+test('15d. Dấu vân tay prompt (museImageAttribution): prompt ngắn dùng toàn bộ, prompt dài lấy 160 ký tự giữa; đối chiếu đúng 1 lần chạy mới trả về, mơ hồ/không khớp thì null', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/shared/museImageAttribution.ts', 'MuseImgAttr');
+  try {
+    const { promptFingerprint, normalizePromptText, matchRunForImage } = require(outFile);
+    assert.equal(normalizePromptText('  Tạo   ẢNH   mới!\nTheo mô tả.  '), 'tạo ảnh mới theo mô tả');
+
+    const short = 'Phong cách cổ phong. Cảnh 7: mèo cam trên mái ngói đỏ.';
+    assert.equal(promptFingerprint(short), normalizePromptText(short));
+
+    const head = 'Phong cách cổ phong, màu mực tàu, ánh sáng ấm, nền giấy cũ, nét vẽ tối giản.';
+    const scene7 = 'Cảnh 7: con mèo cam ngồi trên mái ngói đỏ nhìn hoàng hôn, gió thổi nhẹ qua rặng tre, xa xa có khói bếp bay lên.';
+    const scene8 = 'Cảnh 8: con chó đen chạy qua cánh đồng lúa chín vàng, nắng chiều rực rỡ, chim bay về tổ.';
+    const tail = 'Nhân vật An đã khóa cứng, giữ đúng khuôn mặt trong ảnh tham chiếu.';
+    const longPrompt = `${head} ${scene7} ${scene7} ${tail}`;
+    const normalized = normalizePromptText(longPrompt);
+    const start = Math.floor(normalized.length * 0.35);
+    const fp = promptFingerprint(longPrompt);
+    assert.equal(fp.length, 160);
+    assert.equal(fp, normalized.slice(start, start + 160), 'Vân tay là 160 ký tự bắt đầu ở 35% độ dài');
+    const longPrompt2 = `${head} ${scene8} ${scene8} ${tail}`;
+    assert.notEqual(promptFingerprint(longPrompt2), fp, 'Hai prompt chỉ khác nhau ở giữa phải có vân tay khác nhau');
+
+    const run1 = { jobId: 'job-1', runId: 'run-1', prompt: 'Phong cách chung.\nCảnh 7: mèo cam trên mái ngói đỏ.' };
+    const run2 = { jobId: 'job-2', runId: 'run-2', prompt: 'Phong cách chung.\nCảnh 8: chó đen qua đồng lúa chín.' };
+    const imgWithAncestors = (texts) => {
+      let el = null;
+      for (let i = texts.length - 1; i >= 0; i--) el = { textContent: texts[i], parentElement: el };
+      return { parentElement: el };
+    };
+    const m1 = matchRunForImage(imgWithAncestors([run2.prompt, 'Kết quả']), [run1, run2]);
+    assert.equal(m1?.runId, 'run-2', 'Khớp đúng 1 lần chạy thì trả về lần chạy đó');
+    assert.equal(matchRunForImage(imgWithAncestors(['Trả lời bằng chữ, không có ảnh.']), [run1, run2]), null, 'Không khớp lần nào thì null');
+    assert.equal(matchRunForImage(imgWithAncestors([`${run1.prompt} ${run2.prompt}`]), [run1, run2]), null, 'Khớp cả 2 lần chạy trong cùng một tầng thì mơ hồ, trả null');
+    assert.equal(matchRunForImage(imgWithAncestors([run1.prompt]), []), null, 'Không có lần chạy nào thì null');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('15b. Ảnh không đối chiếu được vào khay "Ảnh chờ gán": trùng thì bỏ qua, gán tay vào job đang chạy thì về đúng cảnh, gán vào job đã xong thì từ chối, bỏ ảnh thì xóa', async () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: class {}, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile: mlFile, tmpDir: mlTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseImgTray');
+  try {
+    const { MuseLaneModule } = require(mlFile);
+    const events = [];
+    const mod = new MuseLaneModule();
+    mod.init({
+      resolve: (k) => {
+        if (k === 'bus') return { emit: (_e, msg) => events.push({ ch: msg.channel, p: msg.payload }) };
+        if (k === 'ffmpegModule') return { write: () => ({ ok: true }), remove: () => ({ ok: true }) };
+        if (k === 'mediaStore') return { saveMedia: (_pid, _kind, fileName) => ({ ok: true, mediaId: `m-${fileName}`, mediaUrl: `nexus-media://media/${fileName}` }) };
+        return {};
+      },
+      register: () => {}
+    });
+    mod.lanes.set('lane-1', {
+      win: { isDestroyed: () => false, webContents: { id: 1, send: () => {} } },
+      partition: 'persist:lane-1',
+      slots: new Set()
+    });
+    const trayEvents = () => events.filter((e) => e.ch === 'muse:unassignedImage');
+    const imgEvents = () => events.filter((e) => e.ch === 'muse:imageCaptured');
+
+    assert.equal(mod.send('lane-1', { projectId: 'proj-A', jobId: 'job-A', runId: 'run-A1', sceneId: 'scene-A1', kind: 'image' }).ok, true);
+    mod.cancelJob('job-A');
+    assert.equal(mod.send('lane-1', { projectId: 'proj-B', jobId: 'job-B', runId: 'run-B1', sceneId: 'scene-B1', kind: 'image' }).ok, true);
+
+    // 1. Ảnh muộn của A (kèm runId cũ) -> vào khay chờ, có workName + lý do, B vẫn chạy
+    const lateA = mod.handleCapturedImage('lane-1', { base64: 'AAAA', mimeType: 'image/png', width: 1080, height: 1920, jobId: 'job-A', runId: 'run-A1' });
+    assert.equal(lateA.unassigned, true);
+    assert.equal(typeof lateA.workName, 'string');
+    assert.equal(trayEvents().length, 1);
+    assert.equal(trayEvents()[0].p.workName, lateA.workName);
+    assert.match(trayEvents()[0].p.reason, /đến muộn/);
+    assert.equal(mod.activeTaskByLane.get('lane-1').jobId, 'job-B');
+    assert.equal(mod.unassignedImages.size, 1);
+
+    // 2. Ảnh giao diện/không mã, trùng nội dung -> bỏ qua, không tạo thêm mục chờ
+    const dupNoId = mod.handleCapturedImage('lane-1', { base64: 'AAAA', mimeType: 'image/png', width: 1080, height: 1920 });
+    assert.equal(dupNoId.duplicateIgnored, true);
+    assert.equal(dupNoId.unassigned, true);
+    assert.equal(trayEvents().length, 1, 'Ảnh trùng không tạo thêm mục chờ');
+    assert.equal(mod.unassignedImages.size, 1);
+
+    // 3. Gán tay ảnh chờ cho job B đang chạy -> về đúng cảnh B, khay trống, lane giải phóng
+    const assigned = await mod.assignUnassignedImage(lateA.workName, 'job-B');
+    assert.equal(assigned.ok, true);
+    assert.equal(assigned.sceneId, 'scene-B1');
+    assert.equal(imgEvents().length, 1);
+    assert.equal(imgEvents()[0].p.sceneId, 'scene-B1');
+    assert.equal(mod.unassignedImages.size, 0);
+    assert.equal(mod.activeTaskByLane.has('lane-1'), false);
+
+    // 4. Ảnh chờ mới gán vào job B đã xong -> từ chối, ảnh vẫn nằm trong khay
+    const lateD = mod.handleCapturedImage('lane-1', { base64: 'DDDD', mimeType: 'image/png', width: 1080, height: 1920 });
+    assert.equal(lateD.unassigned, true);
+    assert.equal(mod.unassignedImages.size, 1);
+    const assignDone = await mod.assignUnassignedImage(lateD.workName, 'job-B');
+    assert.equal(assignDone.ok, false, 'Không gán ảnh chờ vào job đã hoàn tất');
+    assert.equal(mod.unassignedImages.size, 1);
+
+    // 5. Gán ảnh không tồn tại -> từ chối; bỏ ảnh -> xóa khỏi khay
+    const assignMissing = await mod.assignUnassignedImage('khong-co.png', 'job-B');
+    assert.equal(assignMissing.ok, false);
+    const discarded = mod.discardUnassignedImage(lateD.workName);
+    assert.equal(discarded.ok, true);
+    assert.equal(mod.unassignedImages.size, 0);
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(mlTmp, { recursive: true, force: true });
+  }
+});
+
+test('15c. Vòng canh job ảnh: không thấy ảnh thì gửi lại với câu lệnh mạnh hơn (giữ jobId, đổi runId), quá giới hạn thì đánh dấu job lỗi rõ ràng thay vì treo', async () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: class {}, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile: mlFile, tmpDir: mlTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseImgWatch');
+  try {
+    const { MuseLaneModule } = require(mlFile);
+    const events = [];
+    const sentCommands = [];
+    const mod = new MuseLaneModule();
+    mod.imageWatchdogMs = 20;
+    mod.imageWatchdogMaxAttempts = 2;
+    mod.init({
+      resolve: (k) => {
+        if (k === 'bus') return { emit: (_e, msg) => events.push({ ch: msg.channel, p: msg.payload }) };
+        if (k === 'ffmpegModule') return { write: () => ({ ok: true }) };
+        if (k === 'mediaStore') return { saveMedia: (_pid, _kind, fileName) => ({ ok: true, mediaId: `m-${fileName}`, mediaUrl: `nexus-media://media/${fileName}` }) };
+        return {};
+      },
+      register: () => {}
+    });
+    mod.lanes.set('lane-1', {
+      win: { isDestroyed: () => false, webContents: { id: 1, send: (ch, payload) => sentCommands.push({ ch, payload }) } },
+      partition: 'persist:lane-1',
+      slots: new Set()
+    });
+
+    assert.equal(mod.send('lane-1', { projectId: 'proj-W', jobId: 'job-W', runId: 'run-W1', sceneId: 'scene-W1', kind: 'image', prompt: 'Vẽ một con mèo cam ngồi trên mái nhà.' }).ok, true);
+    assert.equal(sentCommands.length, 1);
+
+    // Hết hạn lần 1 -> gửi lại: cùng jobId, runId mới, prompt có câu lệnh mạnh hơn
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(sentCommands.length, 2, 'Hết hạn chờ phải gửi lại 1 lần');
+    assert.equal(sentCommands[1].payload.jobId, 'job-W');
+    assert.notEqual(sentCommands[1].payload.runId, 'run-W1');
+    assert.match(sentCommands[1].payload.prompt, /Vẽ một con mèo cam/);
+    assert.match(sentCommands[1].payload.prompt, /LƯU Ý QUAN TRỌNG/);
+    const retryStatus = events.filter((e) => e.ch === 'muse:jobStatus' && e.p.stepText && e.p.stepText.includes('gửi lại lần 2/2'));
+    assert.equal(retryStatus.length, 1);
+
+    // Hết hạn lần 2 (đủ giới hạn) -> job lỗi rõ ràng, lane giải phóng, không gửi thêm
+    await new Promise((r) => setTimeout(r, 120));
+    const failed = events.filter((e) => e.ch === 'muse:jobStatus' && e.p.status === 'failed' && e.p.jobId === 'job-W');
+    assert.equal(failed.length, 1, 'Quá giới hạn phải đánh dấu job lỗi');
+    assert.match(failed[0].p.error, /không trả ảnh sau 2 lần gửi/);
+    assert.equal(sentCommands.length, 2, 'Không gửi thêm sau khi đã đánh dấu lỗi');
+    assert.equal(mod.activeTaskByLane.has('lane-1'), false);
+    assert.equal(events.filter((e) => e.ch === 'muse:imageCaptured').length, 0);
   } finally {
     Module._load = origLoad;
     fs.rmSync(mlTmp, { recursive: true, force: true });
@@ -1449,5 +1629,301 @@ test('16. CloneIdea queueCloneProducts: Tạo 2 video hiện 2 job riêng, lane 
     fs.rmSync(cloneTmp, { recursive: true, force: true });
     fs.rmSync(sceneTmp, { recursive: true, force: true });
     fs.rmSync(mlTmp, { recursive: true, force: true });
+  }
+});
+
+test('17. Dàn nhân vật không giới hạn: resolveCastIds (legacy 2 slot -> danh sách, cast list thắng) + queueMuseScenes/queueCloneProducts mang đủ N nhân vật theo đúng thứ tự', async () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: class {}, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile: psOut, tmpDir: psTmp } = compileTsToTemp('src/shared/projectState.ts', 'projectStateCast');
+  const { outFile: sceneOut, tmpDir: sceneTmp } = compileTsToTemp('src/renderer/modules/workflow/museSceneJobs.ts', 'museSceneJobsCast');
+  const { outFile: cloneOut, tmpDir: cloneTmp } = compileTsToTemp('src/renderer/modules/workflow/cloneMuseJobs.ts', 'cloneMuseJobsCast');
+  try {
+    const { resolveCastIds } = require(psOut);
+    // Legacy 2 slot -> danh sách [char1, char2], bỏ rỗng; cast list có sẵn thì thắng legacy
+    assert.deepEqual(resolveCastIds({ selectedChar1Id: 'c1', selectedChar2Id: 'c2' }), ['c1', 'c2']);
+    assert.deepEqual(resolveCastIds({ selectedChar1Id: 'c1', selectedChar2Id: '' }), ['c1']);
+    assert.deepEqual(resolveCastIds({ selectedChar1Id: '', selectedChar2Id: '' }), []);
+    assert.deepEqual(
+      resolveCastIds({ castCharacterIds: ['x', 'y', 'x', ''], selectedChar1Id: 'c1', selectedChar2Id: 'c2' }),
+      ['x', 'y'],
+      'castCharacterIds có sẵn thì giữ nguyên, legacy bị bỏ qua'
+    );
+
+    const { queueMuseScenes } = require(sceneOut);
+    const { queueCloneProducts } = require(cloneOut);
+    const characters = [
+      { id: 'c1', name: 'An', appearance: 'Áo dài đỏ', faceLocked: true, seed: '111111', faceDescription: 'Mặt tròn', faceImages: ['data:image/png;base64,AAA1'] },
+      { id: 'c2', name: 'Bình', appearance: 'Áo vest xanh', faceLocked: true, seed: '222222', faceDescription: 'Mặt dài', faceImages: ['data:image/png;base64,AAA2'] },
+      { id: 'c3', name: 'Chi', appearance: 'Váy vàng', faceLocked: false, seed: '333333', faceDescription: '', faceImages: [] }
+    ];
+    const captured = [];
+    const api = { museEnqueueBatch: async (payloads) => { captured.push(...payloads); return { ok: true, queuedCount: payloads.length }; } };
+    let project = {
+      id: 'proj-17', scriptCfg: { aspectRatio: '9:16', preferredAccountId: 'auto' },
+      commonStylePrompt: '', castCharacterIds: ['c1', 'c2', 'c3'],
+      selectedChar1Id: 'c1', selectedChar2Id: 'c2',
+      quickJobs: [], product: { lockedImages: [] }, bgMode: 'none'
+    };
+    const update = (_id, fn) => { project = fn(project); };
+
+    // Job ảnh: 3 nhân vật trong prompt theo đúng thứ tự, lockedCharacters đủ 3
+    const scenes = [{ id: 'sc-1', index: 1, visualPrompt: 'Cảnh ba người trò chuyện', hasProduct: false }];
+    assert.equal(await queueMuseScenes(api, project, characters, scenes, 'image', update), 1);
+    const imgPayload = captured[captured.length - 1];
+    assert.equal(imgPayload.lockedCharacters.length, 3, 'Job ảnh phải mang đủ 3 nhân vật');
+    assert.deepEqual(imgPayload.lockedCharacters.map((c) => c.id), ['c1', 'c2', 'c3']);
+    const prompt = imgPayload.prompt;
+    assert.ok(prompt.indexOf('An') < prompt.indexOf('Bình') && prompt.indexOf('Bình') < prompt.indexOf('Chi'), 'Thứ tự nhân vật trong prompt phải cố định theo danh sách');
+    assert.match(prompt, /FACE-LOCK seed:111111/);
+    assert.match(prompt, /FACE-LOCK seed:222222/);
+    assert.match(prompt, /^TẠO NGAY một ảnh duy nhất/);
+
+    // Cảnh chọn riêng 1 nhân vật thì chỉ mang nhân vật đó (override dàn dự án)
+    const scenesOne = [{ id: 'sc-2', index: 2, visualPrompt: 'Cận cảnh Chi', hasProduct: false, characterIds: ['c3'] }];
+    assert.equal(await queueMuseScenes(api, project, characters, scenesOne, 'image', update), 1);
+    const onePayload = captured[captured.length - 1];
+    assert.deepEqual(onePayload.lockedCharacters.map((c) => c.id), ['c3']);
+
+    // CloneIdea: payload clone mang đủ 3 nhân vật đã chọn
+    const nClone = await queueCloneProducts(
+      api,
+      { ...project, quickJobs: [], cloneProducts: [] },
+      [{ id: 'p1', title: 'Áo khoác', scriptText: 'Kịch bản mẫu', selectedImages: [] }],
+      (_id, fn) => { project = fn(project); },
+      undefined,
+      characters
+    );
+    assert.equal(nClone, 1);
+    const clonePayload = captured[captured.length - 1];
+    assert.equal(clonePayload.lockedCharacters.length, 3, 'Job clone phải mang đủ 3 nhân vật');
+    assert.deepEqual(clonePayload.lockedCharacters.map((c) => c.id), ['c1', 'c2', 'c3']);
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(psTmp, { recursive: true, force: true });
+    fs.rmSync(sceneTmp, { recursive: true, force: true });
+    fs.rmSync(cloneTmp, { recursive: true, force: true });
+  }
+});
+
+test('18. Đính kèm ảnh tham chiếu vào lệnh Muse: main resolve data URL + mediaId thành base64, cap 5/nhân vật và 10/lệnh, lược byte trùng trong lệnh, gửi lại mang đúng ảnh cũ', async () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: class {}, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile: mlFile, tmpDir: mlTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseAttach');
+  const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const sceneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-attach-'));
+  const scenePath = path.join(sceneDir, 'dau-canh.png');
+  fs.writeFileSync(scenePath, Buffer.from(pngB64, 'base64'));
+  try {
+    const { MuseLaneModule } = require(mlFile);
+    const events = [];
+    const sentCommands = [];
+    const mod = new MuseLaneModule();
+    mod.imageWatchdogMs = 20;
+    mod.imageWatchdogMaxAttempts = 2;
+    mod.init({
+      resolve: (k) => {
+        if (k === 'bus') return { emit: (_e, msg) => events.push({ ch: msg.channel, p: msg.payload }) };
+        if (k === 'ffmpegModule') return { write: () => ({ ok: true }) };
+        if (k === 'mediaStore') return {
+          saveMedia: (_pid, _kind, fileName) => ({ ok: true, mediaId: `m-${fileName}`, mediaUrl: `nexus-media://media/${fileName}` }),
+          resolveMedia: (mediaId) => (mediaId === 'media-dau-canh' ? { ok: true, exists: true, path: scenePath } : { ok: false, exists: false })
+        };
+        return {};
+      },
+      register: () => {}
+    });
+    mod.lanes.set('lane-1', {
+      win: { isDestroyed: () => false, webContents: { id: 1, send: (ch, payload) => sentCommands.push({ ch, payload }) } },
+      partition: 'persist:lane-1',
+      slots: new Set()
+    });
+
+    const dataUrl = () => `data:image/png;base64,${pngB64}`;
+    const chars = [
+      { id: 'c1', name: 'An', faceLocked: true, seed: '111111', faceDescription: 'Mặt tròn', faceImages: [dataUrl(), dataUrl(), dataUrl(), dataUrl(), dataUrl(), dataUrl()] },
+      { id: 'c2', name: 'Bình', faceLocked: true, seed: '222222', faceDescription: 'Mặt dài', faceImages: [dataUrl(), dataUrl()] }
+    ];
+    assert.equal(mod.send('lane-1', {
+      projectId: 'proj-18', jobId: 'job-18', runId: 'run-18a', sceneId: 'sc-18', kind: 'image',
+      prompt: 'TẠO NGAY một ảnh duy nhất.',
+      referenceImageMediaId: 'media-dau-canh',
+      lockedCharacters: chars,
+      lockedProductImages: [dataUrl(), 'https://shop.example.com/anh.jpg', dataUrl(), dataUrl()]
+    }).ok, true);
+    assert.equal(sentCommands.length, 1);
+    const cmd = sentCommands[0].payload;
+    // Thứ tự: ảnh đầu cảnh -> mặt nhân vật theo cast (cap 5/người) -> sản phẩm; tổng cap 10
+    assert.equal(cmd.attachments.length, 10, 'Tổng ảnh đính kèm bị cap ở 10');
+    assert.equal(cmd.attachments[0].name, 'anh-dau-canh.png');
+    assert.equal(cmd.attachments[0].base64, pngB64);
+    assert.match(cmd.attachments[1].name, /^nhan-vat-1-An-anh-1\.png$/);
+    assert.equal(cmd.attachments.filter((a) => a.name.startsWith('nhan-vat-1-')).length, 5, 'Mỗi nhân vật tối đa 5 ảnh mặt (ảnh thứ 6 bị cắt)');
+    assert.equal(cmd.attachments.filter((a) => a.name.startsWith('nhan-vat-2-')).length, 2);
+    assert.equal(cmd.attachments.filter((a) => a.name.startsWith('san-pham-')).length, 2, 'Ảnh sản phẩm thứ 3 (data URL) bị cắt vì đã đủ cap 10');
+    // Link http(s) không resolve thành attachment (preload không tải được qua CORS)
+    assert.equal(cmd.attachments.some((a) => (a.base64 || '').includes('shop.example')), false);
+    // Lệnh lược byte trùng: lockedCharacters chỉ còn metadata, không còn faceImages
+    assert.equal(cmd.lockedCharacters.length, 2);
+    assert.equal(cmd.lockedCharacters[0].faceImageCount, 6);
+    assert.equal(cmd.lockedCharacters[0].faceImages, undefined);
+    assert.equal(cmd.lockedCharacters[0].seed, '111111');
+    // lockedProductImages trong lệnh chỉ còn link remote (data URL đã vào attachments)
+    assert.deepEqual(cmd.lockedProductImages, ['https://shop.example.com/anh.jpg']);
+
+    // Vòng canh gửi lại: giữ jobId, đổi runId, mang ĐÚNG ảnh tham chiếu cũ
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(sentCommands.length, 2, 'Hết hạn chờ phải gửi lại 1 lần');
+    const retry = sentCommands[1].payload;
+    assert.equal(retry.jobId, 'job-18');
+    assert.notEqual(retry.runId, 'run-18a');
+    assert.deepEqual(retry.attachments, cmd.attachments, 'Gửi lại phải mang đúng ảnh tham chiếu của lần gửi trước');
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(mlTmp, { recursive: true, force: true });
+    fs.rmSync(sceneDir, { recursive: true, force: true });
+  }
+});
+
+test('19. Giọng offline (VieNeu/CIT): map 13 tên vùng miền -> preset thật; CitVoiceProvider gọi đúng endpoint CIT 8001/api/tts/generate', async () => {
+  const { outFile: mapOut, tmpDir: mapTmp } = compileTsToTemp('src/shared/voiceNameMap.ts', 'voiceNameMap');
+  const { outFile: citOut, tmpDir: citTmp } = compileTsToTemp('src/main/modules/tts/providers/HttpTtsProviders.ts', 'httpTtsProvidersCit');
+  try {
+    const map = require(mapOut);
+    // 11 tên có giọng: tra được cho cả VieNeu lẫn CIT, preset nào cũng nằm trong 25 preset thật
+    const mappedNames = Object.keys(map.VOICE_NAME_TO_PRESET);
+    assert.equal(mappedNames.length, 11, 'Map phải có đúng 11 tên có giọng thật');
+    for (const name of mappedNames) {
+      for (const provider of ['vieneu', 'cit']) {
+        const preset = map.resolvePresetForVoiceName(name, provider);
+        assert.ok(preset, `${name} phải tra được preset ở ${provider}`);
+        assert.ok(map.VIENEU_TURBO_PRESET_NAMES.includes(preset), `${preset} phải là preset VieNeu thật`);
+      }
+      assert.equal(map.unmappedVoiceReason(name), null);
+    }
+    // 4 tên chưa có giọng: không bịa voiceId, có lý do rõ ràng để hiện cảnh báo trong UI
+    for (const name of ['Bé gái Hà Nội', 'Bé trai Hà Nội', 'Nữ Miền Tây (Ngọt ngào)', 'Nam Miền Tây (Thân thiện)']) {
+      assert.equal(map.resolvePresetForVoiceName(name, 'vieneu'), null, `${name} chưa có giọng — không được bịa voiceId`);
+      assert.equal(map.resolvePresetForVoiceName(name, 'cit'), null);
+      assert.ok((map.unmappedVoiceReason(name) || '').length > 0, `${name} phải có lý do để hiện cảnh báo`);
+    }
+    // Engine khác không dùng map VieNeu
+    assert.equal(map.resolvePresetForVoiceName('Nữ Hà Nội (Bạn bè)', 'elevenlabs'), null);
+    assert.equal(map.resolvePresetForVoiceName('Nữ Hà Nội (Bạn bè)', 'windows'), null);
+    // VoiceId hỏng của bản cũ + bản sửa của chúng phải là preset thật
+    for (const bad of ['vieneu-hn-nu', 'vieneu-sg-nu', 'vieneu-hn-nam', 'cit-vi-female', 'cit-vi-male']) {
+      assert.equal(map.isKnownBrokenVoiceId(bad), true, `${bad} phải bị nhận diện là voiceId hỏng`);
+      assert.ok(map.VIENEU_TURBO_PRESET_NAMES.includes(map.BROKEN_VOICE_ID_FIXES[bad]), `Bản sửa của ${bad} phải là preset thật`);
+    }
+    assert.equal(map.isKnownBrokenVoiceId('Trúc Ly'), false);
+    // Endpoint CIT thật (app CIT Voice Studio: cổng 8001, /api/tts/generate)
+    assert.equal(map.CIT_DEFAULT_ENDPOINT, 'http://127.0.0.1:8001/api/tts/generate');
+    assert.equal(map.CIT_WRONG_ENDPOINT, 'http://127.0.0.1:8080/api/tts');
+    assert.equal(map.DEFAULT_VOICE_ID, 'Trúc Ly');
+
+    // CitVoiceProvider: gọi đúng contract của CIT (POST /api/tts/generate, body có
+    // text/voice_id/speed, trả WAV nhị phân) và báo lỗi rõ khi giọng không tồn tại.
+    const wavBytes = (() => {
+      const header = Buffer.alloc(44);
+      header.write('RIFF', 0);
+      header.writeUInt32LE(36 + 9600, 4);
+      header.write('WAVE', 8);
+      header.write('fmt ', 12);
+      header.writeUInt32LE(16, 16);
+      header.writeUInt16LE(1, 20);
+      header.writeUInt16LE(1, 22);
+      header.writeUInt32LE(48000, 24);
+      header.writeUInt32LE(96000, 28);
+      header.writeUInt16LE(2, 32);
+      header.writeUInt16LE(16, 34);
+      header.write('data', 36);
+      header.writeUInt32LE(9600, 40);
+      return Buffer.concat([header, Buffer.alloc(9600)]);
+    })();
+    const seenBodies = [];
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}');
+        seenBodies.push({ url: req.url, body });
+        if (req.url !== '/api/tts/generate') { res.writeHead(404); res.end(); return; }
+        if (!map.VIENEU_TURBO_PRESET_NAMES.includes(body.voice_id)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ detail: `Voice '${body.voice_id}' not found` }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'audio/wav', 'X-Duration-Seconds': '0.1' });
+        res.end(wavBytes);
+      });
+    });
+    // Ưu tiên chạy fake CIT đúng cổng mặc định 8001 để kiểm tra luôn đường mặc định
+    // của provider; nếu máy đang mở CIT thật (cổng bận) thì dùng cổng ngẫu nhiên.
+    let port;
+    let defaultWiringTested = false;
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(8001, '127.0.0.1', resolve);
+      });
+      port = 8001;
+      defaultWiringTested = true;
+    } catch (err) {
+      if (err.code !== 'EADDRINUSE') throw err;
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      port = server.address().port;
+    }
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-cit-test-'));
+    try {
+      const { CitVoiceProvider } = require(citOut);
+      const provider = new CitVoiceProvider();
+      assert.equal(provider.id, 'cit');
+      const okRes = await provider.synthesize(
+        { text: 'Xin chào, đây là giọng đọc thử nghiệm từ Nexus Video AI Pro.', voiceId: 'Trúc Ly', speed: 1, endpoint: `http://127.0.0.1:${port}/api/tts/generate` },
+        workDir
+      );
+      assert.equal(okRes.ok, true, 'CIT phải trả audio WAV cho giọng thật');
+      assert.ok(okRes.fileName && fs.existsSync(okRes.path), 'File audio phải được ghi ra workDir');
+      assert.equal(fs.readFileSync(okRes.path).length, wavBytes.length);
+      assert.equal(seenBodies.length, 1);
+      assert.equal(seenBodies[0].url, '/api/tts/generate');
+      assert.equal(seenBodies[0].body.voice_id, 'Trúc Ly');
+      assert.equal(seenBodies[0].body.speed, 1);
+      assert.ok((seenBodies[0].body.text || '').includes('Xin chào'));
+      // Không truyền endpoint: provider phải tự dùng endpoint mặc định (cổng 8001)
+      if (defaultWiringTested) {
+        const defRes = await provider.synthesize(
+          { text: 'Xin chào.', voiceId: 'Hải Đăng', speed: 1 },
+          workDir
+        );
+        assert.equal(defRes.ok, true, 'Không truyền endpoint thì provider phải gọi đúng cổng 8001 mặc định');
+        assert.equal(seenBodies.length, 2);
+        assert.equal(seenBodies[1].body.voice_id, 'Hải Đăng');
+      }
+      const badRes = await provider.synthesize(
+        { text: 'Xin chào.', voiceId: 'Không Có Giọng Này', speed: 1, endpoint: `http://127.0.0.1:${port}/api/tts/generate` },
+        workDir
+      );
+      assert.equal(badRes.ok, false, 'Giọng không tồn tại phải lỗi rõ ràng thay vì trả file rỗng');
+      assert.match(badRes.error || '', /400/);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(mapTmp, { recursive: true, force: true });
+    fs.rmSync(citTmp, { recursive: true, force: true });
   }
 });

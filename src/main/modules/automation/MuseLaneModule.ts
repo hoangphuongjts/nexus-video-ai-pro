@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'path';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { BrowserWindow, dialog, nativeImage, session, type IpcMain } from 'electron';
 import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
@@ -11,6 +13,13 @@ import type { ConfigStore } from '../../core/ConfigStore';
 
 const DEFAULT_MUSE_URL = 'https://muse.ai/';
 const DEFAULT_VEO_URL = 'https://labs.google/fx/tools/flow';
+
+// Câu lệnh gửi lại khi Muse không trả ảnh: chỉ là vòng kiểm soát (giới hạn số
+// lần, rồi đánh dấu job lỗi), KHÔNG phải ép buộc — Muse là web bên thứ ba,
+// preload chỉ điền prompt, người dùng bấm Gửi, Muse tự quyết tạo ảnh hay
+// trả lời bằng chữ; không có tham số/API nào bắt được.
+const IMAGE_RETRY_DIRECTIVE =
+  'LƯU Ý QUAN TRỌNG: lần gửi trước Muse không trả về ảnh. Lần này BẮT BUỘC chỉ tạo và trả về đúng một ảnh duy nhất theo mô tả, không trả lời bằng chữ.';
 
 export type MuseAccountStatus = 'unchecked' | 'need_login' | 'ready' | 'busy' | 'quota' | 'error' | 'paused';
 
@@ -33,7 +42,19 @@ export interface TaskTriple {
   accountId?: string;
   workerId?: string;
   kind?: 'image' | 'video';
+  prompt?: string;
+  attachments?: MuseAttachment[];
 }
+
+export interface MuseAttachment {
+  name: string;
+  mimeType: string;
+  base64: string;
+}
+
+// Tối đa ảnh tham chiếu đính kèm trong một lệnh gửi Muse (kèm nhiều hơn vừa
+// nặng IPC vừa dễ vượt giới hạn ảnh mỗi tin nhắn của Muse).
+const MAX_COMMAND_ATTACHMENTS = 10;
 
 export interface BatchJobInput {
   jobId: string;
@@ -88,6 +109,17 @@ export class MuseLaneModule implements AppModule {
   private laneIds = ['lane-1', 'lane-2'];
   private isDispatching = false;
   private dispatchRequested = false;
+  // Ảnh bắt được nhưng chưa đối chiếu được với job nào -> giữ trong khay
+  // "Ảnh chờ gán" để người dùng gán tay, KHÔNG tự gán mò.
+  private unassignedImages = new Map<string, { base64: string; mimeType: string; width: number; height: number; laneId: string; hash: string }>();
+  private unassignedImageHashes = new Set<string>();
+  // Vòng canh job ảnh: sau khi gửi mà quá hạn không thấy ảnh thì gửi lại với
+  // câu lệnh mạnh hơn (tối đa imageWatchdogMaxAttempts lần gửi), rồi đánh dấu
+  // job lỗi rõ ràng thay vì treo. Test có thể hạ imageWatchdogMs xuống.
+  imageWatchdogMs = 300_000;
+  imageWatchdogMaxAttempts = 3;
+  private imageWatchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private imageWatchAttempts = new Map<string, number>();
 
   init(container: Container): void {
     this.proxyModule = container.resolve<ProxyModule>('proxyModule');
@@ -128,6 +160,8 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:enqueueBatch', (_e, jobs: BatchJobInput[]) => this.enqueueBatch(jobs));
     ipcMain.handle('muse:cancelJob', (_e, jobId: string) => this.cancelJob(jobId));
     ipcMain.handle('muse:importResult', (_e, jobId: string, runId: string) => this.importResult(jobId, runId));
+    ipcMain.handle('muse:assignUnassignedImage', (_e, imageId: string, jobId: string) => this.assignUnassignedImage(imageId, jobId));
+    ipcMain.handle('muse:discardUnassignedImage', (_e, imageId: string) => this.discardUnassignedImage(imageId));
     ipcMain.handle('muse:cancelAll', (_e, projectId?: string) => this.cancelAll(projectId));
     ipcMain.handle('muse:accounts:state', () => this.getAccountsState());
     ipcMain.handle('muse:accounts:add', (_e, name?: string) => this.addAccount(name));
@@ -148,6 +182,17 @@ export class MuseLaneModule implements AppModule {
           stepText: ev.type === 'prompt_filled'
             ? 'Đã điền prompt. Đính kèm tư liệu và gửi trong Muse, rồi nạp kết quả.'
             : 'Mở Muse, nhập prompt và gửi, rồi nạp kết quả.'
+        });
+      } else if (ev.type === 'attachments_attached') {
+        const methodLabel = ev.method === 'input' ? 'ô nhập tệp' : ev.method === 'paste' ? 'dán' : ev.method === 'drop' ? 'kéo-thả' : '';
+        this.emitToRenderer('muse:jobStatus', {
+          ...task, laneId, status: 'running', progress: 15,
+          stepText: `Đã đính kèm ${ev.count || 0}/${ev.attempted || 0} ảnh tham chiếu vào Muse${methodLabel ? ` (${methodLabel})` : ''}. Bấm Gửi trong Muse, rồi nạp kết quả.`
+        });
+      } else if (ev.type === 'attachments_failed') {
+        this.emitToRenderer('muse:jobStatus', {
+          ...task, laneId, status: 'running', progress: 15,
+          stepText: `Không tự đính kèm được ảnh tham chiếu (${ev.reason || 'Muse không nhận'}). Đính kèm tay trong Muse rồi bấm Gửi, sau đó nạp kết quả.`
         });
       }
     });
@@ -321,7 +366,7 @@ export class MuseLaneModule implements AppModule {
   handleCapturedImage(
     sourceLane: string,
     data: { base64: string; mimeType?: string; width?: number; height?: number; jobId?: string; runId?: string }
-  ): { ok: boolean; duplicateIgnored?: boolean; unassigned?: boolean; projectId?: string; jobId?: string; runId?: string; sceneId?: string; mediaId?: string; imageUrl?: string; error?: string } {
+  ): { ok: boolean; duplicateIgnored?: boolean; unassigned?: boolean; projectId?: string; jobId?: string; runId?: string; sceneId?: string; mediaId?: string; imageUrl?: string; workName?: string; error?: string } {
     let task: TaskTriple | undefined;
     let ambiguousMultiRun = false;
     if (data.runId) {
@@ -350,16 +395,26 @@ export class MuseLaneModule implements AppModule {
       this.activeRunIdByJobId.get(task.jobId) !== task.runId;
 
     if (isStaleOrInvalid) {
-      return {
-        ok: false,
-        unassigned: true,
-        error: isWrongKind
-          ? 'Sai loại tài sản (tác vụ đang yêu cầu video, không phải ảnh)'
-          : 'Ảnh trả về thiếu mã hợp lệ hoặc thuộc lần chạy đã hủy'
-      };
+      // Ảnh không đối chiếu được với lần chạy đang mở: KHÔNG gán mò, cũng
+      // không vứt đi — đưa vào khay "Ảnh chờ gán" để người dùng gán tay
+      // (cùng nguyên tắc với clip thiếu mã trong handleCapturedVideo).
+      if (data.runId) this.clearImageWatch(data.runId);
+      const reason = isWrongKind
+        ? 'Sai loại tài sản (tác vụ đang yêu cầu video, không phải ảnh)'
+        : !data.runId && !data.jobId
+          ? 'Thiếu mã tác vụ (jobId/runId)'
+          : 'Kết quả đến muộn của lần chạy đã hủy hoặc đã thay thế';
+      const held = this.holdUnassignedImage(sourceLane, data, reason);
+      // Sai loại: vẫn giữ ảnh trong khay chờ, nhưng trả về ok:false như hợp
+      // đồng cũ (test 7) — ảnh không được gán cho job video.
+      if (isWrongKind) {
+        return { ok: false, unassigned: true, duplicateIgnored: held.duplicateIgnored, workName: held.workName, error: reason };
+      }
+      return held;
     }
 
     if (this.completedRunIds.has(task.runId) || this.completedJobIds.has(task.jobId)) {
+      this.clearImageWatch(task.runId);
       return { ok: true, duplicateIgnored: true, projectId: task.projectId, jobId: task.jobId, runId: task.runId, sceneId: task.sceneId };
     }
 
@@ -384,6 +439,8 @@ export class MuseLaneModule implements AppModule {
 
     this.completedRunIds.add(task.runId);
     this.completedJobIds.add(task.jobId);
+    this.clearImageWatch(task.runId);
+    this.imageWatchAttempts.delete(task.jobId);
     this.emitToRenderer('muse:imageCaptured', {
       laneId: sourceLane,
       projectId: task.projectId,
@@ -408,6 +465,239 @@ export class MuseLaneModule implements AppModule {
     return { ok: true, projectId: task.projectId, jobId: task.jobId, runId: task.runId, sceneId: task.sceneId, mediaId, imageUrl };
   }
 
+  // Giữ ảnh chưa đối chiếu được trong khay "Ảnh chờ gán" (mirror khay clip chờ
+  // của handleCapturedVideo): lưu file vào @work, phát sự kiện cho renderer,
+  // KHÔNG gán vào cảnh nào. Ảnh trùng nội dung thì bỏ qua, không tạo thêm mục.
+  private holdUnassignedImage(
+    sourceLane: string,
+    data: { base64: string; mimeType?: string; width?: number; height?: number; jobId?: string; runId?: string },
+    reason: string
+  ): { ok: boolean; duplicateIgnored?: boolean; unassigned?: boolean; workName?: string; error?: string } {
+    const mime = String(data.mimeType || 'image/png').toLowerCase();
+    const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
+    const hash = createHash('sha256').update(data.base64).digest('hex');
+    if (this.unassignedImageHashes.has(hash)) {
+      return { ok: true, duplicateIgnored: true, unassigned: true };
+    }
+    const workName = `unassigned-img-${sourceLane}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.${ext}`;
+    try {
+      this.ffmpegModule.write(workName, data.base64);
+    } catch (err: any) {
+      return { ok: false, unassigned: true, error: err?.message || 'Không lưu được ảnh chờ gán.' };
+    }
+    if (this.unassignedImages.size >= 20) {
+      const oldest = this.unassignedImages.keys().next().value as string | undefined;
+      if (oldest) {
+        this.unassignedImages.delete(oldest);
+        try {
+          if (typeof this.ffmpegModule.remove === 'function') this.ffmpegModule.remove(oldest);
+        } catch { /* bỏ qua */ }
+      }
+    }
+    this.unassignedImageHashes.add(hash);
+    this.unassignedImages.set(workName, {
+      base64: data.base64,
+      mimeType: mime,
+      width: data.width || 0,
+      height: data.height || 0,
+      laneId: sourceLane,
+      hash
+    });
+    this.emitToRenderer('muse:unassignedImage', {
+      laneId: sourceLane,
+      workName,
+      imageUrl: `nexus-media://work/${encodeURIComponent(workName)}`,
+      name: `${sourceLane} (${data.width || 0}x${data.height || 0})`,
+      width: data.width || 0,
+      height: data.height || 0,
+      reason
+    });
+    return { ok: true, unassigned: true, workName };
+  }
+
+  // Người dùng gán tay một ảnh trong khay chờ cho một job ảnh đang chạy.
+  // Kiểm tra lại lúc gán: job phải còn đúng lần chạy đang mở, chưa hủy/lỗi/
+  // hoàn tất — giống hệt đường nạp tay importResult, chỉ khác nguồn ảnh.
+  async assignUnassignedImage(imageId: string, jobId: string) {
+    const held = this.unassignedImages.get(imageId);
+    if (!held) return { ok: false, error: 'Không tìm thấy ảnh chờ gán.' };
+    const runId = this.activeRunIdByJobId.get(jobId);
+    const task = runId ? this.runsByRunId.get(runId) : undefined;
+    if (!task || task.kind !== 'image' || !task.workerId ||
+      this.canceledJobIds.has(jobId) || this.canceledRunIds.has(task.runId) ||
+      this.failedRunIds.has(task.runId) || this.completedJobIds.has(jobId) ||
+      this.completedRunIds.has(task.runId)) {
+      return { ok: false, error: 'Tác vụ này đã kết thúc hoặc không còn đúng lần chạy.' };
+    }
+    const res = this.handleCapturedImage(task.workerId, {
+      base64: held.base64, mimeType: held.mimeType, width: held.width, height: held.height, jobId, runId: task.runId
+    });
+    if (res.ok && !res.duplicateIgnored) {
+      this.unassignedImages.delete(imageId);
+      this.unassignedImageHashes.delete(held.hash);
+      try {
+        if (typeof this.ffmpegModule.remove === 'function') this.ffmpegModule.remove(imageId);
+      } catch { /* bỏ qua */ }
+    }
+    return res;
+  }
+
+  discardUnassignedImage(imageId: string) {
+    const held = this.unassignedImages.get(imageId);
+    if (!held) return { ok: false, error: 'Không tìm thấy ảnh chờ gán.' };
+    this.unassignedImages.delete(imageId);
+    this.unassignedImageHashes.delete(held.hash);
+    try {
+      if (typeof this.ffmpegModule.remove === 'function') this.ffmpegModule.remove(imageId);
+    } catch { /* bỏ qua */ }
+    return { ok: true };
+  }
+
+  // Resolve ảnh tham chiếu cho một lệnh gửi Muse, theo thứ tự ưu tiên:
+  // 1. ảnh đầu cảnh của job video (referenceImageUrl dạng data URL, hoặc
+  //    referenceImageMediaId / nexus-media:// -> đọc file qua MediaStore),
+  // 2. faceImages của lockedCharacters theo thứ tự cast (tối đa 5/nhân vật),
+  // 3. lockedProductImages (chỉ data URL; link http(s) từ shop thì bỏ qua —
+  //    preload không tải được qua CORS, prompt vẫn nhắc đính kèm tay).
+  // Tối đa MAX_COMMAND_ATTACHMENTS ảnh/lệnh. Ảnh nào không resolve được thì
+  // bỏ qua, không chặn job.
+  private resolveCommandAttachments(payload: any): MuseAttachment[] {
+    const out: MuseAttachment[] = [];
+    const extFor = (mime: string) => (mime === 'image/jpeg' ? '.jpg' : mime === 'image/webp' ? '.webp' : '.png');
+    const safeName = (name: string) => String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'anh';
+    const pushDataUrl = (url: unknown, baseName: string) => {
+      if (out.length >= MAX_COMMAND_ATTACHMENTS) return;
+      if (typeof url !== 'string') return;
+      const m = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(url.trim());
+      if (!m) return;
+      const mime = m[1].toLowerCase();
+      out.push({ name: `${baseName}${extFor(mime)}`, mimeType: mime, base64: m[2] });
+    };
+    const pushMediaFile = (mediaId: unknown, baseName: string) => {
+      if (out.length >= MAX_COMMAND_ATTACHMENTS) return;
+      if (typeof mediaId !== 'string' || !mediaId) return;
+      try {
+        const res = this.mediaStore?.resolveMedia(mediaId);
+        if (!res?.exists || !res.path) return;
+        const buf = readFileSync(res.path);
+        const ext = path.extname(res.path).toLowerCase();
+        const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
+        out.push({ name: `${baseName}${extFor(mime)}`, mimeType: mime, base64: buf.toString('base64') });
+      } catch { /* bỏ qua ảnh không đọc được */ }
+    };
+    // 1. ảnh đầu cảnh (job video)
+    if (typeof payload?.referenceImageUrl === 'string' && payload.referenceImageUrl.startsWith('data:')) {
+      pushDataUrl(payload.referenceImageUrl, 'anh-dau-canh');
+    } else {
+      pushMediaFile(payload?.referenceImageMediaId, 'anh-dau-canh');
+      if (out.length === 0 && typeof payload?.referenceImageUrl === 'string' && payload.referenceImageUrl.startsWith('nexus-media://media/')) {
+        const rawKey = decodeURIComponent(payload.referenceImageUrl.replace(/^nexus-media:\/\/media\//, ''));
+        pushMediaFile(rawKey, 'anh-dau-canh');
+      }
+    }
+    // 2. ảnh mặt nhân vật theo thứ tự cast
+    const chars = Array.isArray(payload?.lockedCharacters) ? payload.lockedCharacters : [];
+    chars.forEach((ch: any, ci: number) => {
+      const faces = Array.isArray(ch?.faceImages) ? ch.faceImages : [];
+      faces.slice(0, 5).forEach((url: unknown, fi: number) => {
+        pushDataUrl(url, `nhan-vat-${ci + 1}-${safeName(ch?.name)}-anh-${fi + 1}`);
+      });
+    });
+    // 3. ảnh sản phẩm đã khóa (chỉ data URL)
+    const prods = Array.isArray(payload?.lockedProductImages) ? payload.lockedProductImages : [];
+    prods.forEach((url: unknown, i: number) => pushDataUrl(url, `san-pham-${i + 1}`));
+    return out;
+  }
+
+  // Lệnh gửi sang webview: giữ nguyên prompt/mã job, nhưng lược bớt byte ảnh
+  // trong lockedCharacters/lockedProductImages (chỉ giữ metadata) vì byte
+  // ảnh đã nằm trong `attachments` — tránh gửi trùng 2 lần qua IPC.
+  private buildMuseCommand(payload: any, jobId: string, runId: string, attachments: MuseAttachment[]) {
+    const chars = Array.isArray(payload?.lockedCharacters)
+      ? payload.lockedCharacters.map((c: any) => ({
+        id: c?.id,
+        name: c?.name,
+        faceLocked: !!c?.faceLocked,
+        seed: c?.seed,
+        faceDescription: c?.faceDescription,
+        faceImageCount: Array.isArray(c?.faceImages) ? c.faceImages.length : 0
+      }))
+      : undefined;
+    const products = Array.isArray(payload?.lockedProductImages)
+      ? payload.lockedProductImages.filter((u: unknown) => typeof u === 'string' && !u.startsWith('data:'))
+      : undefined;
+    return { ...payload, jobId, runId, attachments, lockedCharacters: chars, lockedProductImages: products };
+  }
+
+  private armImageWatch(task: TaskTriple) {
+    this.clearImageWatch(task.runId);
+    const timer = setTimeout(() => this.onImageWatchTimeout(task.runId), this.imageWatchdogMs);
+    if (typeof (timer as unknown as { unref?: unknown }).unref === 'function') {
+      (timer as unknown as { unref: () => void }).unref();
+    }
+    this.imageWatchTimers.set(task.runId, timer);
+  }
+
+  private clearImageWatch(runId: string) {
+    const timer = this.imageWatchTimers.get(runId);
+    if (timer) {
+      clearTimeout(timer);
+      this.imageWatchTimers.delete(runId);
+    }
+  }
+
+  // Hết hạn chờ ảnh: gửi lại với câu lệnh mạnh hơn (giới hạn số lần), rồi
+  // đánh dấu job lỗi rõ ràng thay vì treo. Lệnh mới chỉ ĐIỀN lại vào ô chat
+  // (không tự bấm Gửi) nên không spam Muse; người dùng vẫn bấm gửi tay.
+  private onImageWatchTimeout(runId: string) {
+    this.imageWatchTimers.delete(runId);
+    const task = this.runsByRunId.get(runId);
+    if (!task || task.kind !== 'image') return;
+    if (this.activeRunIdByJobId.get(task.jobId) !== runId) return;
+    if (this.canceledRunIds.has(runId) || this.failedRunIds.has(runId) || this.completedRunIds.has(runId)) return;
+    const laneId = task.workerId;
+    if (!laneId || this.activeTaskByLane.get(laneId)?.runId !== runId) return;
+    const attempts = (this.imageWatchAttempts.get(task.jobId) || 0) + 1;
+    this.imageWatchAttempts.set(task.jobId, attempts);
+    if (attempts >= this.imageWatchdogMaxAttempts) {
+      this.imageWatchAttempts.delete(task.jobId);
+      this.handleJobError(
+        laneId,
+        task.jobId,
+        `Muse không trả ảnh sau ${this.imageWatchdogMaxAttempts} lần gửi. Có thể Muse chỉ trả lời bằng chữ — mở Muse kiểm tra nội dung trả về, hoặc hủy việc và gửi lại.`,
+        runId
+      );
+      return;
+    }
+    const newRunId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const strongerPrompt = `${task.prompt || ''}\n${IMAGE_RETRY_DIRECTIVE} (lần gửi lại ${attempts + 1}/${this.imageWatchdogMaxAttempts})`;
+    this.activeTaskByLane.delete(laneId);
+    const sent = this.send(laneId, {
+      jobId: task.jobId,
+      runId: newRunId,
+      projectId: task.projectId,
+      sceneId: task.sceneId,
+      kind: 'image',
+      prompt: strongerPrompt,
+      // Đính kèm lại đúng ảnh tham chiếu của lần gửi trước (đã resolve sẵn).
+      attachments: task.attachments,
+      preferredAccountId: task.accountId
+    });
+    if (sent.ok) {
+      this.emitToRenderer('muse:jobStatus', {
+        jobId: task.jobId,
+        runId: newRunId,
+        projectId: task.projectId,
+        laneId,
+        status: 'running',
+        progress: 15,
+        stepText: `Muse chưa trả ảnh — gửi lại lần ${attempts + 1}/${this.imageWatchdogMaxAttempts}`
+      });
+    } else {
+      this.handleJobError(laneId, task.jobId, sent.error || 'Không gửi lại được tới lane', runId);
+    }
+  }
+
   handleJobError(sourceLane: string, jobId?: string, errorMsg = 'Lỗi tạo video', runId?: string): void {
     let task: TaskTriple | undefined;
     if (runId) task = this.runsByRunId.get(runId);
@@ -418,6 +708,8 @@ export class MuseLaneModule implements AppModule {
       task = this.activeTaskByLane.get(sourceLane);
     }
     if (task?.runId) this.failedRunIds.add(task.runId);
+    if (task?.runId) this.clearImageWatch(task.runId);
+    if (task?.jobId) this.imageWatchAttempts.delete(task.jobId);
     if (task && this.activeTaskByLane.get(sourceLane)?.runId === task.runId) {
       this.activeTaskByLane.delete(sourceLane);
     }
@@ -583,7 +875,9 @@ export class MuseLaneModule implements AppModule {
     const activeRunId = this.activeRunIdByJobId.get(jobId);
     if (activeRunId) {
       this.canceledRunIds.add(activeRunId);
+      this.clearImageWatch(activeRunId);
     }
+    this.imageWatchAttempts.delete(jobId);
     const idx = this.batchQueue.findIndex((j) => j.jobId === jobId);
     let projectId: string | undefined;
     if (idx >= 0) {
@@ -852,12 +1146,21 @@ export class MuseLaneModule implements AppModule {
     const jobId = String(payload?.jobId || `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
     const runId = String(payload?.runId || `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     const kind: 'image' | 'video' = payload?.kind === 'image' ? 'image' : 'video';
-    const triple: TaskTriple = { projectId: payload?.projectId, jobId, runId, sceneId: payload?.sceneId, accountId: this.accountForWorker(laneId), workerId: laneId, kind };
+    const triple: TaskTriple = { projectId: payload?.projectId, jobId, runId, sceneId: payload?.sceneId, accountId: this.accountForWorker(laneId), workerId: laneId, kind, prompt: typeof payload?.prompt === 'string' ? payload.prompt : undefined };
     this.runsByRunId.set(runId, triple);
     this.activeRunIdByJobId.set(jobId, runId);
     this.runCountByJobId.set(jobId, (this.runCountByJobId.get(jobId) || 0) + 1);
     this.activeTaskByLane.set(laneId, triple);
-    lane.win.webContents.send('muse:command', { ...payload, jobId, runId });
+    if (kind === 'image') this.armImageWatch(triple);
+    // Ảnh tham chiếu đính kèm: dùng lại danh sách đã resolve ở lần gửi trước
+    // (đường gửi lại của vòng canh) hoặc resolve mới từ payload. Byte ảnh
+    // được gửi 1 lần trong `attachments`; lockedCharacters/lockedProductImages
+    // trong lệnh chỉ giữ metadata để tránh gửi trùng qua IPC.
+    const attachments = Array.isArray(payload?.attachments) && payload.attachments.length > 0
+      ? payload.attachments as MuseAttachment[]
+      : this.resolveCommandAttachments(payload);
+    triple.attachments = attachments;
+    lane.win.webContents.send('muse:command', this.buildMuseCommand(payload, jobId, runId, attachments));
     this.emitToRenderer('muse:event', { laneId, projectId: triple.projectId, jobId, runId, type: 'sent', payload });
     return { ok: true, runId };
   }

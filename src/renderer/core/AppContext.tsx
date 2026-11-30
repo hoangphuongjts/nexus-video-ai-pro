@@ -4,6 +4,7 @@ import {
   applyCapturedClipToProjects,
   applyCapturedImageToProjects,
   applyQuickJobStatusToProjects,
+  resolveCastIds,
   resolveStepNavigation,
   restoreProjectsState,
   updateProjectInList
@@ -162,6 +163,15 @@ export interface UnassignedClip {
   workName: string;
 }
 
+export interface UnassignedImage {
+  id: string;
+  laneId: string;
+  name: string;
+  workName: string;
+  imageUrl: string;
+  reason?: string;
+}
+
 export interface CloneProduct {
   id: string;
   title: string;
@@ -176,6 +186,9 @@ export interface ProjectData {
   name: string;
   mode: ProjectMode;
   product: ProductState;
+  // @deprecated Chỉ giữ để migration project cũ (xem resolveCastIds trong
+  // projectState.ts). Danh sách nhân vật chuẩn nay là castCharacterIds —
+  // không giới hạn số lượng, UI không ghi 2 slot này nữa.
   selectedChar1Id: string;
   selectedChar2Id: string;
   castCharacterIds?: string[];
@@ -229,6 +242,7 @@ function createEmptyProject(id: string, name: string, mode: ProjectMode): Projec
     product: { url: '', quickLinks: '', title: '', price: '', description: '', images: [], lockedImages: [] },
     selectedChar1Id: 'char-1',
     selectedChar2Id: '',
+    castCharacterIds: ['char-1'],
     bgMode: 'ai',
     bgId: '',
     bgName: '',
@@ -245,8 +259,8 @@ function createEmptyProject(id: string, name: string, mode: ProjectMode): Projec
       hasDialogue: true,
       language: 'Tiếng Việt',
       region: 'Miền Bắc (Hà Nội)',
-      voiceName: 'Nữ Hà Nội (Review tự nhiên)',
-      voiceId: 'vieneu-hn-nu',
+      voiceName: 'Nữ Hà Nội (Bạn bè)',
+      voiceId: 'Trúc Ly',
       ttsProvider: 'vieneu',
       speed: 'Vừa',
       hookType: 'Tự chọn (AI quyết định)',
@@ -314,10 +328,6 @@ interface AppContextValue {
 
   characters: CharacterRef[];
   setCharacters: (next: CharacterRef[]) => void;
-  selectedChar1Id: string;
-  setSelectedChar1Id: (id: string) => void;
-  selectedChar2Id: string;
-  setSelectedChar2Id: (id: string) => void;
   castCharacterIds: string[];
   setCastCharacterIds: (ids: string[]) => void;
   addCharacterToCast: (id: string) => void;
@@ -358,6 +368,10 @@ interface AppContextValue {
 
   unassignedClips: UnassignedClip[];
   assignUnassignedClip: (clipId: string, targetProjectId: string) => void;
+
+  unassignedImages: UnassignedImage[];
+  assignUnassignedImage: (imageId: string, jobId: string) => void;
+  discardUnassignedImage: (imageId: string) => void;
 
   logs: LogEntry[];
   setLogs: React.Dispatch<React.SetStateAction<LogEntry[]>>;
@@ -487,6 +501,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [pendingAiAction, setPendingAiAction] = useState<any>(null);
   const [unassignedClips, setUnassignedClips] = useState<UnassignedClip[]>([]);
+  const [unassignedImages, setUnassignedImages] = useState<UnassignedImage[]>([]);
   const activeProjectIdRef = useRef(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
 
@@ -618,6 +633,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ]);
       addLog(`[Chờ gán] Có clip chưa xác định nguồn: ${clip.workName}`, 'warning');
     });
+    const u7b = api.onMuseUnassignedImage?.((img: any) => {
+      setUnassignedImages((prev) => [
+        { id: img.workName, laneId: img.laneId || 'lane-1', name: img.name || img.workName, workName: img.workName, imageUrl: img.imageUrl || '', reason: img.reason || '' },
+        ...prev
+      ]);
+      addLog(`[Chờ gán] Có ảnh chưa xác định nguồn: ${img.workName}`, 'warning');
+    });
 
     return () => {
       u1?.();
@@ -629,6 +651,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       u5b?.();
       u6?.();
       u7?.();
+      u7b?.();
     };
   }, [addLog, persistProjects]);
 
@@ -718,17 +741,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setProjectMode = (mode: ProjectMode) => updateActiveProject((p) => ({ ...p, mode }));
   const setProduct: React.Dispatch<React.SetStateAction<ProductState>> = (val) =>
     updateActiveProject((p) => ({ ...p, product: typeof val === 'function' ? val(p.product) : val }));
-  const setSelectedChar1Id = (id: string) => updateActiveProject((p) => ({ ...p, selectedChar1Id: id }));
-  const setSelectedChar2Id = (id: string) => updateActiveProject((p) => ({ ...p, selectedChar2Id: id }));
-  const castCharacterIds: string[] = Array.isArray(activeProject.castCharacterIds)
-    ? activeProject.castCharacterIds
-    : [activeProject.selectedChar1Id, activeProject.selectedChar2Id].filter(Boolean);
+  const castCharacterIds: string[] = resolveCastIds(activeProject);
   const setCastCharacterIds = (ids: string[]) =>
     updateActiveProject((p) => ({
       ...p,
-      castCharacterIds: Array.from(new Set(ids.filter(Boolean))),
-      selectedChar1Id: ids[0] || '',
-      selectedChar2Id: ids[1] || ''
+      castCharacterIds: Array.from(new Set(ids.filter(Boolean)))
     }));
   const addCharacterToCast = (id: string) => {
     if (!id) return;
@@ -787,6 +804,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addLog(`Đã gán clip ${clip.workName} vào dự án ${targetProjectId}.`);
   };
 
+  // Gán tay ảnh trong khay chờ cho job ảnh đang chạy: main kiểm tra lại lúc
+  // gán (job còn đúng lần chạy đang mở, chưa hủy/lỗi/hoàn tất); gán xong
+  // ảnh về đúng cảnh qua đường imageCaptured như ảnh bắt tự động.
+  const assignUnassignedImage = async (imageId: string, jobId: string) => {
+    const res = await (window as any).api?.museAssignUnassignedImage?.(imageId, jobId);
+    if (res?.ok) {
+      setUnassignedImages((prev) => prev.filter((i) => i.id !== imageId));
+      addLog(`Đã gán ảnh chờ ${imageId} cho tác vụ ${jobId}.`);
+    } else {
+      addLog(`Không gán được ảnh chờ: ${res?.error || 'tác vụ đã kết thúc'}`, 'error');
+    }
+  };
+
+  const discardUnassignedImage = async (imageId: string) => {
+    await (window as any).api?.museDiscardUnassignedImage?.(imageId);
+    setUnassignedImages((prev) => prev.filter((i) => i.id !== imageId));
+  };
+
   const canAccessTab = (id: string): { allowed: boolean; reason?: string } => {
     if (id === 'step2') {
       const hasProductInfo = Boolean(
@@ -838,10 +873,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setProduct,
         characters,
         setCharacters,
-        selectedChar1Id: activeProject.selectedChar1Id,
-        setSelectedChar1Id,
-        selectedChar2Id: activeProject.selectedChar2Id,
-        setSelectedChar2Id,
         castCharacterIds,
         setCastCharacterIds,
         addCharacterToCast,
@@ -875,6 +906,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         addCompletedVideo,
         unassignedClips,
         assignUnassignedClip,
+        unassignedImages,
+        assignUnassignedImage,
+        discardUnassignedImage,
         logs,
         setLogs,
         addLog

@@ -1,0 +1,78 @@
+// Đối chiếu ảnh Muse với đúng lần chạy bằng "dấu vân tay" nội dung prompt.
+//
+// Vấn đề: Muse (web bên thứ ba) không gắn mã yêu cầu/kết quả nào cho ảnh tạo
+// ra trong DOM — không có tín hiệu định danh đáng tin cậy từ phía Muse.
+// Vì vậy KHÔNG được gán ảnh theo kích thước, thời điểm xuất hiện, lane đang
+// bận hay tab đang mở (những thứ đó chỉ là suy đoán, ảnh muộn của job A sẽ
+// gán nhầm sang job B).
+//
+// Tín hiệu duy nhất dùng được: NỘI DUNG prompt. Preload đã điền prompt của
+// lần chạy vào ô chat; khi người dùng gửi, prompt đó thành tin nhắn của người
+// dùng trong đoạn hội thoại, và ảnh kết quả nằm trong lượt trả lời ngay sau
+// tin nhắn đó. Nếu trong các phần tử cha của ảnh có đúng một lần chạy mà
+// đoạn prompt đặc trưng của nó xuất hiện, ảnh thuộc lần chạy đó.
+//
+// Quy tắc an toàn:
+// - Chỉ gán khi DUY NHẤT một lần chạy khớp. Khớp nhiều lần hoặc không khớp
+//   đều trả null -> ảnh vào khay "Ảnh chờ gán", người dùng gán tay.
+// - Dấu vân tay lấy ở giữa prompt (thường là visualPrompt của cảnh), tránh
+//   đầu prompt (commonStyle dùng chung mọi cảnh) và tránh chỉ dùng đuôi
+//   (anchor nhân vật dùng chung). Prompt quá ngắn thì dùng toàn bộ.
+// - Đây là suy luận theo nội dung, CHƯA xác minh trên phiên Muse thật
+//   (cấu trúc DOM của Muse có thể khác) — khi không khớp được thì ảnh vào
+//   khay chờ, không bao giờ tự gán mò. Main kiểm tra lại lần nữa (run còn
+//   đang chạy, đúng lane, chưa hủy/hoàn tất) trước khi áp ảnh vào cảnh.
+
+export interface PromptRunRecord {
+  jobId: string;
+  runId: string;
+  prompt: string;
+}
+
+// Tối thiểu cần có của một phần tử DOM để đối chiếu (đủ cho cả phần tử thật
+// trong preload lẫn phần tử giả trong test).
+export interface TextNodeLike {
+  textContent: string | null;
+  parentElement: TextNodeLike | null;
+}
+
+export function normalizePromptText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Đoạn đặc trưng (dấu vân tay) của một prompt. Prompt ngắn thì dùng toàn bộ.
+export function promptFingerprint(prompt: string): string {
+  const text = normalizePromptText(prompt);
+  if (text.length <= 160) return text;
+  const start = Math.floor(text.length * 0.35);
+  return text.slice(start, start + 160);
+}
+
+// Tìm lần chạy mà ảnh thuộc về: đi từ ảnh lên các phần tử cha (tối đa
+// maxDepth tầng), tầng nào có đúng một dấu vân tay xuất hiện thì trả lần chạy
+// đó. Không khớp hoặc khớp mơ hồ (nhiều lần chạy) đều trả null.
+export function matchRunForImage(
+  img: TextNodeLike,
+  runs: PromptRunRecord[],
+  maxDepth = 8
+): PromptRunRecord | null {
+  const prints = runs
+    .map((run) => ({ run, print: promptFingerprint(run.prompt) }))
+    .filter((entry) => entry.print.length >= 40);
+  if (prints.length === 0) return null;
+  let el: TextNodeLike | null = img;
+  for (let depth = 0; depth < maxDepth && el; depth++) {
+    const text = normalizePromptText(el.textContent || '');
+    if (text.length > 0) {
+      const matched = prints.filter((entry) => text.includes(entry.print));
+      if (matched.length === 1) return matched[0].run;
+      if (matched.length > 1) return null; // Mơ hồ: nhiều lần chạy khớp cùng một tầng.
+    }
+    el = el.parentElement;
+  }
+  return null;
+}

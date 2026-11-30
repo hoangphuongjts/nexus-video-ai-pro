@@ -24,10 +24,9 @@ export default function Step1SetupTab() {
     setProduct,
     characters,
     setCharacters,
-    selectedChar1Id,
-    setSelectedChar1Id,
-    selectedChar2Id,
-    setSelectedChar2Id,
+    castCharacterIds,
+    addCharacterToCast,
+    removeCharacterFromCast,
     bgMode,
     setBgMode,
     bgImage,
@@ -56,7 +55,7 @@ export default function Step1SetupTab() {
         price: p.price || prev.price,
         description: p.description || prev.description,
         images: p.images?.length ? p.images : prev.images,
-        lockedImages: p.images?.length ? p.images.slice(0, 3) : prev.lockedImages
+        lockedImages: p.images?.length ? p.images.slice(0, 5) : prev.lockedImages
       }));
       addLog(`Đã lấy ${p.images?.length || 0} ảnh sản phẩm: ${p.title}`);
     } else {
@@ -73,7 +72,7 @@ export default function Step1SetupTab() {
         setProduct((prev) => ({
           ...prev,
           images: [...prev.images, url],
-          lockedImages: [...prev.lockedImages, url]
+          lockedImages: prev.lockedImages.length < 5 ? [...prev.lockedImages, url] : prev.lockedImages
         }));
       };
       r.readAsDataURL(f);
@@ -85,7 +84,7 @@ export default function Step1SetupTab() {
       ...prev,
       lockedImages: prev.lockedImages.includes(img)
         ? prev.lockedImages.filter((x) => x !== img)
-        : [...prev.lockedImages, img]
+        : prev.lockedImages.length < 5 ? [...prev.lockedImages, img] : prev.lockedImages
     }));
   };
 
@@ -106,7 +105,7 @@ export default function Step1SetupTab() {
       faceLocked: true
     };
     setCharacters([...characters, c]);
-    setSelectedChar1Id(c.id);
+    addCharacterToCast(c.id);
   };
 
   const updateChar = (id: string, patch: Partial<CharacterRef>) => {
@@ -116,13 +115,13 @@ export default function Step1SetupTab() {
   const handleUploadCharFaces = (id: string, files: FileList | null) => {
     if (!files) return;
     Array.from(files)
-      .slice(0, 3)
+      .slice(0, 5)
       .forEach((f) => {
         const r = new FileReader();
         r.onload = () => {
           const target = characters.find((c) => c.id === id);
           if (!target) return;
-          updateChar(id, { faceImages: [...(target.faceImages || []), String(r.result || '')].slice(0, 3) });
+          updateChar(id, { faceImages: [...(target.faceImages || []), String(r.result || '')].slice(0, 5) });
         };
         r.readAsDataURL(f);
       });
@@ -145,7 +144,7 @@ export default function Step1SetupTab() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Bước 1: Chế độ dự án & Tư liệu tham chiếu</h1>
-          <div className="page-sub">Chọn cách làm video, thiết lập Nhân vật (Face-Lock), Sản phẩm (SP1–SP3) & Bối cảnh</div>
+          <div className="page-sub">Chọn cách làm video, thiết lập Nhân vật (Face-Lock), Sản phẩm (SP1–SP5) & Bối cảnh</div>
         </div>
         <button
           className="btn btn-primary"
@@ -212,25 +211,23 @@ export default function Step1SetupTab() {
               {showLibrary ? 'Đóng Thư viện' : 'Mở Thư viện'}
             </button>
           </div>
-          <div className="grid-2" style={{ marginBottom: 10 }}>
-            <div>
-              <label className="label">Nhân vật 1</label>
-              <select className="select" value={selectedChar1Id} onChange={(e) => setSelectedChar1Id(e.target.value)}>
-                <option value="">-- Không dùng nhân vật (POV) --</option>
-                {characters.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name} ({c.gender}, {c.age}t)</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="label">Nhân vật 2 (tùy chọn)</label>
-              <select className="select" value={selectedChar2Id} onChange={(e) => setSelectedChar2Id(e.target.value)}>
-                <option value="">-- Không dùng --</option>
-                {characters.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
-            </div>
+          <div>
+            <label className="label">Nhân vật trong video (chọn nhiều, không giới hạn)</label>
+            {characters.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>Chưa có nhân vật — bấm "Thêm nhân vật" trong Thư viện bên dưới. Không chọn ai = quay POV (không lộ mặt).</div>
+            ) : (
+              characters.map((c) => (
+                <label key={c.id} className="row" style={{ gap: 8, marginBottom: 6, cursor: 'pointer', fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={castCharacterIds.includes(c.id)}
+                    onChange={(e) => (e.target.checked ? addCharacterToCast(c.id) : removeCharacterFromCast(c.id))}
+                  />
+                  <span>{c.name} ({c.gender}, {c.age}t){c.faceLocked ? ' · Khóa mặt' : ''}</span>
+                </label>
+              ))
+            )}
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>Không chọn nhân vật nào = quay POV (không lộ mặt). Thứ tự nhân vật giữ cố định theo danh sách này trong mọi prompt.</div>
           </div>
 
           {showLibrary && (
@@ -247,8 +244,8 @@ export default function Step1SetupTab() {
                       <button className={`btn ${c.faceLocked ? 'btn-warning' : ''}`} onClick={() => updateChar(c.id, { faceLocked: !c.faceLocked })}>
                         {c.faceLocked ? <Lock size={12} /> : <Unlock size={12} />} Khóa mặt
                       </button>
-                      <label className="btn" style={{ cursor: 'pointer' }}>
-                        <Upload size={12} /> 1-3 Ảnh mặt ({c.faceImages?.length || 0})
+                      <label className="btn" style={{ cursor: 'pointer' }} title="Thêm 3–5 ảnh để giữ mặt: 1 chính diện, 1 nghiêng 3/4, 1 nghiêng hẳn, 1 toàn thân. Ảnh phải cùng người, cùng kiểu tóc, cùng độ tuổi. Quá 5 ảnh không giữ mặt tốt hơn.">
+                        <Upload size={12} /> 1–5 Ảnh mặt ({c.faceImages?.length || 0})
                         <input type="file" accept="image/*" multiple hidden onChange={(e) => handleUploadCharFaces(c.id, e.target.files)} />
                       </label>
                       {characters.length > 1 && (
@@ -295,9 +292,9 @@ export default function Step1SetupTab() {
         </div>
       </div>
 
-      {/* Sản phẩm SP1, SP2, SP3 + Đọc Shopee/TikTok */}
+      {/* Sản phẩm SP1–SP5 + Đọc Shopee/TikTok */}
       <div className="card">
-        <div className="card-title"><Globe size={16} /> Sản phẩm (SP1, SP2, SP3 & Đọc Shopee/TikTok)</div>
+        <div className="card-title"><Globe size={16} /> Sản phẩm (SP1–SP5 & Đọc Shopee/TikTok)</div>
         <div className="row" style={{ marginBottom: 10 }}>
           <input
             className="input"
@@ -310,7 +307,7 @@ export default function Step1SetupTab() {
             <Search size={14} /> {loadingShop ? 'Đang đọc...' : 'Đọc sản phẩm'}
           </button>
           <button className="btn" onClick={() => api.shopShow(true, 'https://shopee.vn/buyer/login')}>Mở Shopee/TikTok</button>
-          <label className="btn btn-success" style={{ cursor: 'pointer' }}>
+          <label className="btn btn-success" style={{ cursor: 'pointer' }} title="Thêm 4–5 ảnh để giữ đúng sản phẩm: 1 chính diện, 1 bên hông, 1 mặt sau hoặc nhãn, 1 cận cảnh chi tiết (logo, chất liệu, khóa...). Thêm ảnh so kích thước hoặc ảnh đang dùng nếu cần. Ảnh phải cùng một sản phẩm, cùng màu, cùng phiên bản.">
             <Plus size={14} /> + Sản phẩm
             <input type="file" accept="image/*" multiple hidden onChange={handleUploadProduct} />
           </label>
@@ -322,7 +319,7 @@ export default function Step1SetupTab() {
         </div>
 
         <div className="row" style={{ marginBottom: 10 }}>
-          {[0, 1, 2].map((slotIdx) => {
+          {[0, 1, 2, 3, 4].map((slotIdx) => {
             const img = product.lockedImages[slotIdx];
             return (
               <div

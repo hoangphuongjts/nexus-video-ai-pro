@@ -13,7 +13,7 @@ import {
 import { useApp, type SceneItem } from '../../core/AppContext';
 
 export default function Step3ScenesTab() {
-  const { scenes, setScenes, product, characters, selectedChar1Id, scriptCfg, capturedClips, setActiveTab, addLog } = useApp();
+  const { scenes, setScenes, product, characters, castCharacterIds, scriptCfg, capturedClips, setActiveTab, addLog } = useApp();
   const api = (window as any).api;
 
   const updateScene = (id: string, patch: Partial<SceneItem>) => {
@@ -52,14 +52,17 @@ export default function Step3ScenesTab() {
   };
 
   const handleSendToMuse = async (scene: SceneItem, kind: 'image' | 'video') => {
-    const char1 = characters.find((c) => c.id === selectedChar1Id);
+    // Dàn nhân vật của cảnh (không giới hạn số lượng): ưu tiên characterIds
+    // riêng của cảnh, rồi dàn nhân vật của dự án; rỗng = POV.
+    const castIds = scene.characterIds?.length ? scene.characterIds : castCharacterIds;
+    const locked = characters.filter((c) => castIds.includes(c.id));
     await api.museEnsure('lane-1');
     await api.museShow('lane-1', true);
     api.museSend('lane-1', {
       slotId: `${kind}-${scene.id}`,
       aspectRatio: scriptCfg.aspectRatio,
       prompt: `${scene.visualPrompt}\n${scene.dialogue ? `Lời thoại: "${scene.dialogue}"` : ''}`,
-      lockedCharacters: char1 ? [char1] : [],
+      lockedCharacters: locked,
       lockedProductImages: scene.hasProduct ? product.lockedImages : []
     });
     addLog(`Đã gửi yêu cầu tạo ${kind === 'image' ? 'ảnh' : 'video'} Cảnh ${scene.index} tới Muse Lane-1.`);

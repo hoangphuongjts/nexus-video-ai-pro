@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Upload, Plus, Trash2, Lock, Unlock, Sparkles } from 'lucide-react';
 import { useApp, type CharacterRef } from '../core/AppContext';
+import { resolveCastIds } from '../../shared/projectState';
 
 export function generateCharacterFromIdea(ideaRaw: string, indexOffset = 1): CharacterRef {
   const idea = ideaRaw.trim();
@@ -57,7 +58,6 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
     castCharacterIds,
     addCharacterToCast,
     removeCharacterFromCast,
-    setSelectedChar1Id,
     updateProjectById,
     addLog
   } = useApp();
@@ -128,18 +128,15 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
         r.onerror = () => resolve('');
         r.readAsDataURL(f);
       });
-    const newUrls = (await Promise.all(Array.from(files).slice(0, 3).map(readFile))).filter(Boolean);
+    const newUrls = (await Promise.all(Array.from(files).slice(0, 5).map(readFile))).filter(Boolean);
     if (newUrls.length) {
-      updateChar(id, { faceImages: [...(target.faceImages || []), ...newUrls].slice(0, 3) });
+      updateChar(id, { faceImages: [...(target.faceImages || []), ...newUrls].slice(0, 5) });
     }
   };
 
   const handleDeleteChar = (charId: string) => {
     const affected = projects.filter(
-      (p) =>
-        p.selectedChar1Id === charId ||
-        p.selectedChar2Id === charId ||
-        (Array.isArray(p.castCharacterIds) && p.castCharacterIds.includes(charId))
+      (p) => resolveCastIds(p).includes(charId)
     );
     if (affected.length > 0 && deleteConfirmId !== charId) {
       setDeleteConfirmId(charId);
@@ -150,8 +147,6 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
     for (const p of affected) {
       updateProjectById(p.id, (prev) => ({
         ...prev,
-        selectedChar1Id: prev.selectedChar1Id === charId ? fallbackId : prev.selectedChar1Id,
-        selectedChar2Id: prev.selectedChar2Id === charId ? '' : prev.selectedChar2Id,
         castCharacterIds: (prev.castCharacterIds || []).filter((x) => x !== charId)
       }));
     }
@@ -239,7 +234,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
         {current && (
           <div className="grid-2" style={{ gap: 18 }}>
             <div>
-              <label className="label">ẢNH KHUÔN MẶT (1–3 ẢNH, GÓC KHÁC NHAU GIÚP GIỮ MẶT TỐT HƠN)</label>
+              <label className="label">ẢNH KHUÔN MẶT (1–5 ẢNH, GÓC KHÁC NHAU GIÚP GIỮ MẶT TỐT HƠN)</label>
               <div className="row" style={{ marginBottom: 10 }}>
                 {(current.faceImages || []).map((img, i) => (
                   <div key={i} style={{ position: 'relative' }}>
@@ -253,7 +248,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                     </button>
                   </div>
                 ))}
-                <label className="btn" style={{ width: 78, height: 78, flexDirection: 'column', justifyContent: 'center', cursor: 'pointer' }}>
+                <label className="btn" style={{ width: 78, height: 78, flexDirection: 'column', justifyContent: 'center', cursor: 'pointer' }} title="Thêm 3–5 ảnh để giữ mặt: 1 chính diện, 1 nghiêng 3/4, 1 nghiêng hẳn, 1 toàn thân. Ảnh phải cùng người, cùng kiểu tóc, cùng độ tuổi. Quá 5 ảnh không giữ mặt tốt hơn.">
                   <Upload size={16} />
                   <span style={{ fontSize: 11 }}>Tải ảnh</span>
                   <input type="file" accept="image/*" multiple hidden onChange={(e) => handleUploadFaces(current.id, e.target.files)} />
@@ -304,8 +299,8 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
               {deleteConfirmId === current.id && (
                 <div style={{ fontSize: 12, color: '#facc15', marginBottom: 8 }}>
                   ⚠ Nhân vật này đang được dùng ở:{' '}
-                  {projects.filter((p) => p.selectedChar1Id === current.id || p.selectedChar2Id === current.id).map((p) => p.name).join(', ')}.
-                  Bấm Xóa lần nữa để thay thế bằng nhân vật đầu tiên.
+                  {projects.filter((p) => resolveCastIds(p).includes(current.id)).map((p) => p.name).join(', ')}.
+                  Bấm Xóa lần nữa để gỡ nhân vật khỏi các dự án đó.
                 </div>
               )}
               <div className="row" style={{ justifyContent: 'flex-end' }}>
@@ -319,7 +314,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                     Gỡ khỏi dàn ({activeProject.name})
                   </button>
                 ) : (
-                  <button className="btn btn-ruby" onClick={() => { addCharacterToCast(current.id); setSelectedChar1Id(current.id); }}>
+                  <button className="btn btn-ruby" onClick={() => addCharacterToCast(current.id)}>
                     Dùng trong dự án ({activeProject.name})
                   </button>
                 )}

@@ -1,4 +1,5 @@
 import type { CharacterRef, ProjectData, QuickJob, SceneItem } from '../../core/AppContext';
+import { resolveCastIds } from '../../../shared/projectState';
 
 type UpdateProject = (id: string, update: (project: ProjectData) => ProjectData) => void;
 type Kind = 'image' | 'video';
@@ -19,15 +20,35 @@ export async function queueMuseScenes(
   const payloads = scenes.filter((scene) => !submitting.has(keyFor(scene.id)) && !project.quickJobs.some((job) =>
     job.sceneId === scene.id && job.kind === kind && (job.status === 'queued' || job.status === 'running')
   ) && (kind !== 'video' || (scene.imageApproved && (scene.imageUrl || scene.imageMediaId)))).map((scene) => {
-    const castIds = scene.characterIds ?? project.castCharacterIds ?? [project.selectedChar1Id, project.selectedChar2Id];
+    // Dàn nhân vật của cảnh: ưu tiên characterIds riêng của cảnh, rồi dàn
+    // nhân vật của dự án (không giới hạn số lượng, thứ tự cố định theo danh
+    // sách). Cảnh không chọn ai thì cũng không có nhân vật (POV).
+    const castIds = scene.characterIds?.length ? scene.characterIds : resolveCastIds(project);
     const cast = characters.filter((character) => castIds.includes(character.id));
     const anchors = cast.map((character) => [character.name, character.appearance, character.faceLocked ? character.faceDescription : ''].filter(Boolean).join(' — '));
+    // Job ảnh: viết thành lệnh tạo ảnh trực tiếp (chỉ trả về ảnh, không mô tả
+    // bằng chữ), dùng lại cơ chế khóa nhân vật đã có (faceLocked + seed) và
+    // nhắc dùng ảnh tham chiếu đã đính kèm. Lưu ý: không có cách ép buộc —
+    // Muse là web bên thứ ba, tự quyết tạo ảnh hay trả lời bằng chữ; vòng
+    // canh ở main sẽ gửi lại có giới hạn rồi đánh dấu job lỗi nếu vẫn không
+    // thấy ảnh.
+    const lockedCast = cast.filter((character) => character.faceLocked);
+    const hasFaceRefs = cast.some((character) => (character.faceImages || []).length > 0);
+    const hasProductRefs = scene.hasProduct && (project.product.lockedImages || []).length > 0;
+    const imageDirective = kind === 'image'
+      ? 'TẠO NGAY một ảnh duy nhất theo mô tả bên dưới. Chỉ trả về ảnh — không mô tả bằng chữ, không giải thích, không hỏi lại.'
+      : '';
+    const faceLockLines = lockedCast.map((character) =>
+      `Nhân vật "${character.name}" đã KHÓA CỨNG (FACE-LOCK seed:${character.seed}) — tạo đúng khuôn mặt và tạo hình trong ảnh tham chiếu đã đính kèm.`);
+    const imageRefReminder = kind === 'image' && (hasFaceRefs || hasProductRefs)
+      ? 'Dùng ảnh tham chiếu đã đính kèm (ảnh mặt nhân vật / ảnh sản phẩm) để giữ đúng nhân vật và sản phẩm trong ảnh.'
+      : '';
     return {
       jobId: crypto.randomUUID(), projectId: project.id, sceneId: scene.id, kind,
       preferredAccountId: project.scriptCfg.preferredAccountId || 'auto',
       aspectRatio: project.scriptCfg.aspectRatio,
       prompt: [
-        commonStyle, scene.visualPrompt, ...anchors,
+        imageDirective, commonStyle, scene.visualPrompt, ...anchors, ...faceLockLines, imageRefReminder,
         project.bgMode === 'reference' ? project.bgDescription || project.bgName : '',
         // Clip dùng đúng ảnh cảnh đã duyệt: nhắc Muse dùng ảnh đính kèm làm ảnh đầu cảnh.
         // (Ảnh tham chiếu không tự đính kèm — người dùng vẫn đính kèm tay trong cửa sổ Muse.)

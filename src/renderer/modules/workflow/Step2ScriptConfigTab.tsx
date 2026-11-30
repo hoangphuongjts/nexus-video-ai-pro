@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { Sparkles, Mic, Sliders, ArrowRight, Bot } from 'lucide-react';
 import { useApp, type SceneItem } from '../../core/AppContext';
+import {
+  resolvePresetForVoiceName,
+  unmappedVoiceReason,
+  isOfflinePresetName
+} from '../../../shared/voiceNameMap';
 
 const TEMPLATES = [
   'Review sản phẩm',
@@ -57,7 +62,7 @@ export default function Step2ScriptConfigTab() {
   const {
     product,
     characters,
-    selectedChar1Id,
+    castCharacterIds,
     bgMode,
     scriptCfg,
     setScriptCfg,
@@ -72,13 +77,41 @@ export default function Step2ScriptConfigTab() {
 
   const update = (patch: Partial<typeof scriptCfg>) => setScriptCfg((prev) => ({ ...prev, ...patch }));
 
+  // Chọn tên giọng vùng miền phải đổi thật voiceId (trước đây dropdown chỉ gán voiceName
+  // nên giọng không đổi — lỗi lớn nhất trong báo cáo test giọng 30/11/2026 §2).
+  const handleVoiceNameChange = (name: string) => {
+    const preset = resolvePresetForVoiceName(name, scriptCfg.ttsProvider);
+    update(preset ? { voiceName: name, voiceId: preset } : { voiceName: name });
+  };
+
+  // Đổi Engine thì tra lại preset cho tên giọng đang chọn; preset VieNeu/CIT mà đem
+  // sang ElevenLabs/SAPI thì xóa voiceId để fallback toàn cục dùng, khỏi gửi nhầm.
+  const handleProviderChange = (provider: typeof scriptCfg.ttsProvider) => {
+    const preset = resolvePresetForVoiceName(scriptCfg.voiceName, provider);
+    if (preset) {
+      update({ ttsProvider: provider, voiceId: preset });
+    } else if (isOfflinePresetName(scriptCfg.voiceId)) {
+      update({ ttsProvider: provider, voiceId: '' });
+    } else {
+      update({ ttsProvider: provider });
+    }
+  };
+
+  // Cảnh báo khi tên giọng đã chọn chưa có giọng thật ở Engine hiện tại (giọng trẻ em,
+  // giọng Miền Tây) — để người dùng biết chứ không im lặng dùng giọng khác.
+  const voicePreset = resolvePresetForVoiceName(scriptCfg.voiceName, scriptCfg.ttsProvider);
+  const voiceWarning =
+    (scriptCfg.ttsProvider === 'vieneu' || scriptCfg.ttsProvider === 'cit') && !voicePreset
+      ? `Giọng "${scriptCfg.voiceName}" ${unmappedVoiceReason(scriptCfg.voiceName) ?? 'chưa có giọng tương ứng'} ở Engine ${scriptCfg.ttsProvider === 'vieneu' ? 'VieNeu' : 'CIT Voice Studio'} — khi tạo thoại sẽ dùng giọng mặc định của dự án thay vì giọng này.`
+      : '';
+
   const handleSendForAiReview = async () => {
     if (reviewAi === 'none') return;
-    const char1 = characters.find((c) => c.id === selectedChar1Id);
+    const cast = characters.filter((c) => castCharacterIds.includes(c.id));
     const reviewPrompt = [
       `Hãy đánh giá và tối ưu lại toàn bộ kịch bản, prompt từng cảnh, định dạng (${scriptCfg.aspectRatio}), thông tin nhân vật & bối cảnh dưới đây trước khi đưa sang AI tạo video:`,
       `- Sản phẩm: ${product.title || 'Chưa đặt tên'} (${product.price || ''}) | Ảnh SP đã khóa: ${product.lockedImages.length}`,
-      `- Nhân vật: ${char1 ? `${char1.name} (${char1.appearance}, Face-Lock seed:${char1.seed}, ${char1.faceImages?.length || 0} ảnh mặt)` : 'POV không lộ mặt'}`,
+      `- Nhân vật: ${cast.length ? cast.map((c) => `${c.name} (${c.appearance}, Face-Lock seed:${c.seed}, ${c.faceImages?.length || 0} ảnh mặt)`).join(' + ') : 'POV không lộ mặt'}`,
       `- Bối cảnh: ${bgMode === 'reference' ? 'Ảnh bối cảnh tham chiếu cố định' : 'AI tự chọn'}`,
       `- Cấu hình: ${scriptCfg.template} | ${scriptCfg.cameraMode} | ${scriptCfg.visualStyle} | ${scriptCfg.mood} | ${scriptCfg.sceneCount} cảnh`,
       `- Ý tưởng chung: ${scriptCfg.generalIdea || '(Chưa nhập)'}`,
@@ -90,9 +123,9 @@ export default function Step2ScriptConfigTab() {
   };
 
   const handleGenerateScript = () => {
-    const char1 = characters.find((c) => c.id === selectedChar1Id);
-    const charAnchor = char1 && scriptCfg.cameraMode === 'Lộ mặt'
-      ? `${char1.name} (${char1.appearance}${char1.faceLocked ? `, FACE-LOCK seed:${char1.seed}` : ''})`
+    const cast = characters.filter((c) => castCharacterIds.includes(c.id));
+    const charAnchor = cast.length > 0 && scriptCfg.cameraMode === 'Lộ mặt'
+      ? cast.map((c) => `${c.name} (${c.appearance}${c.faceLocked ? `, FACE-LOCK seed:${c.seed}` : ''})`).join(' + ')
       : 'Góc nhìn POV tay người quay';
 
     const count = Math.max(1, Math.min(20, scriptCfg.sceneCount || 6));
@@ -226,13 +259,13 @@ export default function Step2ScriptConfigTab() {
         <div className="grid-3" style={{ marginBottom: 12 }}>
           <div>
             <label className="label">Giọng có sẵn</label>
-            <select className="select" value={scriptCfg.voiceName} onChange={(e) => update({ voiceName: e.target.value })}>
+            <select className="select" value={scriptCfg.voiceName} onChange={(e) => handleVoiceNameChange(e.target.value)}>
               {regionVoices.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
           </div>
           <div>
             <label className="label">Engine TTS</label>
-            <select className="select" value={scriptCfg.ttsProvider} onChange={(e) => update({ ttsProvider: e.target.value as any })}>
+            <select className="select" value={scriptCfg.ttsProvider} onChange={(e) => handleProviderChange(e.target.value as any)}>
               <option value="vieneu">VieNeu (VieNeu-TTS)</option>
               <option value="elevenlabs">ElevenLabs (v1.4.29)</option>
               <option value="cit">CIT Voice Studio</option>
@@ -240,6 +273,11 @@ export default function Step2ScriptConfigTab() {
             </select>
           </div>
         </div>
+        {voiceWarning && (
+          <div style={{ fontSize: 12, color: 'var(--warning)', marginBottom: 12 }}>
+            ⚠ {voiceWarning}
+          </div>
+        )}
         <button
           className="btn"
           style={{ width: '100%', justifyContent: 'space-between', marginBottom: showAdvanced ? 12 : 0 }}

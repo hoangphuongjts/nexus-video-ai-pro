@@ -56,6 +56,18 @@ export interface ProjectRecordLike {
   [key: string]: any;
 }
 
+// Danh sách nhân vật của một video — KHÔNG giới hạn số lượng. Thứ tự cố định
+// theo danh sách này trong mọi prompt (khối identity từng nhân vật tách riêng,
+// xem museSceneJobs.ts). Project cũ chỉ có 2 slot selectedChar1Id/
+// selectedChar2Id thì chuyển thành danh sách [char1, char2] (bỏ rỗng),
+// không mất dữ liệu; project đã có castCharacterIds thì giữ nguyên.
+export function resolveCastIds(p: ProjectRecordLike): string[] {
+  if (Array.isArray(p.castCharacterIds)) {
+    return Array.from(new Set(p.castCharacterIds.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0)));
+  }
+  return [p.selectedChar1Id, p.selectedChar2Id].filter((x): x is string => typeof x === 'string' && x.length > 0);
+}
+
 export function updateProjectInList<T extends ProjectRecordLike>(
   projects: T[],
   targetProjectId: string,
@@ -126,10 +138,7 @@ export function restoreProjectsState<T extends ProjectRecordLike>(
         ? { ...j, status: 'interrupted', stepText: 'Bị gián đoạn khi tắt app — cần xử lý / Thử lại' }
         : j
     );
-    const legacyCast = [p.selectedChar1Id, p.selectedChar2Id].filter((x): x is string => typeof x === 'string' && x.length > 0);
-    const castCharacterIds = Array.isArray(p.castCharacterIds)
-      ? Array.from(new Set(p.castCharacterIds.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0)))
-      : Array.from(new Set(legacyCast));
+    const castCharacterIds = resolveCastIds(p);
     return {
       ...p,
       castCharacterIds,
