@@ -2529,4 +2529,107 @@ test('27. Phòng Marketing: việc chờ phụ thuộc mà phụ thuộc đã xo
   assert.equal(res.room.agents.find((a) => a.roleId === 'video').currentTaskId, mergeTask.id);
 });
 
+test('28. MuseLaneModule: làm sạch token/credentials/JSON nhạy cảm trong console, lastError và muse:event nhưng giữ mã lỗi', () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  const listeners = {};
+  const sentEvents = [];
+  const warnings = [];
+  const origWarn = console.warn;
+
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return {
+        app: { getPath: () => os.tmpdir() },
+        BrowserWindow: function () {},
+        session: { fromPartition: () => ({}) }
+      };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  console.warn = (...args) => warnings.push(args.map(String).join(' '));
+
+  try {
+    const { outFile, tmpDir } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'museRedact28');
+    try {
+      const { MuseLaneModule } = require(outFile);
+      const mod = new MuseLaneModule();
+      mod.init({
+        resolve: (k) => {
+          if (k === 'proxyModule') return { applyToSession: async () => {}, getProxy: () => ({}) };
+          if (k === 'ffmpegModule') return { write: () => {} };
+          if (k === 'bus') return { emit: (_evt, msg) => sentEvents.push(msg) };
+          return {};
+        },
+        register: () => {}
+      });
+
+      const fakeWin = {
+        isDestroyed: () => false,
+        webContents: {
+          on: (evt, fn) => { listeners[evt] = fn; },
+          getURL: () => 'https://fakeuser:fakepass@muse.ai/auth?access_token=fake_url_tok_111#id_token=fake_frag_222'
+        }
+      };
+      mod.attachWindowDiagnostics('lane-1', fakeWin);
+
+      const secrets = [
+        'fake_bearer_secret_98765',
+        'fakeuser',
+        'fakepass',
+        'fake_url_tok_111',
+        'fake_frag_222',
+        'fake-api-key-444',
+        'fake_rt_555',
+        'fake_cookie_666',
+        'fake_sess_777',
+        'fake_multiline_888'
+      ];
+
+      // 1. did-fail-load với URL có user:pass + query + fragment và câu lỗi chứa Bearer
+      listeners['did-fail-load'](
+        {},
+        -105,
+        'ERR_NAME_NOT_RESOLVED Authorization: Bearer fake_bearer_secret_98765',
+        'https://fakeuser:fakepass@muse.ai/callback?access_token=fake_url_tok_111#id_token=fake_frag_222',
+        true
+      );
+
+      // 2. console-message với JSON nhạy cảm & thông báo nhiều dòng > 300 ký tự có token ở cuối
+      listeners['console-message'](
+        {},
+        3,
+        '{"apiKey":"fake-api-key-444","refresh_token":"fake_rt_555","cookie":"sid=fake_cookie_666","session":"fake_sess_777","errorCode":-105,"headers":{"auth":"x"}}',
+        42,
+        'https://fakeuser:fakepass@muse.ai/app.js?token=fake_url_tok_111'
+      );
+      listeners['console-message'](
+        {},
+        2,
+        `${'Dòng log dài mô tả lỗi kết nối\n'.repeat(15)}token=fake_multiline_888`,
+        99,
+        'https://muse.ai/chunk.js'
+      );
+
+      // 3. Kiểm tra toàn bộ console.warn, lastError và muse:event không chứa secret gốc
+      const state = mod.getAccountsState();
+      const acc1 = state.accounts.find((a) => a.id === 'lane-1');
+      const allMuseEvents = sentEvents.filter((e) => e.channel === 'muse:event');
+      const dump = JSON.stringify({ warnings, lastError: acc1?.lastError, allMuseEvents });
+
+      for (const s of secrets) {
+        assert.equal(dump.includes(s), false, `Không được để lộ giá trị nhạy cảm: ${s}`);
+      }
+      assert.ok(acc1?.lastError?.includes('-105'), 'Phải giữ lại mã lỗi -105 trong lastError');
+      assert.ok(acc1?.lastError?.includes('ERR_NAME_NOT_RESOLVED'), 'Phải giữ lại mã lỗi ERR_NAME_NOT_RESOLVED');
+      assert.ok(acc1?.lastError?.includes('muse.ai'), 'Phải giữ lại tên miền muse.ai để chẩn đoán');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  } finally {
+    console.warn = origWarn;
+    Module._load = origLoad;
+  }
+});
+
 

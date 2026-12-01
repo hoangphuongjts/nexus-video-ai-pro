@@ -920,6 +920,13 @@ export class MuseLaneModule implements AppModule {
   }
 
   private emitToRenderer(channel: string, payload: unknown): void {
+    if (channel === 'muse:event' && payload && typeof payload === 'object') {
+      const p = { ...(payload as Record<string, any>) };
+      if (typeof p.error === 'string') p.error = this.redactText(p.error);
+      if (typeof p.url === 'string') p.url = this.redactUrl(p.url);
+      this.bus.emit('renderer:send', { channel, payload: p });
+      return;
+    }
     this.bus.emit('renderer:send', { channel, payload });
   }
 
@@ -981,7 +988,7 @@ export class MuseLaneModule implements AppModule {
         enabled,
         maxConcurrent: patch.maxConcurrent === undefined ? a.maxConcurrent : patch.maxConcurrent,
         status,
-        lastError: patch.lastError !== undefined ? patch.lastError : a.lastError
+        lastError: this.redactText(patch.lastError !== undefined ? patch.lastError : (a.lastError || '')) || undefined
       };
     });
     if (!found) return { ok: false, error: 'Không tìm thấy tài khoản' };
@@ -1098,21 +1105,56 @@ export class MuseLaneModule implements AppModule {
   }
 
   private redactUrl(rawUrl: string): string {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return '';
     try {
-      const u = new URL(rawUrl);
-      u.searchParams.forEach((_v, k) => {
-        if (/token|auth|code|key|secret|session|sig/i.test(k)) u.searchParams.set(k, '***');
-      });
-      return u.toString().replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
+      const u = new URL(raw);
+      const hadSensitiveParts = Boolean(u.username || u.password || u.search || u.hash);
+      u.username = '';
+      u.password = '';
+      u.search = '';
+      u.hash = '';
+      const clean = u.toString().replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
+      return hadSensitiveParts ? `${clean} [redacted]` : clean;
     } catch {
-      return String(rawUrl || '').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
+      return raw
+        .replace(/([a-z][a-z0-9+.-]*:\/\/)[^@\s/]+@/gi, '$1')
+        .replace(/[?#][^\s"'<>]*/g, ' [redacted]')
+        .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
     }
   }
 
   private redactText(text: string): string {
-    return String(text || '')
-      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***')
-      .slice(0, 300);
+    const raw = String(text || '');
+    if (!raw) return '';
+    let sanitized = raw
+      // 1. Làm sạch mọi URL nhúng trong văn bản trước (bỏ user:pass, query, fragment)
+      .replace(/https?:\/\/[^\s"'<>`]+/gi, (m) => this.redactUrl(m))
+      // 2. Che Authorization headers & Bearer/Basic tokens
+      .replace(/(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)[^\s"',;}\]]+/gi, '$1***')
+      .replace(/\b(bearer|basic)\s+[A-Za-z0-9\-._~+/=]{8,}/gi, '$1 ***')
+      // 3. Che JSON key-value nhạy cảm ("token": "...", "apiKey": "...", ...)
+      .replace(
+        /("(?:access_?token|refresh_?token|id_?token|auth_?token|token|api_?key|secret|client_?secret|password|passwd|cookie|set-cookie|session(?:_?id)?|sid|authorization|auth)"\s*:\s*)"[^"]*"/gi,
+        '$1"***"'
+      )
+      // 4. Che plain key=value / key: value (cookie, token, session, api_key, secret...)
+      .replace(
+        /\b(access_?token|refresh_?token|id_?token|auth_?token|token|api_?key|apikey|secret|client_?secret|password|passwd|set-cookie|cookie|session(?:_?id)?|sid)\b(\s*[:=]\s*)([^\s,;}\]"']+)/gi,
+        '$1$2***'
+      )
+      // 5. Che JWT hoặc email
+      .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g, '***')
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
+
+    // Nếu là payload JSON/đa dòng phức tạp có dấu hiệu chưa làm sạch hết, chỉ giữ tóm tắt có cấu trúc
+    if (sanitized.includes('{') && sanitized.includes('}') && /\b(headers|cookies|credentials)\b/i.test(sanitized)) {
+      const codeMatch = sanitized.match(/(?:errorCode|code|status)\s*[:=]\s*(-?\d+|[A-Z0-9_]+)/i);
+      return codeMatch
+        ? `[structured-redacted code=${codeMatch[1]}]`
+        : '[structured-redacted]';
+    }
+    return sanitized.slice(0, 300);
   }
 
   private attachWindowDiagnostics(laneId: string, win: BrowserWindow): void {
@@ -1123,7 +1165,8 @@ export class MuseLaneModule implements AppModule {
     wc.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return; // -3 is ERR_ABORTED (normal redirect)
       const safeUrl = this.redactUrl(validatedURL);
-      const msg = `Lỗi tải trang Muse (${errorCode}: ${errorDescription}) tại ${safeUrl}`;
+      const safeDesc = this.redactText(errorDescription || '');
+      const msg = `Lỗi tải trang Muse (${errorCode}: ${safeDesc}) tại ${safeUrl}`;
       console.warn(`[Muse ${laneId}] ${msg}`);
       this.updateAccount(accountId, { status: 'error', lastError: msg });
       this.emitToRenderer('muse:event', { laneId, type: 'page_error', error: msg, url: safeUrl });
@@ -1175,7 +1218,7 @@ export class MuseLaneModule implements AppModule {
     await this.ensure(laneId);
     const lane = this.lanes.get(laneId);
     if (lane && !lane.win.isDestroyed()) {
-      this.emitToRenderer('muse:event', { laneId, type: 'ready', url: lane.win.webContents.getURL() });
+      this.emitToRenderer('muse:event', { laneId, type: 'ready', url: this.redactUrl(lane.win.webContents.getURL()) });
     }
     return { ok: true, laneId };
   }
@@ -1253,7 +1296,7 @@ export class MuseLaneModule implements AppModule {
         result.push({
           laneId,
           visible: lane.win.isVisible(),
-          url: lane.win.webContents.getURL(),
+          url: this.redactUrl(lane.win.webContents.getURL()),
           activeSlots: Array.from(lane.slots)
         });
       }

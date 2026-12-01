@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **01/12/2026 (chiều) · Sửa làm sạch log Muse & kiểm thử hồi quy.** Thống nhất làm sạch token/credentials/cookie/JSON nhạy cảm trước khi cắt độ dài trong `MuseLaneModule.ts` (`console`, `lastError`, `muse:event`), bổ sung Test 28 (`38/38` pass, `typecheck` & `build` đạt). Ca A/B trên phiên Muse thật và xuất MP4 2 giọng Việt qua CIT (`127.0.0.1:8001`) còn chờ mở phiên/dịch vụ trong desktop Windows. Xem [biên bản cập nhật](sua-loi-p0-20261130.md#cập-nhật-sửa-log-muse--rà-kiểm-chứng--01122026-chiều).
+
 - **01/12/2026 (tiếp) · Chẩn đoán Muse, DOM guard & xuất MP4 2 giọng SAPI.** Bổ sung log chẩn đoán tải trang/blank-screen trong `MuseLaneModule.ts`, khóa an toàn `matchRunForImage` không leo qua `BODY`/`MAIN`/cha bọc `form` (`museImageAttribution.ts`, `preload-muse.ts`). Xác minh SAPI thật (`David` & `Zira`) và xuất MP4 2 giọng `1080x1920` dài `6s` qua `ffmpegPipeline`. Nhận ảnh tự động Muse thật, `CIT Voice Studio` (`8001`), `VieNeu` (`8000`) và `agentChat` OpenAI còn chờ anh mở dịch vụ/đăng nhập trong giao diện dev. Xem [biên bản kiểm chứng Windows](sua-loi-p0-20261130.md#cập-nhật-kiểm-chứng-windows-dev--01122026-tiếp-theo).
 
 - **01/12/2026 · Kiểm chứng Windows dev trên nhánh nghiệm thu.** Typecheck, 37/37 test và build đạt sau khi sửa vòng canh job ảnh. Đã mở được Phòng Marketing ba vùng. Nhận ảnh Muse tự động, agentChat thật và giọng CIT thật còn chờ nghiệm thu. Xem [biên bản kiểm chứng Windows](sua-loi-p0-20261130.md#kiểm-chứng-windows-dev--01122026).
