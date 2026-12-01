@@ -2577,41 +2577,54 @@ test('28. MuseLaneModule: làm sạch token/credentials/JSON nhạy cảm trong 
         'fake_bearer_secret_98765',
         'fakeuser',
         'fakepass',
+        'fake_path_token_999',
         'fake_url_tok_111',
         'fake_frag_222',
         'fake-api-key-444',
         'fake_rt_555',
         'fake_cookie_666',
+        'fake_cookie_pair2_667',
+        'fake_setcookie_668',
+        'fake_setcookie_pair2_669',
+        'fake_json_cookie_670',
+        'fake_json_setcookie_671',
         'fake_sess_777',
         'fake_multiline_888'
       ];
 
-      // 1. did-fail-load với URL có user:pass + query + fragment và câu lỗi chứa Bearer
+      // 1. did-fail-load với URL có user:pass + token trong đường dẫn + query + fragment và câu lỗi chứa Bearer
       listeners['did-fail-load'](
         {},
         -105,
         'ERR_NAME_NOT_RESOLVED Authorization: Bearer fake_bearer_secret_98765',
-        'https://fakeuser:fakepass@muse.ai/callback?access_token=fake_url_tok_111#id_token=fake_frag_222',
+        'https://fakeuser:fakepass@muse.ai/oauth/fake_path_token_999/callback?access_token=fake_url_tok_111#id_token=fake_frag_222',
         true
       );
 
-      // 2. console-message với JSON nhạy cảm & thông báo nhiều dòng > 300 ký tự có token ở cuối
+      // 2. console-message với Cookie/Set-Cookie nhiều cặp, nhiều header và dạng JSON
       listeners['console-message'](
         {},
         3,
-        '{"apiKey":"fake-api-key-444","refresh_token":"fake_rt_555","cookie":"sid=fake_cookie_666","session":"fake_sess_777","errorCode":-105,"headers":{"auth":"x"}}',
+        'Cookie: sid=fake_cookie_666; csrf=fake_cookie_pair2_667\nSet-Cookie: s1=fake_setcookie_668; Path=/; HttpOnly\nSet-Cookie: s2=fake_setcookie_pair2_669; Secure',
+        41,
+        'https://fakeuser:fakepass@muse.ai/oauth/fake_path_token_999/app.js?token=fake_url_tok_111'
+      );
+      listeners['console-message'](
+        {},
+        3,
+        '{"apiKey":"fake-api-key-444","refresh_token":"fake_rt_555","Cookie":"a=fake_json_cookie_670; b=2","Set-Cookie":["c=fake_json_setcookie_671; Secure"],"session":"fake_sess_777","errorCode":-105,"headers":{"auth":"x"}}',
         42,
-        'https://fakeuser:fakepass@muse.ai/app.js?token=fake_url_tok_111'
+        'https://fakeuser:fakepass@muse.ai/oauth/fake_path_token_999/app.js?token=fake_url_tok_111'
       );
       listeners['console-message'](
         {},
         2,
         `${'Dòng log dài mô tả lỗi kết nối\n'.repeat(15)}token=fake_multiline_888`,
         99,
-        'https://muse.ai/chunk.js'
+        'https://muse.ai/oauth/fake_path_token_999/chunk.js'
       );
 
-      // 3. Kiểm tra toàn bộ console.warn, lastError và muse:event không chứa secret gốc
+      // 3. Kiểm tra toàn bộ console.warn, lastError và muse:event không chứa secret gốc hay path URL
       const state = mod.getAccountsState();
       const acc1 = state.accounts.find((a) => a.id === 'lane-1');
       const allMuseEvents = sentEvents.filter((e) => e.channel === 'muse:event');
@@ -2620,9 +2633,11 @@ test('28. MuseLaneModule: làm sạch token/credentials/JSON nhạy cảm trong 
       for (const s of secrets) {
         assert.equal(dump.includes(s), false, `Không được để lộ giá trị nhạy cảm: ${s}`);
       }
+      assert.equal(dump.includes('/callback'), false, 'URL chẩn đoán không được giữ đường dẫn /callback');
+      assert.equal(dump.includes('/chunk.js'), false, 'URL chẩn đoán không được giữ đường dẫn /chunk.js');
       assert.ok(acc1?.lastError?.includes('-105'), 'Phải giữ lại mã lỗi -105 trong lastError');
       assert.ok(acc1?.lastError?.includes('ERR_NAME_NOT_RESOLVED'), 'Phải giữ lại mã lỗi ERR_NAME_NOT_RESOLVED');
-      assert.ok(acc1?.lastError?.includes('muse.ai'), 'Phải giữ lại tên miền muse.ai để chẩn đoán');
+      assert.ok(acc1?.lastError?.includes('https://muse.ai'), 'Phải giữ lại giao thức + tên miền https://muse.ai để chẩn đoán');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

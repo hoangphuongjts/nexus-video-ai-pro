@@ -1109,17 +1109,18 @@ export class MuseLaneModule implements AppModule {
     if (!raw) return '';
     try {
       const u = new URL(raw);
-      const hadSensitiveParts = Boolean(u.username || u.password || u.search || u.hash);
-      u.username = '';
-      u.password = '';
-      u.search = '';
-      u.hash = '';
-      const clean = u.toString().replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
-      return hadSensitiveParts ? `${clean} [redacted]` : clean;
+      if (u.origin && u.origin !== 'null') {
+        return u.origin.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
+      }
+      if (u.protocol && u.host) {
+        return `${u.protocol}//${u.host}`.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
+      }
+      return u.protocol || '[url-redacted]';
     } catch {
+      const m = raw.match(/^([a-z][a-z0-9+.-]*:\/\/)(?:[^@\s/]+@)?([^/?#\s]+)/i);
+      if (m) return `${m[1]}${m[2]}`;
       return raw
-        .replace(/([a-z][a-z0-9+.-]*:\/\/)[^@\s/]+@/gi, '$1')
-        .replace(/[?#][^\s"'<>]*/g, ' [redacted]')
+        .replace(/[?#][^\s"'<>]*/g, '')
         .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
     }
   }
@@ -1128,31 +1129,39 @@ export class MuseLaneModule implements AppModule {
     const raw = String(text || '');
     if (!raw) return '';
     let sanitized = raw
-      // 1. Làm sạch mọi URL nhúng trong văn bản trước (bỏ user:pass, query, fragment)
-      .replace(/https?:\/\/[^\s"'<>`]+/gi, (m) => this.redactUrl(m))
-      // 2. Che Authorization headers & Bearer/Basic tokens
+      // 1. URL trong văn bản: chỉ giữ giao thức + tên máy chủ (bỏ credentials, path, query, fragment)
+      .replace(/(?:https?|wss?):\/\/[^\s"'<>`]+/gi, (m) => this.redactUrl(m))
+      // 2. Che JSON Cookie / Set-Cookie dạng mảng hoặc chuỗi (kể cả nhiều cặp)
+      .replace(/("(?:set-cookie|cookie)"\s*:\s*)\[[^\]]*\]/gi, '$1["***"]')
+      .replace(/("(?:set-cookie|cookie)"\s*:\s*)"[^"]*"/gi, '$1"***"')
+      // 3. Che Cookie / Set-Cookie nhiều cặp trên một dòng hoặc nhiều header
+      .replace(/\b(set-cookie|cookie)\b(\s*[:=]\s*)([^\r\n}\]]+)/gi, '$1$2***')
+      // 4. Che Authorization headers & Bearer/Basic tokens
       .replace(/(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)[^\s"',;}\]]+/gi, '$1***')
       .replace(/\b(bearer|basic)\s+[A-Za-z0-9\-._~+/=]{8,}/gi, '$1 ***')
-      // 3. Che JSON key-value nhạy cảm ("token": "...", "apiKey": "...", ...)
+      // 5. Che JSON key-value nhạy cảm ("token": "...", "apiKey": "...", ...)
       .replace(
-        /("(?:access_?token|refresh_?token|id_?token|auth_?token|token|api_?key|secret|client_?secret|password|passwd|cookie|set-cookie|session(?:_?id)?|sid|authorization|auth)"\s*:\s*)"[^"]*"/gi,
+        /("(?:access_?token|refresh_?token|id_?token|auth_?token|token|api_?key|apikey|secret|client_?secret|password|passwd|session(?:_?id)?|sid|authorization|auth)"\s*:\s*)"[^"]*"/gi,
         '$1"***"'
       )
-      // 4. Che plain key=value / key: value (cookie, token, session, api_key, secret...)
+      // 6. Che plain key=value / key: value
       .replace(
-        /\b(access_?token|refresh_?token|id_?token|auth_?token|token|api_?key|apikey|secret|client_?secret|password|passwd|set-cookie|cookie|session(?:_?id)?|sid)\b(\s*[:=]\s*)([^\s,;}\]"']+)/gi,
+        /\b(access_?token|refresh_?token|id_?token|auth_?token|token|api_?key|apikey|secret|client_?secret|password|passwd|session(?:_?id)?|sid)\b(\s*[:=]\s*)([^\s,;}\]"']+)/gi,
         '$1$2***'
       )
-      // 5. Che JWT hoặc email
+      // 7. Che JWT hoặc email
       .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g, '***')
       .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
 
-    // Nếu là payload JSON/đa dòng phức tạp có dấu hiệu chưa làm sạch hết, chỉ giữ tóm tắt có cấu trúc
+    // Nếu là payload JSON/đa dòng phức tạp có dấu hiệu chưa làm sạch đáng tin cậy, chỉ giữ metadata chẩn đoán
     if (sanitized.includes('{') && sanitized.includes('}') && /\b(headers|cookies|credentials)\b/i.test(sanitized)) {
       const codeMatch = sanitized.match(/(?:errorCode|code|status)\s*[:=]\s*(-?\d+|[A-Z0-9_]+)/i);
-      return codeMatch
-        ? `[structured-redacted code=${codeMatch[1]}]`
-        : '[structured-redacted]';
+      const hostMatch = sanitized.match(/https?:\/\/([^/\s"']+)/i);
+      const parts = [
+        codeMatch ? `code=${codeMatch[1]}` : '',
+        hostMatch ? `host=${hostMatch[1]}` : ''
+      ].filter(Boolean);
+      return parts.length > 0 ? `[structured-redacted ${parts.join(' ')}]` : '[structured-redacted]';
     }
     return sanitized.slice(0, 300);
   }
