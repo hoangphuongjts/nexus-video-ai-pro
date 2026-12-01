@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Upload, Plus, Trash2, Lock, Unlock, Sparkles } from 'lucide-react';
 import { useApp, type CharacterRef } from '../core/AppContext';
 import { resolveCastIds } from '../../shared/projectState';
@@ -66,13 +66,53 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
   const [ideaInput, setIdeaInput] = useState('');
   const [draftChar, setDraftChar] = useState<CharacterRef | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
-
-  if (!open) return null;
+  // Bản nháp sửa nhân vật: sửa trong form chỉ đổi bản nháp, chỉ khi bấm
+  // "Lưu nhân vật" (hoặc "Xong") mới ghi vào thư viện — giống form Vanzo.
+  // Trước đây mọi ô nhập gọi updateChar → setCharacters ngay, không có nút
+  // lưu, người dùng không biết đã lưu hay chưa.
+  const [editDraft, setEditDraft] = useState<CharacterRef | null>(null);
 
   const filteredChars = characters.filter(
     (c) => !search.trim() || c.name.toLowerCase().includes(search.toLowerCase()) || c.appearance.toLowerCase().includes(search.toLowerCase())
   );
   const current = characters.find((c) => c.id === editingId) || filteredChars[0] || characters[0];
+  const shown = editDraft ?? current;
+  const isDirty = !!editDraft && !!current && JSON.stringify(editDraft) !== JSON.stringify(current);
+
+  useEffect(() => {
+    setEditDraft(current || null);
+  }, [editingId, current]);
+
+  if (!open) return null;
+
+  const patchDraft = (patch: Partial<CharacterRef>) => {
+    const base = editDraft ?? current;
+    if (base) setEditDraft({ ...base, ...patch });
+  };
+
+  const handleSaveCharacter = () => {
+    if (!editDraft) return;
+    if (!editDraft.name.trim()) {
+      addLog('Vui lòng nhập tên nhân vật trước khi lưu.', 'warning');
+      return;
+    }
+    const saved = { ...editDraft, name: editDraft.name.trim() };
+    setCharacters(characters.map((c) => (c.id === saved.id ? saved : c)));
+    setEditDraft(saved);
+    addLog(`Đã lưu nhân vật "${saved.name}" (Seed ${saved.seed}).`);
+  };
+
+  const handleSaveAndClose = () => {
+    if (editDraft && current && isDirty && editDraft.name.trim()) {
+      const saved = { ...editDraft, name: editDraft.name.trim() };
+      setCharacters(characters.map((c) => (c.id === saved.id ? saved : c)));
+    }
+    onClose();
+  };
+
+  const handleRevertDraft = () => {
+    if (current) setEditDraft(current);
+  };
 
   const handleGenerateFromIdea = () => {
     if (!ideaInput.trim()) {
@@ -93,10 +133,22 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
     addLog(`Đã lưu hồ sơ nhân vật "${draftChar.name}" (Seed ${draftChar.seed}) — chưa tạo ảnh chân dung.`);
   };
 
-  const updateChar = (id: string, patch: Partial<CharacterRef>) => {
-    setCharacters(characters.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+  const handleUploadFaces = async (id: string, files: FileList | null) => {
+    if (!files || !files.length) return;
+    const base = (editDraft && editDraft.id === id ? editDraft : null) || characters.find((c) => c.id === id);
+    if (!base) return;
+    const readFile = (f: File) =>
+      new Promise<string>((resolve) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result || ''));
+        r.onerror = () => resolve('');
+        r.readAsDataURL(f);
+      });
+    const newUrls = (await Promise.all(Array.from(files).slice(0, 5).map(readFile))).filter(Boolean);
+    if (newUrls.length) {
+      setEditDraft({ ...base, faceImages: [...(base.faceImages || []), ...newUrls].slice(0, 5) });
+    }
   };
-
   const handleAdd = () => {
     const c: CharacterRef = {
       id: `char-${Date.now()}`,
@@ -115,23 +167,6 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
     };
     setCharacters([...characters, c]);
     setEditingId(c.id);
-  };
-
-  const handleUploadFaces = async (id: string, files: FileList | null) => {
-    if (!files || !files.length) return;
-    const target = characters.find((c) => c.id === id);
-    if (!target) return;
-    const readFile = (f: File) =>
-      new Promise<string>((resolve) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result || ''));
-        r.onerror = () => resolve('');
-        r.readAsDataURL(f);
-      });
-    const newUrls = (await Promise.all(Array.from(files).slice(0, 5).map(readFile))).filter(Boolean);
-    if (newUrls.length) {
-      updateChar(id, { faceImages: [...(target.faceImages || []), ...newUrls].slice(0, 5) });
-    }
   };
 
   const handleDeleteChar = (charId: string) => {
@@ -156,7 +191,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={handleSaveAndClose}>
       <div className="modal-card" style={{ width: 820 }} onClick={(e) => e.stopPropagation()}>
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
           <div style={{ fontSize: 15, fontWeight: 800, color: '#facc15' }}>THƯ VIỆN NHÂN VẬT ({characters.length})</div>
@@ -169,7 +204,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
           />
           <div className="row">
             <button className="btn btn-ruby" onClick={handleAdd}><Plus size={14} /> Thêm nhân vật</button>
-            <button className="btn" style={{ padding: 4 }} onClick={onClose}><X size={15} /></button>
+            <button className="btn" style={{ padding: 4 }} onClick={handleSaveAndClose}><X size={15} /></button>
           </div>
         </div>
 
@@ -231,16 +266,16 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
           })}
         </div>
 
-        {current && (
+        {shown && (
           <div className="grid-2" style={{ gap: 18 }}>
             <div>
               <label className="label">ẢNH KHUÔN MẶT (1–5 ẢNH, GÓC KHÁC NHAU GIÚP GIỮ MẶT TỐT HƠN)</label>
               <div className="row" style={{ marginBottom: 10 }}>
-                {(current.faceImages || []).map((img, i) => (
+                {(shown.faceImages || []).map((img, i) => (
                   <div key={i} style={{ position: 'relative' }}>
                     <img src={img} alt="face" style={{ width: 78, height: 78, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--border)' }} />
                     <button
-                      onClick={() => updateChar(current.id, { faceImages: (current.faceImages || []).filter((_, idx) => idx !== i) })}
+                      onClick={() => patchDraft({ faceImages: (shown.faceImages || []).filter((_, idx) => idx !== i) })}
                       style={{ position: 'absolute', top: -6, right: -6, width: 20, height: 20, borderRadius: '50%', border: 'none', background: 'var(--danger)', color: '#fff', cursor: 'pointer', fontSize: 11 }}
                       title="Gỡ ảnh này"
                     >
@@ -251,25 +286,25 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                 <label className="btn" style={{ width: 78, height: 78, flexDirection: 'column', justifyContent: 'center', cursor: 'pointer' }} title="Thêm 3–5 ảnh để giữ mặt: 1 chính diện, 1 nghiêng 3/4, 1 nghiêng hẳn, 1 toàn thân. Ảnh phải cùng người, cùng kiểu tóc, cùng độ tuổi. Quá 5 ảnh không giữ mặt tốt hơn.">
                   <Upload size={16} />
                   <span style={{ fontSize: 11 }}>Tải ảnh</span>
-                  <input type="file" accept="image/*" multiple hidden onChange={(e) => handleUploadFaces(current.id, e.target.files)} />
+                  <input type="file" accept="image/*" multiple hidden onChange={(e) => handleUploadFaces(shown.id, e.target.files)} />
                 </label>
               </div>
               <div className="row" style={{ marginBottom: 10 }}>
-                <button className={`btn ${current.faceLocked ? 'btn-warning' : ''}`} onClick={() => updateChar(current.id, { faceLocked: !current.faceLocked })}>
-                  {current.faceLocked ? <Lock size={13} /> : <Unlock size={13} />} Khóa khuôn mặt xuyên suốt
+                <button className={`btn ${shown.faceLocked ? 'btn-warning' : ''}`} onClick={() => patchDraft({ faceLocked: !shown.faceLocked })}>
+                  {shown.faceLocked ? <Lock size={13} /> : <Unlock size={13} />} Khóa khuôn mặt xuyên suốt
                 </button>
               </div>
               <label className="label">Face Seed cố định</label>
-              <input className="input" value={current.seed} onChange={(e) => updateChar(current.id, { seed: e.target.value })} />
+              <input className="input" value={shown.seed} onChange={(e) => patchDraft({ seed: e.target.value })} />
             </div>
 
             <div>
               <label className="label">TÊN GỌI</label>
-              <input className="input" style={{ marginBottom: 8 }} value={current.name} onChange={(e) => updateChar(current.id, { name: e.target.value })} />
+              <input className="input" style={{ marginBottom: 8 }} value={shown.name} onChange={(e) => patchDraft({ name: e.target.value })} />
               <div className="grid-2" style={{ marginBottom: 8 }}>
                 <div>
                   <label className="label">GIỚI TÍNH</label>
-                  <select className="select" value={current.gender} onChange={(e) => updateChar(current.id, { gender: e.target.value as any })}>
+                  <select className="select" value={shown.gender} onChange={(e) => patchDraft({ gender: e.target.value as any })}>
                     <option value="Nữ">Nữ</option>
                     <option value="Nam">Nam</option>
                     <option value="Khác">Khác</option>
@@ -277,13 +312,13 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                 </div>
                 <div>
                   <label className="label">ĐỘ TUỔI</label>
-                  <input className="input" value={current.age} onChange={(e) => updateChar(current.id, { age: e.target.value })} />
+                  <input className="input" value={shown.age} onChange={(e) => patchDraft({ age: e.target.value })} />
                 </div>
               </div>
               <div className="grid-2" style={{ marginBottom: 8 }}>
                 <div>
                   <label className="label">VÙNG MIỀN</label>
-                  <select className="select" value={current.region} onChange={(e) => updateChar(current.id, { region: e.target.value as any })}>
+                  <select className="select" value={shown.region} onChange={(e) => patchDraft({ region: e.target.value as any })}>
                     <option value="Miền Bắc (Hà Nội)">Miền Bắc (Hà Nội)</option>
                     <option value="Miền Nam (Sài Gòn)">Miền Nam (Sài Gòn)</option>
                     <option value="Miền Tây">Miền Tây</option>
@@ -291,34 +326,45 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                 </div>
                 <div>
                   <label className="label">GIỌNG</label>
-                  <input className="input" value={current.voice} onChange={(e) => updateChar(current.id, { voice: e.target.value })} />
+                  <input className="input" value={shown.voice} onChange={(e) => patchDraft({ voice: e.target.value })} />
                 </div>
               </div>
               <label className="label">TRANG PHỤC, PHONG CÁCH</label>
-              <input className="input" style={{ marginBottom: 12 }} value={current.appearance} onChange={(e) => updateChar(current.id, { appearance: e.target.value })} />
-              {deleteConfirmId === current.id && (
+              <input className="input" style={{ marginBottom: 12 }} value={shown.appearance} onChange={(e) => patchDraft({ appearance: e.target.value })} />
+              {deleteConfirmId === shown.id && (
                 <div style={{ fontSize: 12, color: '#facc15', marginBottom: 8 }}>
                   ⚠ Nhân vật này đang được dùng ở:{' '}
-                  {projects.filter((p) => resolveCastIds(p).includes(current.id)).map((p) => p.name).join(', ')}.
+                  {projects.filter((p) => resolveCastIds(p).includes(shown.id)).map((p) => p.name).join(', ')}.
                   Bấm Xóa lần nữa để gỡ nhân vật khỏi các dự án đó.
                 </div>
               )}
               <div className="row" style={{ justifyContent: 'flex-end' }}>
                 {characters.length > 1 && (
-                  <button className="btn btn-danger" onClick={() => handleDeleteChar(current.id)}>
-                    <Trash2 size={14} /> {deleteConfirmId === current.id ? 'Xác nhận xóa' : 'Xóa'}
+                  <button className="btn btn-danger" onClick={() => handleDeleteChar(shown.id)}>
+                    <Trash2 size={14} /> {deleteConfirmId === shown.id ? 'Xác nhận xóa' : 'Xóa'}
                   </button>
                 )}
-                {castCharacterIds.includes(current.id) ? (
-                  <button className="btn" onClick={() => removeCharacterFromCast(current.id)}>
+                {castCharacterIds.includes(shown.id) ? (
+                  <button className="btn" onClick={() => removeCharacterFromCast(shown.id)}>
                     Gỡ khỏi dàn ({activeProject.name})
                   </button>
                 ) : (
-                  <button className="btn btn-ruby" onClick={() => addCharacterToCast(current.id)}>
+                  <button className="btn btn-ruby" onClick={() => addCharacterToCast(shown.id)}>
                     Dùng trong dự án ({activeProject.name})
                   </button>
                 )}
-                <button className="btn btn-yellow" onClick={onClose}>
+                {isDirty && (
+                  <span style={{ marginRight: 'auto', fontSize: 12, color: '#facc15' }}>• Chưa lưu thay đổi</span>
+                )}
+                {isDirty && (
+                  <button className="btn" onClick={handleRevertDraft}>
+                    Hủy thay đổi
+                  </button>
+                )}
+                <button className="btn btn-yellow" onClick={handleSaveCharacter}>
+                  Lưu nhân vật
+                </button>
+                <button className="btn" onClick={handleSaveAndClose}>
                   Xong
                 </button>
               </div>
