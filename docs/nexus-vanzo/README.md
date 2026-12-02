@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · MP4 theo biến thể Làm nhanh.** Ghép phim xuất riêng theo sản phẩm và biến thể. Hai MP4 cùng caption riêng đã được kiểm tra trên Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Làm nhanh trong Studio.** Đầu vào theo dự án, ảnh tham chiếu theo sản phẩm và xác nhận hàng đợi theo mã. Đã bấm tạo bản nháp ở hai dự án trên Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Video mẫu trong Sao chép ý tưởng.** Studio lưu tệp mẫu, ghi chú và mốc cắt ước tính riêng theo dự án. Kiểm thử FFmpeg với hai MP4 cho kết quả khác nhau và dữ liệu còn sau nạp lại. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

@@ -9,6 +9,26 @@ interface MergeClip {
   dialogueLines?: SceneDialogueLine[];
 }
 
+export function getQuickMergeVariants(scenes: ProjectSceneLike[]) {
+  const groups = new Map<string, {
+    key: string; productTitle: string; variantIndex: number; sceneIds: string[]; ready: boolean;
+  }>();
+  for (const scene of scenes) {
+    const productTitle = scene.quickProductTitle?.trim();
+    const variantIndex = scene.quickVariantIndex;
+    if (!productTitle || typeof variantIndex !== 'number' || !Number.isInteger(variantIndex) || variantIndex < 1) continue;
+    const key = JSON.stringify([productTitle, variantIndex]);
+    const group = groups.get(key);
+    if (group) {
+      group.sceneIds.push(scene.id);
+      group.ready = group.ready && Boolean(scene.videoWorkName);
+    } else {
+      groups.set(key, { key, productTitle, variantIndex, sceneIds: [scene.id], ready: Boolean(scene.videoWorkName) });
+    }
+  }
+  return [...groups.values()];
+}
+
 export function getMergeClipSelection(
   scenes: ProjectSceneLike[],
   capturedClips: CapturedProjectClip[],

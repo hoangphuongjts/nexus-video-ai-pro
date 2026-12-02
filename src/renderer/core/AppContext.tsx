@@ -226,6 +226,8 @@ export interface ProjectData {
   capturedClips: CapturedProjectClip[];
   quickProducts: QuickProduct[];
   quickDraft?: { productLines: string; variants: number };
+  quickMergeVariantKey?: string;
+  quickMergeContent?: Record<string, Partial<Pick<MergeConfig, 'manualVoiceFile' | 'manualVoiceMediaId' | 'caption' | 'coverImageUrl' | 'endCardText'>>>;
   quickJobs: QuickJob[];
   cloneSampleVideo: {
     name: string;
@@ -242,6 +244,7 @@ export interface ProjectData {
 export interface CompletedVideoItem {
   id: string;
   projectId?: string;
+  mergeVariantKey?: string;
   captionPath?: string;
   coverPath?: string;
   title: string;

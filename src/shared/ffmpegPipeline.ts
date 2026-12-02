@@ -222,13 +222,12 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
 
   const targetLufs = opts.audioProfile === 'whiteboard' ? -16 : -14;
 
-  if (audioStreams.length === 1) {
-    filterParts.push(`${audioStreams[0]}loudnorm=I=${targetLufs}:TP=-1.5:LRA=11[aout]`);
-  } else {
-    filterParts.push(
-      `${audioStreams.join('')}amix=inputs=${audioStreams.length}:duration=first:normalize=0,loudnorm=I=${targetLufs}:TP=-1.5:LRA=11[aout]`
-    );
-  }
+  // loudnorm can output non-finite samples on silence shorter than its three-second window.
+  // Pad the analysis input only; the output's -t still follows the actual video duration.
+  const loudnorm = (totalDurationSec < 3.1 ? 'apad=whole_dur=3.1,' : '') + `loudnorm=I=${targetLufs}:TP=-1.5:LRA=11`;
+  const audioInput = audioStreams.length === 1 ? audioStreams[0]
+    : `${audioStreams.join('')}amix=inputs=${audioStreams.length}:duration=first:normalize=0,`;
+  filterParts.push(`${audioInput}${loudnorm}[aout]`);
 
   args.push(
     '-filter_complex',

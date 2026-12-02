@@ -2759,7 +2759,7 @@ test('29. Tự động tạo Studio: chờ duyệt, nối bước theo từng d�
 test('30. Ghép phim chỉ lấy clip đúng cảnh và clip bổ sung đã chọn', () => {
   const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/mergeClipSelection.ts', 'mergeClipSelection');
   try {
-    const { getMergeClipSelection } = require(outFile);
+    const { getMergeClipSelection, getQuickMergeVariants } = require(outFile);
     const firstScene = { id: 'a', index: 2, videoWorkName: 'current.mp4', dialogue: 'Lời thoại', muteOnMerge: true };
     const scenes = [firstScene, { id: 'b', index: 1, videoWorkName: 'next.mp4' }, { id: 'c', index: 3 }];
     const captured = [
@@ -2778,6 +2778,20 @@ test('30. Ghép phim chỉ lấy clip đúng cảnh và clip bổ sung đã ch�
     assert.deepEqual(getMergeClipSelection(scenes, captured, undefined, ['a']).clips.map((clip) => clip.workName), ['next.mp4', 'imported.mp4']);
     assert.deepEqual(getMergeClipSelection(scenes, captured, ['a'], ['a']).clips.map((clip) => clip.workName), ['current.mp4']);
     assert.deepEqual(getMergeClipSelection(scenes, captured, []).clips, []);
+    const variants = [
+      { ...firstScene, quickProductTitle: 'Đèn A', quickVariantIndex: 1 },
+      { ...scenes[1], quickProductTitle: 'Đèn A', quickVariantIndex: 2, dialogue: 'Thoại B' },
+      { ...scenes[2], quickProductTitle: 'Đèn A', quickVariantIndex: 2 },
+      { id: 'd', index: 4, videoWorkName: 'extra-product.mp4', quickProductTitle: 'Quạt A', quickVariantIndex: 1 }
+    ];
+    const groups = getQuickMergeVariants(variants);
+    assert.equal(new Set(groups.map((group) => group.key)).size, 3);
+    assert.deepEqual(groups.map((group) => [group.sceneIds, group.ready]), [[['a'], true], [['b', 'c'], false], [['d'], true]]);
+    const firstVariant = getMergeClipSelection(variants, captured, groups[0].sceneIds, ['a']);
+    assert.deepEqual(firstVariant.clips.map((clip) => [clip.workName, clip.dialogue]), [['current.mp4', 'Lời thoại']]);
+    const secondVariant = getMergeClipSelection(variants, captured, groups[1].sceneIds);
+    assert.deepEqual(secondVariant.clips.map((clip) => [clip.workName, clip.dialogue]), [['next.mp4', 'Thoại B']]);
+    assert.deepEqual(secondVariant.missingScenes.map((scene) => scene.id), ['c']);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -2796,7 +2810,7 @@ test('31. Kiểm tra đầu vào Ghép phim và xuất MP4, caption, ảnh bìa 
   try {
     const { FfmpegModule } = require(outFile);
     const ffmpeg = new FfmpegModule();
-    ffmpeg.init({ resolve: () => ({}), register: () => {} });
+    ffmpeg.init({ resolve: () => ({ emit() {} }), register: () => {} });
     const source = 'video-test.mp4';
     const rendered = runFfmpeg(['-f', 'lavfi', '-i', 'color=black:s=64x96:d=0.2', '-c:v', 'libx264', source], ffmpeg.workDir);
     assert.equal(rendered.code, 0, rendered.stderr);
@@ -2804,6 +2818,25 @@ test('31. Kiểm tra đầu vào Ghép phim và xuất MP4, caption, ảnh bìa 
     const video = await probeMergeInput(ffmpeg, source, 'Cảnh 1', 'video');
     assert.equal(video.durationSec, 0.2);
     assert.equal(video.hasAudio, false);
+    const silenceSource = runFfmpeg([
+      '-i', source, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+      '-c:v', 'copy', '-c:a', 'aac', '-shortest', 'video-silent-track.mp4'
+    ], ffmpeg.workDir);
+    assert.equal(silenceSource.code, 0, silenceSource.stderr);
+    const pipeline = compileTsToTemp('src/shared/ffmpegPipeline.ts', 'FfmpegShortSilentClip');
+    try {
+      const { buildMergeFfmpegArgs } = require(pipeline.outFile);
+      for (const input of [{ workName: source, hasAudio: false }, { workName: 'video-silent-track.mp4', hasAudio: true }]) {
+        const outputWorkName = input.hasAudio ? 'export-silent-track.mp4' : 'export-no-track.mp4';
+        const { args } = buildMergeFfmpegArgs({ clips: [{ ...input, durationSec: 0.2 }], aspectRatio: '9:16', outputWorkName });
+        const result = await ffmpeg.run(args);
+        assert.equal(result.ok, true, result.error);
+        const actual = await probeMergeInput(ffmpeg, outputWorkName, 'MP4 biến thể thử', 'video');
+        assert.ok(Math.abs(actual.durationSec - 0.2) < 0.05, 'Đệm phân tích âm thanh không kéo dài MP4');
+      }
+    } finally {
+      fs.rmSync(pipeline.tmpDir, { recursive: true, force: true });
+    }
     await assert.rejects(probeMergeInput(ffmpeg, source, 'Giọng thoại thủ công', 'audio'), /Giọng thoại thủ công.*âm thanh/);
     await assert.rejects(probeMergeInput(ffmpeg, 'da-xoa.mp4', 'Cảnh 2', 'video'), /Cảnh 2.*Không tìm thấy/);
     const audioName = 'giong.wav';
