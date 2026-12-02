@@ -5,6 +5,7 @@ import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import UnassignedClipTray from './UnassignedClipTray';
 import MuseJobActions from './MuseJobActions';
 import { markUnacknowledgedQuickJobs } from '../../../shared/projectState';
+import { parseProductLine, pickProductTitle } from '../../../shared/quickProductLine';
 
 export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => void }) {
   const {
@@ -51,18 +52,42 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     : '';
 
   const handleReadLinks = async () => {
-    const urls = linksText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => /^https?:\/\//i.test(l));
     // Không giới hạn số link (quyết định 02/12/2026): Vanzo khóa tối đa 10 link,
     // Nexus đọc lần lượt bao nhiêu link cũng được, lỗi từng link báo từng link.
-    if (!urls.length) return addLog('Hãy dán ít nhất 1 link Shopee / TikTok Shop hợp lệ.', 'warning');
+    // Mỗi dòng có thể chứa cả tên/giá/hoa hồng + link (dạng affiliate) — tách URL
+    // ra khỏi dòng, giữ tên/giá làm dữ liệu dự phòng khi đọc link thất bại.
+    const lines = linksText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) return addLog('Hãy dán ít nhất 1 link Shopee / TikTok Shop hợp lệ.', 'warning');
+    const entries = lines.map(parseProductLine);
+    const withUrl = entries.filter((e) => e.url);
+    const withoutUrl = entries.filter((e) => !e.url);
+    // Dòng không có link: thêm làm sản phẩm nhập tay với tên/giá đã tách từ dòng.
+    for (const entry of withoutUrl) {
+      if (!entry.title && !entry.price) continue;
+      setProducts((prev) => [
+        ...prev,
+        {
+          id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          url: '',
+          title: entry.title || 'Sản phẩm',
+          price: entry.price,
+          description: '',
+          images: [],
+          selectedImages: [],
+          note: '',
+          commission: entry.commission
+        }
+      ]);
+    }
+    if (!withUrl.length) return;
 
     setReading(true);
-    for (const url of urls) {
-      addLog(`[Làm nhanh] Đang đọc link: ${url}`);
-      const res = await api.shopRead(url);
+    for (const entry of withUrl) {
+      addLog(`[Làm nhanh] Đang đọc link: ${entry.url}`);
+      const res = await api.shopRead(entry.url);
       if (res?.ok && res.product) {
         const p = res.product;
         setProducts((prev) => [
@@ -70,16 +95,34 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           {
             id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
             url: p.url,
-            title: p.title || 'Sản phẩm',
-            price: p.price || '',
+            title: pickProductTitle(p.title, entry.title),
+            price: p.price || entry.price,
             description: p.description || '',
             images: p.images || [],
             selectedImages: (p.images || []).slice(0, 5),
-            note: ''
+            note: '',
+            commission: entry.commission
           }
         ]);
       } else {
-        addLog(`[Làm nhanh] Lỗi đọc link ${url}: ${res?.error}`, 'error');
+        // Đọc link thất bại (vd link affiliate chưa hiện thông tin sản phẩm):
+        // giữ lại tên/giá đã tách từ dòng làm dữ liệu dự phòng, không bỏ sản phẩm.
+        // Người dùng thêm ảnh tay vào thẻ sản phẩm rồi vẫn tạo video được.
+        addLog(`[Làm nhanh] Lỗi đọc link ${entry.url}: ${res?.error} — giữ lại tên/giá từ dòng đã dán.`, 'error');
+        setProducts((prev) => [
+          ...prev,
+          {
+            id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            url: entry.url,
+            title: entry.title || 'Sản phẩm',
+            price: entry.price,
+            description: '',
+            images: [],
+            selectedImages: [],
+            note: '',
+            commission: entry.commission
+          }
+        ]);
       }
     }
     setReading(false);
@@ -117,7 +160,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             x.id === prod.id
               ? {
                   ...x,
-                  title: p.title || x.title,
+                  title: pickProductTitle(p.title, x.title),
                   price: p.price || x.price,
                   description: p.description || x.description,
                   images,
@@ -431,6 +474,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                 ) : null}
                 <button className="btn btn-danger" onClick={() => setProducts((p) => p.filter((x) => x.id !== prod.id))}><Trash2 size={13} /></button>
               </div>
+
+              {prod.commission ? (
+                <div style={{ fontSize: 11.5, color: '#4ade80', marginBottom: 8 }}>Hoa hồng: {prod.commission}</div>
+              ) : null}
 
               <div className="row" style={{ marginBottom: 10 }}>
                 {prod.images.map((img, i) => {

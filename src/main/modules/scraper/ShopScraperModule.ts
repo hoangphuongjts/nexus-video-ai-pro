@@ -99,6 +99,23 @@ export class ShopScraperModule implements AppModule {
       await new Promise((r) => setTimeout(r, 2500));
       if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
 
+      // Link affiliate Shopee (affiliate.shopee.vn) trả về trang SPA, không redirect
+      // HTTP về trang sản phẩm (đã kiểm chứng 02/12/2026: curl -L 0 redirect, về
+      // /shopee-affiliate-live-vn/index.html) — chờ thêm tối đa ~8s cho JS chuyển
+      // hướng về trang sản phẩm thật hoặc render xong giá trong DOM rồi mới đọc.
+      if (/affiliate\.shopee\.vn/i.test(url)) {
+        for (let i = 0; i < 8; i++) {
+          if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
+          const state = await win.webContents
+            .executeJavaScript(
+              `(() => ({ href: location.href, hasPrice: /(?:₫|đ|VND)\\s*[0-9.,]+|[0-9.,]+\\s*(?:₫|đ|VND)/i.test(document.body?.innerText || '') }))()`
+            )
+            .catch(() => ({ href: url, hasPrice: false }));
+          if (!/affiliate\.shopee\.vn/i.test(String(state.href)) || state.hasPrice) break;
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+
       const result = await win.webContents.executeJavaScript(`
         (() => {
           const href = location.href;
@@ -149,6 +166,13 @@ export class ShopScraperModule implements AppModule {
           captcha: true,
           error: 'Trang yêu cầu xác minh Captcha hoặc đăng nhập. Hãy hoàn tất trên cửa sổ trình duyệt vừa mở rồi thử lại.'
         };
+      }
+
+      // Trang tải xong mà không đọc được gì (vd trang affiliate chưa render xong
+      // hoặc yêu cầu đăng nhập Shopee): báo lỗi để phía giao diện giữ lại tên/giá
+      // đã tách từ dòng dán thay vì tạo sản phẩm trống.
+      if (!result.title && !result.price && result.images.length === 0) {
+        return { ok: false, error: 'Không đọc được thông tin sản phẩm từ link này (trang chưa hiện tên/giá/ảnh — có thể cần đăng nhập Shopee trước). Thông tin đã dán sẽ được giữ lại.' };
       }
 
       return { ok: true, product: result };
