@@ -57,6 +57,15 @@ test('1. FFmpeg real multi-clip render (9:16 & 16:9) preserves video length when
   // Create 32x32 PNG logo
   assert.equal(runFfmpeg(['-f', 'lavfi', '-i', 'color=c=yellow:s=32x32', '-frames:v', '1', 'logo.png'], workDir).code, 0);
 
+  const mediaDir = path.join(tmpDir, 'media dự án');
+  fs.mkdirSync(mediaDir);
+  const voiceInputPath = path.join(mediaDir, 'Giọng đọc.wav');
+  const logoInputPath = path.join(mediaDir, 'Logo cửa hàng.png');
+  const bgmInputPath = path.join(mediaDir, 'Nhạc nền.wav');
+  fs.copyFileSync(path.join(workDir, 'voice.wav'), voiceInputPath);
+  fs.copyFileSync(path.join(workDir, 'logo.png'), logoInputPath);
+  assert.equal(runFfmpeg(['-f', 'lavfi', '-i', 'sine=frequency=250:duration=1', bgmInputPath], workDir).code, 0);
+
   const srt = buildSrtContent([
     { startSec: 0.1, endSec: 1.9, text: 'Cảnh 1 giới thiệu sản phẩm' },
     { startSec: 2.1, endSec: 3.9, text: 'Cảnh 2 chốt đơn ngay' }
@@ -75,9 +84,12 @@ test('1. FFmpeg real multi-clip render (9:16 & 16:9) preserves video length when
       ],
       aspectRatio,
       playbackSpeed: 1,
-      voiceWorkName: 'voice.wav',
+      voiceWorkName: aspectRatio === '9:16' ? 'voice.wav' : 'missing-temp-voice.wav',
+      voiceInputPath: aspectRatio === '16:9' ? voiceInputPath : undefined,
+      bgmInputPath: aspectRatio === '16:9' ? bgmInputPath : undefined,
       trimSilence: false,
-      logoWorkName: 'logo.png',
+      logoWorkName: aspectRatio === '9:16' ? 'logo.png' : 'missing-temp-logo.png',
+      logoInputPath: aspectRatio === '16:9' ? logoInputPath : undefined,
       logoPos: 'top-right',
       srtFileName: 'subs.srt',
       subStyle: 'TikTok',
@@ -87,6 +99,9 @@ test('1. FFmpeg real multi-clip render (9:16 & 16:9) preserves video length when
       outputWorkName: outName
     });
 
+    if (aspectRatio === '16:9') {
+      for (const asset of [voiceInputPath, bgmInputPath, logoInputPath]) assert.ok(args.includes(asset));
+    }
     const mappedArgs = args.map((a) => (a.startsWith('@work/') ? path.join(workDir, a.slice(6)) : a));
     const runRes = runFfmpeg(mappedArgs, workDir);
     assert.equal(runRes.code, 0, `FFmpeg failed for ${aspectRatio}: ${runRes.stderr.slice(-500)}`);

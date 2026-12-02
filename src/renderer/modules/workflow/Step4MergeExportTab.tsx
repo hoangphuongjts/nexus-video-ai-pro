@@ -225,7 +225,6 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   const endCardText = mCfg.endCardText;
   const setEndCardText = (v: string) => patchMerge({ endCardText: v });
   const logoWorkName = mCfg.logoWorkName;
-  const setLogoWorkName = (v: string) => patchMerge({ logoWorkName: v });
   const logoPos = mCfg.logoPos;
   const setLogoPos = (v: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right') => patchMerge({ logoPos: v });
   const playbackSpeed = mCfg.playbackSpeed;
@@ -235,12 +234,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
 
   const [tiktokMusicUrl, setTiktokMusicUrl] = useState('');
   const bgm = { title: mCfg.bgmTitle, fileName: mCfg.bgmFileName, volume: mCfg.bgmVolume };
-  const setBgm = (updater: (p: { title: string; fileName: string; volume: number }) => { title: string; fileName: string; volume: number }) => {
-    const next = updater(bgm);
-    patchMerge({ bgmTitle: next.title, bgmFileName: next.fileName, bgmVolume: next.volume });
-  };
   const manualVoiceFile = mCfg.manualVoiceFile;
-  const setManualVoiceFile = (v: string) => patchMerge({ manualVoiceFile: v });
   const caption = mCfg.caption;
   const setCaption = (v: string) => patchMerge({ caption: v });
 
@@ -320,32 +314,35 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     }
   };
 
-  const handleUploadLogo = async (file?: File) => {
-    if (!file) return;
-    const b64 = await fileToBase64(file);
-    const workName = `logo-${Date.now()}.png`;
-    await api.ffmpeg.write(workName, b64);
-    setLogoWorkName(workName);
-    addLog(`Đã nạp logo shop: ${file.name}`);
+  const saveMergeAsset = async (kind: 'logo' | 'bgm' | 'voice', name: string, data: string) => {
+    const saved = await api.media.save(activeProject.id, kind, name, data);
+    if (!saved?.ok || !saved.mediaId) throw new Error('Không lưu được tệp vào dự án.');
+    return String(saved.mediaId);
   };
 
-  const handleUploadBgm = async (file?: File) => {
+  const handleUploadMergeAsset = async (kind: 'logo' | 'bgm' | 'voice', file?: File) => {
     if (!file) return;
-    const b64 = await fileToBase64(file);
-    const workName = `bgm-${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    await api.ffmpeg.write(workName, b64);
-    setBgm((p) => ({ ...p, title: file.name, fileName: workName }));
-    addLog(`Đã nạp nhạc nền: ${file.name}`);
+    try {
+      const mediaId = await saveMergeAsset(kind, file.name, await fileToBase64(file));
+      if (kind === 'logo') patchMerge({ logoWorkName: file.name, logoMediaId: mediaId });
+      if (kind === 'bgm') patchMerge({ bgmTitle: file.name, bgmFileName: file.name, bgmMediaId: mediaId });
+      if (kind === 'voice') patchMerge({ manualVoiceFile: file.name, manualVoiceMediaId: mediaId });
+      addLog(`Đã lưu tệp vào dự án: ${file.name}`);
+    } catch {
+      addLog(`Không nạp được tệp ${file.name}.`, 'error');
+    }
   };
 
   const handleFetchTiktokBgm = async () => {
     if (!tiktokMusicUrl.trim()) return;
-    const res = await api.shopMusic(tiktokMusicUrl.trim());
-    if (res?.ok && res.music) {
-      setBgm((p) => ({ ...p, title: res.music.title, fileName: res.music.fileName }));
+    try {
+      const res = await api.shopMusic(tiktokMusicUrl.trim());
+      if (!res?.ok || !res.music?.dataUrl) throw new Error(res?.error || 'Lỗi lấy nhạc TikTok');
+      const mediaId = await saveMergeAsset('bgm', res.music.fileName, res.music.dataUrl);
+      patchMerge({ bgmTitle: res.music.title, bgmFileName: res.music.fileName, bgmMediaId: mediaId });
       addLog(`Đã lấy nhạc TikTok: ${res.music.title}`);
-    } else {
-      addLog(res?.error || 'Lỗi lấy nhạc TikTok', 'error');
+    } catch (error) {
+      addLog(error instanceof Error ? error.message : 'Lỗi lấy nhạc TikTok', 'error');
     }
   };
 
@@ -447,9 +444,20 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         cursorSec += effDur;
       }
 
-      // Tạo giọng TTS (hỗ trợ nhiều giọng theo phân vai từng lượt thoại) hoặc dùng giọng thoại thủ công
-      if (voiceFile) await probeMergeInput(api.ffmpeg, voiceFile, 'Giọng thoại thủ công', 'audio');
-      if (bgm.fileName) await probeMergeInput(api.ffmpeg, bgm.fileName, 'Nhạc nền', 'audio');
+      const storedInput = async (mediaId: string | undefined, label: string) => {
+        if (!mediaId) return undefined;
+        const media = await api.media.resolve(mediaId);
+        if (!media?.exists || !media.path) throw new Error(`${label}: thiếu tệp đã lưu. Hãy nạp lại tệp.`);
+        return String(media.path);
+      };
+      const [voiceInputPath, bgmInputPath, logoInputPath] = await Promise.all([
+        storedInput(config.manualVoiceMediaId, 'Giọng thoại thủ công'),
+        storedInput(config.bgmMediaId, 'Nhạc nền'),
+        storedInput(config.logoMediaId, 'Logo')
+      ]);
+      const hasManualVoice = Boolean(voiceFile || voiceInputPath);
+      if (hasManualVoice) await probeMergeInput(api.ffmpeg, voiceFile, 'Giọng thoại thủ công', 'audio', voiceInputPath);
+      if (config.bgmFileName || bgmInputPath) await probeMergeInput(api.ffmpeg, config.bgmFileName, 'Nhạc nền', 'audio', bgmInputPath);
       const voiceStartMs = performance.now();
       const voiceSegments: VoiceSegmentSpec[] = [];
       const addVoiceLine = async (fileName: string, text: string, startSec: number, sceneEndSec: number, label: string) => {
@@ -468,7 +476,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         cues.push({ startSec, endSec, text });
         return endSec;
       };
-      if (!voiceFile && scriptCfg.hasDialogue) {
+      if (!hasManualVoice && scriptCfg.hasDialogue) {
         const ttsCfg = (await api.store.get('ttsCfg')) || {};
         const voiceLib: any[] = (await api.store.get('voiceLibrary')) || [];
         const loggedDialogueVoiceNotes = new Set<string>();
@@ -545,12 +553,15 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         aspectRatio: scriptCfg.aspectRatio,
         playbackSpeed: speedFactor,
         voiceWorkName: voiceSegments.length === 0 ? (voiceFile || undefined) : undefined,
+        voiceInputPath,
         voiceSegments: voiceSegments.length > 0 ? voiceSegments : undefined,
         trimSilence,
-        bgmWorkName: bgm.fileName || undefined,
-        bgmVolume: bgm.volume,
-        logoWorkName: logoWorkName || undefined,
-        logoPos,
+        bgmWorkName: config.bgmFileName || undefined,
+        bgmInputPath,
+        bgmVolume: config.bgmVolume,
+        logoWorkName: config.logoWorkName || undefined,
+        logoInputPath,
+        logoPos: config.logoPos,
         srtFileName,
         subStyle,
         subColor,
@@ -827,7 +838,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
           <div className="row" style={{ marginBottom: 10 }}>
             <label className="btn" style={{ cursor: 'pointer' }}>
               <Upload size={14} /> {logoWorkName ? 'Đổi Logo Shop' : 'Tải Logo Shop'}
-              <input type="file" accept="image/*" hidden onChange={(e) => handleUploadLogo(e.target.files?.[0])} />
+              <input type="file" accept="image/*" hidden onChange={(e) => void handleUploadMergeAsset('logo', e.target.files?.[0])} />
             </label>
             <select className="select" style={{ width: 170 }} value={logoPos} onChange={(e) => setLogoPos(e.target.value as any)}>
               <option value="top-left">Góc trên trái</option>
@@ -845,7 +856,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
           <div className="row" style={{ marginBottom: 10 }}>
             <label className="btn" style={{ cursor: 'pointer' }}>
               <Music size={14} /> Chọn nhạc MP3/M4A/WAV
-              <input type="file" accept="audio/*" hidden onChange={(e) => handleUploadBgm(e.target.files?.[0])} />
+              <input type="file" accept="audio/*" hidden onChange={(e) => void handleUploadMergeAsset('bgm', e.target.files?.[0])} />
             </label>
             {bgm.title && <span className="badge badge-green">{bgm.title}</span>}
           </div>
@@ -858,7 +869,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
               max={1}
               step={0.05}
               value={bgm.volume}
-              onChange={(e) => setBgm((p) => ({ ...p, volume: Number(e.target.value) }))}
+              onChange={(e) => patchMerge({ bgmVolume: Number(e.target.value) })}
             />
           </div>
 
@@ -885,15 +896,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
                 type="file"
                 accept="audio/*"
                 hidden
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (!f) return;
-                  const b64 = await fileToBase64(f);
-                  const wn = `manual-voice-${Date.now()}.mp3`;
-                  await api.ffmpeg.write(wn, b64);
-                  setManualVoiceFile(wn);
-                  addLog(`Đã nạp giọng thoại thủ công: ${f.name}`);
-                }}
+                onChange={(e) => void handleUploadMergeAsset('voice', e.target.files?.[0])}
               />
             </label>
             {manualVoiceFile && <span className="badge badge-indigo">Đã nạp giọng thoại</span>}

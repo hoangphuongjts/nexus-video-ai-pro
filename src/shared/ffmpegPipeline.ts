@@ -24,11 +24,14 @@ export interface MergePipelineOptions {
   aspectRatio: '9:16' | '16:9';
   playbackSpeed: number;
   voiceWorkName?: string;
+  voiceInputPath?: string;
   voiceSegments?: VoiceSegmentSpec[];
   trimSilence?: boolean;
   bgmWorkName?: string;
+  bgmInputPath?: string;
   bgmVolume?: number;
   logoWorkName?: string;
+  logoInputPath?: string;
   logoPos?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
   srtFileName?: string;
   subStyle?: 'TikTok' | 'Cổ điển' | 'Nền đen';
@@ -108,14 +111,17 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
       args.push('-i', `@work/${seg.workName}`);
     }
   }
-  const voiceIdx = voiceSegIndices.length === 0 && opts.voiceWorkName ? nextInputIdx++ : -1;
-  if (voiceIdx >= 0 && opts.voiceWorkName) args.push('-i', `@work/${opts.voiceWorkName}`);
+  const voiceInput = opts.voiceInputPath || (opts.voiceWorkName ? `@work/${opts.voiceWorkName}` : '');
+  const voiceIdx = voiceSegIndices.length === 0 && voiceInput ? nextInputIdx++ : -1;
+  if (voiceIdx >= 0) args.push('-i', voiceInput);
 
-  const bgmIdx = opts.bgmWorkName ? nextInputIdx++ : -1;
-  if (opts.bgmWorkName) args.push('-stream_loop', '-1', '-i', `@work/${opts.bgmWorkName}`);
+  const bgmInput = opts.bgmInputPath || (opts.bgmWorkName ? `@work/${opts.bgmWorkName}` : '');
+  const bgmIdx = bgmInput ? nextInputIdx++ : -1;
+  if (bgmInput) args.push('-stream_loop', '-1', '-i', bgmInput);
 
-  const logoIdx = opts.logoWorkName ? nextInputIdx++ : -1;
-  if (opts.logoWorkName) args.push('-i', `@work/${opts.logoWorkName}`);
+  const logoInput = opts.logoInputPath || (opts.logoWorkName ? `@work/${opts.logoWorkName}` : '');
+  const logoIdx = logoInput ? nextInputIdx++ : -1;
+  if (logoInput) args.push('-i', logoInput);
 
   let baseDurationSec = 0;
   opts.clips.forEach((c, i) => {
