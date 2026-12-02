@@ -432,9 +432,12 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       let cursorSec = 0;
 
       for (const item of clips) {
-        const { durationSec: dur, hasAudio } = await probeMergeInput(api.ffmpeg, item.workName, item.label, 'video');
+        const saved = item.mediaId ? await api.media.resolve(item.mediaId) : undefined;
+        const inputPath = saved?.exists ? saved.path : undefined;
+        const { durationSec: dur, hasAudio } = await probeMergeInput(api.ffmpeg, item.workName, item.label, 'video', inputPath);
         clipSpecs.push({
           workName: item.workName,
+          inputPath,
           durationSec: dur,
           hasAudio,
           muteOnMerge: item.muteOnMerge

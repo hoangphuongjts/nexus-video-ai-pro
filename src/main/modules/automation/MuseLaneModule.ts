@@ -82,6 +82,17 @@ export interface BatchJobInput {
   lockedProductImages?: string[];
 }
 
+interface PendingMuseClip {
+  workName: string;
+  laneId: string;
+  name: string;
+  width: number;
+  height: number;
+  reason: string;
+  mediaId?: string;
+  mediaUrl?: string;
+}
+
 interface LaneState {
   win: BrowserWindow;
   partition: string;
@@ -125,7 +136,7 @@ export class MuseLaneModule implements AppModule {
   private accountRecoveryMaxMs = 300_000;
   // Ảnh bắt được nhưng chưa đối chiếu được với job nào -> giữ trong khay
   // "Ảnh chờ gán" để người dùng gán tay, KHÔNG tự gán mò.
-  private unassignedClips = new Map<string, { laneId: string; width: number; height: number }>();
+  private unassignedClips = new Map<string, PendingMuseClip>();
   private unassignedImages = new Map<string, { base64: string; mimeType: string; width: number; height: number; laneId: string; hash: string }>();
   private unassignedImageHashes = new Set<string>();
   // Vòng canh job ảnh: sau khi gửi mà quá hạn không thấy ảnh thì gửi lại với
@@ -157,6 +168,17 @@ export class MuseLaneModule implements AppModule {
     if (savedConc === null || (typeof savedConc === 'number' && Number.isSafeInteger(savedConc) && savedConc > 0)) {
       this.globalConcurrency = savedConc;
     }
+    const pending = this.store?.get?.<PendingMuseClip[]>('muse:pendingClips');
+    if (Array.isArray(pending)) {
+      for (const clip of pending) {
+        if (!clip?.workName || !clip.mediaId) continue;
+        const media = this.mediaStore?.resolveMedia?.(clip.mediaId);
+        if (media?.exists && media.mediaUrl) {
+          this.unassignedClips.set(clip.workName, { ...clip, mediaUrl: media.mediaUrl });
+        }
+      }
+      this.listUnassignedClips();
+    }
     container.register('museModule', this);
   }
 
@@ -175,6 +197,7 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:enqueueBatch', (_e, jobs: BatchJobInput[]) => this.enqueueBatch(jobs));
     ipcMain.handle('muse:cancelJob', (_e, jobId: string) => this.cancelJob(jobId));
     ipcMain.handle('muse:importResult', (_e, jobId: string, runId: string) => this.importResult(jobId, runId));
+    ipcMain.handle('muse:listUnassignedClips', () => this.listUnassignedClips());
     ipcMain.handle('muse:assignUnassignedClip', (_e, clipId: string, jobId: string, runId: string) =>
       this.assignUnassignedClip(clipId, jobId, runId));
     ipcMain.handle('muse:assignUnassignedImage', (_e, imageId: string, jobId: string) => this.assignUnassignedImage(imageId, jobId));
@@ -274,7 +297,22 @@ export class MuseLaneModule implements AppModule {
     }
   }
 
+  private consumedClipNames() {
+    const projects = this.store?.get?.<{ capturedClips?: { workName?: string }[] }[]>('projects:list');
+    return new Set(Array.isArray(projects)
+      ? projects.flatMap((project) => Array.isArray(project?.capturedClips) ? project.capturedClips.map((clip) => clip?.workName) : [])
+      : []);
+  }
+
+  listUnassignedClips() {
+    for (const id of this.consumedClipNames()) {
+      if (id) this.unassignedClips.delete(id);
+    }
+    return Array.from(this.unassignedClips.values()).reverse();
+  }
+
   assignUnassignedClip(clipId: string, jobId: string, runId: string) {
+    this.listUnassignedClips();
     const clip = this.unassignedClips.get(clipId);
     if (!clip) return { ok: false, error: 'Không tìm thấy clip chờ gán.' };
     const task = this.activeTaskByLane.get(clip.laneId);
@@ -283,15 +321,19 @@ export class MuseLaneModule implements AppModule {
       return { ok: false, error: 'Tác vụ đã đổi hoặc không thuộc cửa sổ Muse của clip.' };
     }
     try {
-      const file = this.ffmpegModule.read(clipId);
+      const media = clip.mediaId ? this.mediaStore?.resolveMedia?.(clip.mediaId) : undefined;
+      if (clip.mediaId && !media?.exists) return { ok: false, error: 'Không còn tệp clip đã lưu.' };
+      const base64 = media?.exists ? '' : this.ffmpegModule.read(clipId).base64;
       const result = this.handleCapturedVideo(clip.laneId, {
-        base64: file.base64, width: clip.width, height: clip.height, jobId, runId
-      });
+        base64, width: clip.width, height: clip.height, jobId, runId
+      }, clip.mediaId ? clip : undefined);
       if (!result.ok || result.unassigned || result.duplicateIgnored) {
         return { ok: false, error: result.error || 'Tác vụ này không còn nhận kết quả.' };
       }
       this.unassignedClips.delete(clipId);
-      try { this.ffmpegModule.remove(clipId); } catch { /* clip đã lưu vào dự án */ }
+      if (!clip.mediaId) {
+        try { this.ffmpegModule.remove(clipId); } catch { /* clip đã lưu vào dự án */ }
+      }
       return { ok: true };
     } catch {
       return { ok: false, error: 'Không đọc được tệp clip chờ gán.' };
@@ -300,7 +342,8 @@ export class MuseLaneModule implements AppModule {
 
   handleCapturedVideo(
     sourceLane: string,
-    data: { base64: string; width: number; height: number; jobId?: string; runId?: string; src?: string }
+    data: { base64: string; width: number; height: number; jobId?: string; runId?: string; src?: string },
+    held?: PendingMuseClip
   ): { ok: boolean; duplicateIgnored?: boolean; unassigned?: boolean; projectId?: string; jobId?: string; runId?: string; sceneId?: string; workName?: string; error?: string } {
     // STRICT attribution: only accept explicit runId or explicit jobId mapped to its active runId.
     // Never fall back to activeTaskByLane when identifiers are missing!
@@ -337,9 +380,13 @@ export class MuseLaneModule implements AppModule {
       // Unassigned or stale clip: move to "Chờ gán", keep current active job & lane intact!
       const workName = `unassigned-${sourceLane}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.mp4`;
       try {
-        this.ffmpegModule.write(workName, data.base64);
-        this.unassignedClips.set(workName, { laneId: sourceLane, width: data.width, height: data.height });
-        this.emitToRenderer('muse:unassignedClip', {
+        const durable = typeof this.store?.set === 'function' && typeof this.mediaStore?.saveMedia === 'function'
+          ? this.mediaStore.saveMedia('muse-pending', 'clip', workName, data.base64)
+          : undefined;
+        if (!durable?.ok) this.ffmpegModule.write(workName, data.base64);
+        const clip: PendingMuseClip = {
+          mediaId: durable?.mediaId,
+          mediaUrl: durable?.mediaUrl,
           laneId: sourceLane,
           workName,
           name: `${sourceLane} (${data.width}x${data.height})`,
@@ -350,7 +397,17 @@ export class MuseLaneModule implements AppModule {
             : !data.runId && !data.jobId
               ? 'Thiếu mã tác vụ (jobId/runId)'
               : 'Kết quả đến muộn của lần chạy đã hủy hoặc đã thay thế'
-        });
+        };
+        this.unassignedClips.set(workName, clip);
+        if (clip.mediaId) {
+          const stored = this.store?.get?.<PendingMuseClip[]>('muse:pendingClips');
+          const previous = Array.isArray(stored) ? stored : [];
+          const consumed = this.consumedClipNames();
+          if (!this.store?.set('muse:pendingClips', [...previous.filter((item) => item?.workName && !consumed.has(item.workName)), clip])) {
+            clip.reason += ' · Chưa lưu được khay để mở lại.';
+          }
+        }
+        this.emitToRenderer('muse:unassignedClip', clip);
         return { ok: true, unassigned: true, workName };
       } catch (err: any) {
         return { ok: false, unassigned: true, error: err.message };
@@ -361,12 +418,13 @@ export class MuseLaneModule implements AppModule {
       return { ok: true, duplicateIgnored: true, projectId: task.projectId, jobId: task.jobId, runId: task.runId, sceneId: task.sceneId };
     }
 
-    const workName = `captured-${sourceLane}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.mp4`;
+    const workName = held?.workName || `captured-${sourceLane}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.mp4`;
     try {
-      this.ffmpegModule.write(workName, data.base64);
-      const savedMedia = typeof this.mediaStore?.saveMedia === 'function'
-        ? this.mediaStore.saveMedia(task.projectId, 'clip', workName, data.base64)
-        : undefined;
+      if (!held?.mediaId) this.ffmpegModule.write(workName, data.base64);
+      const savedMedia = held?.mediaId ? { ok: true, mediaId: held.mediaId, mediaUrl: held.mediaUrl }
+        : typeof this.mediaStore?.saveMedia === 'function'
+          ? this.mediaStore.saveMedia(task.projectId, 'clip', workName, data.base64)
+          : undefined;
       if (this.activeTaskByLane.get(sourceLane)?.runId === task.runId) {
         this.activeTaskByLane.delete(sourceLane);
       }

@@ -1002,6 +1002,43 @@ test('12. Late clip missing jobId after cancel A -> C on same lane goes to Chờ
     assert.equal(saved.p.projectId, 'proj-D');
     assert.equal(saved.p.sceneId, 'scene-D');
     assert.equal(files.get(saved.p.workName), 'CCCC');
+
+    // A different process can restore the pending index without the FFmpeg work file.
+    const config = new Map();
+    const disk = new Map();
+    const resolved = {
+      store: { get: (key) => config.get(key), set: (key, value) => { config.set(key, value); return true; } },
+      ffmpegModule: { read: () => { throw new Error('Temporary work file was cleared'); } },
+      mediaStore: {
+        saveMedia: (_project, _kind, name, content) => {
+          const mediaId = 'muse-pending/' + name;
+          disk.set(mediaId, content);
+          return { ok: true, mediaId };
+        },
+        resolveMedia: (mediaId) => ({ exists: disk.has(mediaId), mediaUrl: 'nexus-media://media/' + encodeURIComponent(mediaId) })
+      },
+      bus: { emit: (_e, msg) => events.push({ ch: msg.channel, p: msg.payload }) }
+    };
+    const fresh = () => {
+      const instance = new MuseLaneModule();
+      instance.init({ resolve: (key) => resolved[key], register: () => {} });
+      return instance;
+    };
+    const original = fresh();
+    const waitingClip = original.handleCapturedVideo('lane-1', { base64: 'RRRR', width: 720, height: 1280 });
+    const restarted = fresh();
+    const [restored] = restarted.listUnassignedClips();
+    assert.equal(restored.workName, waitingClip.workName);
+    assert.equal(disk.get(restored.mediaId), 'RRRR');
+    assert.match(restored.mediaUrl, /^nexus-media:/);
+    assert.equal(restarted.assignUnassignedClip(restored.workName, 'job-X', 'run-before-restart').ok, false);
+    restarted.lanes.set('lane-1', mod.lanes.get('lane-1'));
+    restarted.send('lane-1', { projectId: 'proj-X', sceneId: 'scene-X', jobId: 'job-X', runId: 'run-after-restart' });
+    assert.equal(restarted.assignUnassignedClip(restored.workName, 'job-X', 'run-after-restart').ok, true);
+    assert.equal(events.find((item) => item.ch === 'muse:videoCaptured' && item.p.jobId === 'job-X').p.mediaId, restored.mediaId);
+    // If the project is saved, another restart must not show the clip as pending.
+    config.set('projects:list', [{ id: 'proj-X', capturedClips: [{ workName: restored.workName }] }]);
+    assert.deepEqual(fresh().listUnassignedClips(), []);
     assert.equal(mod.activeTaskByLane.get('lane-2').runId, 'run-E1');
   } finally {
     Module._load = origLoad;
@@ -3014,7 +3051,7 @@ test('31. Kiểm tra đầu vào Ghép phim và xuất MP4, caption, ảnh bìa 
     const rendered = runFfmpeg(['-f', 'lavfi', '-i', 'color=black:s=64x96:d=0.2', '-c:v', 'libx264', source], ffmpeg.workDir);
     assert.equal(rendered.code, 0, rendered.stderr);
     const { probeMergeInput } = require(media.outFile);
-    const video = await probeMergeInput(ffmpeg, source, 'Cảnh 1', 'video');
+    const video = await probeMergeInput(ffmpeg, 'stale-work-name.mp4', 'Cảnh 1', 'video', ffmpeg.resolveSafe(source));
     assert.equal(video.durationSec, 0.2);
     assert.equal(video.hasAudio, false);
     const silenceSource = runFfmpeg([

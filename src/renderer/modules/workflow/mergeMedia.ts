@@ -10,9 +10,10 @@ export async function probeMergeInput(
   ffmpeg: { probeDuration: (target: string) => Promise<MediaProbe> },
   workName: string,
   label: string,
-  kind: 'audio' | 'video'
+  kind: 'audio' | 'video',
+  inputPath?: string
 ): Promise<{ durationSec: number; hasAudio: boolean }> {
-  const probe = await ffmpeg.probeDuration('@work/' + workName);
+  const probe = await ffmpeg.probeDuration(inputPath || '@work/' + workName);
   const durationSec = probe?.durationSec;
   if (!probe?.ok || durationSec === undefined || !Number.isFinite(durationSec) || durationSec <= 0) {
     throw new Error(label + ': ' + (probe?.error || 'Không đọc được thời lượng tệp.'));

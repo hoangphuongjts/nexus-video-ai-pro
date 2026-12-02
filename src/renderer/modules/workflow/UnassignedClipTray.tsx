@@ -26,7 +26,7 @@ function ClipRow({ clip }: { clip: UnassignedClip }) {
 
   return (
     <div className="row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
-      <video controls preload="none" src={`nexus-media://work/${encodeURIComponent(clip.workName)}`}
+      <video controls preload="none" src={clip.mediaUrl || `nexus-media://work/${encodeURIComponent(clip.workName)}`}
         aria-label={`Xem clip chờ từ ${clip.laneId}`} style={{ width: 136, maxHeight: 136 }} />
       <div style={{ flex: 1, minWidth: 240 }}>
         <div style={{ fontSize: 12 }}>{clip.name}{clip.reason ? ` · ${clip.reason}` : ''}</div>

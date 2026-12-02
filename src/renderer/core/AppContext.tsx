@@ -179,6 +179,8 @@ export interface UnassignedClip {
   name: string;
   workName: string;
   reason?: string;
+  mediaId?: string;
+  mediaUrl?: string;
 }
 
 export interface UnassignedImage {
@@ -816,13 +818,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
     });
-    const u7 = api.onMuseUnassignedClip?.((clip: any) => {
-      setUnassignedClips((prev) => [
-        { id: clip.workName, laneId: clip.laneId || 'lane-1', name: clip.name || clip.workName, workName: clip.workName, reason: clip.reason },
-        ...prev
-      ]);
+    const mergeWaitingClips = (clips: Omit<UnassignedClip, 'id'>[]) => {
+      setUnassignedClips((prev) => {
+        const existing = new Set(prev.map(({ id }) => id));
+        return [...clips.filter(({ workName }) => !existing.has(workName)).map((clip) => ({ ...clip, id: clip.workName })), ...prev];
+      });
+    };
+    const u7 = api.onMuseUnassignedClip?.((clip: Omit<UnassignedClip, 'id'>) => {
+      mergeWaitingClips([clip]);
       addLog(`[Chờ gán] Có clip chưa xác định nguồn: ${clip.workName}`, 'warning');
     });
+    api.museListUnassignedClips?.().then(mergeWaitingClips).catch(() => addLog('Không mở được khay clip chờ gán đã lưu.', 'warning'));
     const u7b = api.onMuseUnassignedImage?.((img: any) => {
       setUnassignedImages((prev) => [
         { id: img.workName, laneId: img.laneId || 'lane-1', name: img.name || img.workName, workName: img.workName, imageUrl: img.imageUrl || '', reason: img.reason || '' },
@@ -1031,7 +1037,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!clip) return;
     updateProjectById(targetProjectId, (p) => ({
       ...p,
-      capturedClips: [...p.capturedClips, { id: clip.workName, name: clip.name, workName: clip.workName, includeInMerge: true }]
+      capturedClips: p.capturedClips.some((item) => item.workName === clip.workName) ? p.capturedClips
+        : [...p.capturedClips, { id: clip.workName, name: clip.name, workName: clip.workName, mediaId: clip.mediaId, includeInMerge: true }]
     }));
     setUnassignedClips((prev) => prev.filter((c) => c.id !== clipId));
     addLog(`Đã gán clip ${clip.workName} vào dự án ${targetProjectId}.`);

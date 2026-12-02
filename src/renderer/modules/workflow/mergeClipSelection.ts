@@ -2,6 +2,7 @@ import type { CapturedProjectClip, ProjectSceneLike, SceneDialogueLine } from '.
 
 interface MergeClip {
   workName: string;
+  mediaId?: string;
   label: string;
   muteOnMerge?: boolean;
   dialogue?: string;
@@ -48,7 +49,7 @@ export function getMergeClipSelection(
     if (!workName || seen.has(workName) || (!filter && excluded.has(scene.id))) continue;
     seen.add(workName);
     clips.push({
-      workName, label: "Cảnh " + scene.index, sceneIndex: scene.index,
+      workName, mediaId: scene.videoMediaId, label: "Cảnh " + scene.index, sceneIndex: scene.index,
       muteOnMerge: scene.muteOnMerge, dialogue: scene.dialogue, dialogueLines: scene.dialogueLines
     });
   }
@@ -58,7 +59,7 @@ export function getMergeClipSelection(
       if (!clip.workName || assignedNames.has(clip.workName) || seen.has(clip.workName)) continue;
       seen.add(clip.workName);
       extras.push(clip);
-      if (clip.includeInMerge) clips.push({ workName: clip.workName, label: clip.name || clip.workName });
+      if (clip.includeInMerge) clips.push({ workName: clip.workName, mediaId: clip.mediaId, label: clip.name || clip.workName });
     }
   }
 

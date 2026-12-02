@@ -1,5 +1,6 @@
 export interface ClipInputSpec {
   workName: string;
+  inputPath?: string;
   durationSec: number;
   hasAudio: boolean;
   muteOnMerge?: boolean;
@@ -95,7 +96,7 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
   const filterParts: string[] = [];
 
   opts.clips.forEach((c) => {
-    args.push('-i', `@work/${c.workName}`);
+    args.push('-i', c.inputPath || `@work/${c.workName}`);
   });
 
   let nextInputIdx = opts.clips.length;
