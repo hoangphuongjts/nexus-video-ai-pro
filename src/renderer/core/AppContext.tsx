@@ -160,6 +160,9 @@ export interface QuickJob {
   productId: string;
   variantIndex?: number;
   laneId?: string;
+  accountId?: string;
+  startedAtMs?: number;
+  finishedAtMs?: number;
   title: string;
   status: 'queued' | 'running' | 'done' | 'failed' | 'canceled' | 'interrupted';
   progress: number;
@@ -215,6 +218,7 @@ export interface ProjectData {
   studioView?: 'scenes' | 'merge';
   studioAutoRun?: StudioAutoRun;
   pendingAiProposals?: PendingAiProposal[];
+  scriptResponseTimings?: Array<{ requestId: string; durationMs: number }>;
   commonStylePrompt?: string;
   agentMessages?: Array<{ role: 'user' | 'assistant'; text: string }>;
   agentWork?: { id: string; brief: string; proposal?: unknown; baseline?: string; error?: string; sceneIds?: string[]; output?: string };
@@ -260,6 +264,8 @@ export interface CompletedVideoItem {
   path: string;
   aspectRatio: '9:16' | '16:9';
   durationSec: number;
+  mergeDurationMs?: number;
+  voiceDurationMs?: number;
   lufs?: number;
   truePeak?: number;
   silentAudio?: boolean;
@@ -783,6 +789,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const lockedTarget = cmd.lockedProjectId;
       if (!lockedTarget || !projectsRef.current.some((project) => project.id === lockedTarget)) return;
       setPendingAiAction({ ...cmd, lockedProjectId: lockedTarget, targetProjectId: lockedTarget });
+      if (cmd.action === 'create_scenes' && typeof cmd.requestId === 'string' && Number.isFinite(cmd.responseDurationMs) && cmd.responseDurationMs >= 0) {
+        updateProjectById(lockedTarget, (project) => {
+          const previous = project.scriptResponseTimings || [];
+          if (previous.some(({ requestId }) => requestId === cmd.requestId)) return project;
+          return { ...project, scriptResponseTimings: [...previous.slice(-99), { requestId: cmd.requestId, durationMs: cmd.responseDurationMs }] };
+        });
+      }
       addLog(`[AI Hub] Nhận lệnh đề xuất "${cmd.action}" cho dự án ${lockedTarget} (chờ xem trước & xác nhận).`);
     });
     const u5b = api.ai?.onPromptStatus?.((st: any) => {
@@ -827,7 +840,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       u7?.();
       u7b?.();
     };
-  }, [addLog, persistProjects, persistMarketingRoom, setPendingAiAction]);
+  }, [addLog, persistProjects, persistMarketingRoom, setPendingAiAction, updateProjectById]);
 
   const navigateToStep = useCallback(
     (step: string, targetProjectId?: string): { ok: boolean; reason?: string } => {

@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Thống kê Kho video.** Biểu đồ 14 ngày, việc theo tài khoản và trung bình theo công đoạn. Đã kiểm tra giao diện và xác nhận số đo tăng sau lượt xuất thật. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Khung hình theo đoạn video mẫu.** Dò điểm cắt lưu ảnh đại diện. Bấm ảnh để nhảy đúng đoạn trong trình phát. Đã kiểm tra trên Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Chép lời video mẫu trên máy.** Whisper chép lời và lưu mốc riêng theo dự án. Đã thử từ giao diện với hai câu mẫu tiếng Anh và đưa kết quả vào cảnh Studio. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

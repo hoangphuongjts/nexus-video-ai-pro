@@ -174,7 +174,8 @@ export class AiHubModule implements AppModule {
           requestId: reqCtx.requestId,
           lockedProjectId,
           projectId: lockedProjectId,
-          jobId: reqCtx.jobId
+          jobId: reqCtx.jobId,
+          responseDurationMs: actionObj.action === 'create_scenes' ? Math.max(0, Date.now() - reqCtx.createdAt) : undefined
         }
       });
     });

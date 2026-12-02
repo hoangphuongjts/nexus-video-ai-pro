@@ -41,6 +41,7 @@ export interface TaskTriple {
   sceneId?: string;
   accountId?: string;
   workerId?: string;
+  startedAtMs?: number;
   kind?: 'image' | 'video';
   prompt?: string;
   attachments?: MuseAttachment[];
@@ -932,6 +933,18 @@ export class MuseLaneModule implements AppModule {
       this.bus.emit('renderer:send', { channel, payload: p });
       return;
     }
+    if (channel === 'muse:jobStatus' && payload && typeof payload === 'object') {
+      const status = payload as { runId?: string; status?: string };
+      const run = status.runId ? this.runsByRunId.get(status.runId) : undefined;
+      if (run && status.status !== 'queued') {
+        const finalized = status.status === 'done' || status.status === 'failed' || status.status === 'canceled';
+        this.bus.emit('renderer:send', { channel, payload: {
+          ...payload, accountId: run.accountId, startedAtMs: run.startedAtMs,
+          finishedAtMs: finalized ? Date.now() : undefined
+        } });
+        return;
+      }
+    }
     this.bus.emit('renderer:send', { channel, payload });
   }
 
@@ -1258,7 +1271,7 @@ export class MuseLaneModule implements AppModule {
     const jobId = String(payload?.jobId || `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
     const runId = String(payload?.runId || `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     const kind: 'image' | 'video' = payload?.kind === 'image' ? 'image' : 'video';
-    const triple: TaskTriple = { projectId: payload?.projectId, jobId, runId, sceneId: payload?.sceneId, accountId: this.accountForWorker(laneId), workerId: laneId, kind, prompt: typeof payload?.prompt === 'string' ? payload.prompt : undefined };
+    const triple: TaskTriple = { projectId: payload?.projectId, jobId, runId, sceneId: payload?.sceneId, accountId: this.accountForWorker(laneId), workerId: laneId, startedAtMs: Date.now(), kind, prompt: typeof payload?.prompt === 'string' ? payload.prompt : undefined };
     this.runsByRunId.set(runId, triple);
     this.activeRunIdByJobId.set(jobId, runId);
     this.runCountByJobId.set(jobId, (this.runCountByJobId.get(jobId) || 0) + 1);

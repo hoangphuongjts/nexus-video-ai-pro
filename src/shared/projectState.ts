@@ -205,6 +205,9 @@ export interface QuickJobStatusPayload {
   runId?: string;
   projectId?: string;
   laneId?: string;
+  accountId?: string;
+  startedAtMs?: number;
+  finishedAtMs?: number;
   status: 'queued' | 'running' | 'done' | 'failed' | 'canceled' | 'interrupted';
   progress?: number;
   stepText?: string;
@@ -227,11 +230,17 @@ export function applyQuickJobStatusToProjects<T extends ProjectRecordLike>(
       quickJobs: p.quickJobs.map((j: any) => {
         if (j.id !== payload.jobId) return j;
         if (j.status === 'done' && payload.status !== 'done') return j;
+        const newRun = Boolean(payload.runId && payload.runId !== j.runId);
+        if (newRun && j.runId && payload.status !== 'queued' && payload.status !== 'running') return j;
+        const accountId = payload.accountId ?? (newRun ? undefined : j.accountId);
         return {
           ...j,
           status: payload.status,
           runId: payload.runId ?? j.runId,
-          laneId: payload.laneId ?? j.laneId,
+          laneId: payload.laneId ?? (newRun ? undefined : j.laneId),
+          accountId,
+          startedAtMs: payload.startedAtMs ?? (newRun ? undefined : j.startedAtMs),
+          finishedAtMs: payload.finishedAtMs ?? (newRun ? undefined : j.finishedAtMs),
           progress: typeof payload.progress === 'number' ? payload.progress : j.progress,
           stepText: payload.stepText ?? j.stepText,
           error: payload.error,

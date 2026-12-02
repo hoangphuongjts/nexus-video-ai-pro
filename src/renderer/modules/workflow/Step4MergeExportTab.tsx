@@ -306,6 +306,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       // Tạo giọng TTS (hỗ trợ nhiều giọng theo phân vai từng lượt thoại) hoặc dùng giọng thoại thủ công
       if (voiceFile) await probeMergeInput(api.ffmpeg, voiceFile, 'Giọng thoại thủ công', 'audio');
       if (bgm.fileName) await probeMergeInput(api.ffmpeg, bgm.fileName, 'Nhạc nền', 'audio');
+      const voiceStartMs = performance.now();
       const voiceSegments: VoiceSegmentSpec[] = [];
       const addVoiceLine = async (fileName: string, text: string, startSec: number, sceneEndSec: number, label: string) => {
         let input = fileName;
@@ -440,6 +441,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         }
       }
 
+      const voiceDurationMs = voiceSegments.length ? Math.round(performance.now() - voiceStartMs) : undefined;
       let srtFileName: string | undefined;
       if (subEnabled) {
         if (cues.length === 0 && productTitle?.trim()) {
@@ -478,7 +480,9 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       });
 
       setRenderProgress('Đang ghép & xử lý FFmpeg...');
+      const mergeStartMs = performance.now();
       const finRes = await api.ffmpeg.run(args, jobId);
+      const mergeDurationMs = Math.round(performance.now() - mergeStartMs);
       if (!finRes.ok) throw new Error(finRes.error || 'FFmpeg render thất bại');
 
       const { durationSec: realDurationSec } = await probeMergeInput(api.ffmpeg, finalWork, 'Bản ghép cuối', 'video');
@@ -511,6 +515,8 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         path: savedPath,
         aspectRatio: scriptCfg.aspectRatio,
         durationSec: realDurationSec,
+        mergeDurationMs,
+        voiceDurationMs,
         lufs,
         truePeak,
         silentAudio,

@@ -3083,3 +3083,43 @@ test('34. Sao chép ý tưởng giữ video mẫu và kết quả dò điểm c�
     for (const item of [ff, utils, state, config]) fs.rmSync(item.tmpDir, { recursive: true, force: true });
   }
 });
+
+test('35. Thống kê dùng ngày địa phương và chỉ đo lượt Muse hoàn tất đúng runId', () => {
+  const stats = compileTsToTemp('src/renderer/modules/archive/archiveStats.ts', 'ArchiveStats');
+  const state = compileTsToTemp('src/shared/projectState.ts', 'ArchiveStatsProjectState');
+  try {
+    const { summarizeArchive } = require(stats.outFile);
+    const { applyQuickJobStatusToProjects } = require(state.outFile);
+    let projects = [{
+      id: 'proj-A', quickJobs: [
+        { id: 'img', status: 'queued', kind: 'image' },
+        { id: 'old-clip', status: 'done', kind: 'video', laneId: 'account-b~3' },
+        { id: 'failed-clip', status: 'failed', kind: 'video', laneId: 'account-b~4', startedAtMs: 1000, finishedAtMs: 7000 }
+      ],
+      scriptResponseTimings: [{ requestId: 'req-a', durationMs: 4000 }]
+    }];
+    const apply = (status) => { projects = applyQuickJobStatusToProjects(projects, { jobId: 'img', projectId: 'proj-A', ...status }); };
+    apply({ status: 'running', runId: 'old', startedAtMs: 1000, accountId: 'account-a' });
+    apply({ status: 'running', runId: 'new', startedAtMs: 6000, accountId: 'account-a' });
+    apply({ status: 'failed', runId: 'old', startedAtMs: 1000, finishedAtMs: 7000, accountId: 'account-a' });
+    assert.equal(projects[0].quickJobs[0].status, 'running');
+    apply({ status: 'done', runId: 'new', startedAtMs: 6000, finishedAtMs: 8000, accountId: 'account-a' });
+
+    const now = new Date(2026, 11, 2, 12, 0);
+    const videos = [
+      { createdAt: new Date(2026, 11, 2, 0, 2).toISOString(), mergeDurationMs: 3000, voiceDurationMs: 1500 },
+      { createdAt: new Date(2026, 11, 1, 23, 59).toISOString(), mergeDurationMs: 5000 },
+      { createdAt: new Date(2026, 10, 25, 8, 0).toISOString() },
+      { createdAt: 'legacy-invalid-date' }
+    ];
+    const result = summarizeArchive(videos, projects, now);
+    assert.equal(result.days.length, 14);
+    assert.equal(result.today, 1);
+    assert.equal(result.lastSevenDays, 2);
+    assert.deepEqual(result.days.slice(-2).map(({ count }) => count), [1, 1]);
+    assert.deepEqual(result.accounts.map(({ id, done, failed }) => [id, done, failed]), [['account-a', 1, 0], ['account-b', 1, 1]]);
+    assert.deepEqual(result.stages.map(({ seconds, count }) => [seconds, count]), [[4, 1], [2, 1], [undefined, 0], [1.5, 1], [4, 2]]);
+  } finally {
+    for (const item of [stats, state]) fs.rmSync(item.tmpDir, { recursive: true, force: true });
+  }
+});
