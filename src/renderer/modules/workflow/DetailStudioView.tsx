@@ -11,7 +11,8 @@ import {
   Trash2,
   Upload,
   Lock,
-  Eye
+  Eye,
+  Volume2
 } from 'lucide-react';
 import { useApp, type QuickJob, type SceneItem, type SceneDialogueLine } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
@@ -26,6 +27,7 @@ import UnassignedClipTray from './UnassignedClipTray';
 import { dialogueReviewInstruction, hasSceneVideo, reviewSceneImage, reviewSceneVideo, stageSceneImage, stageSceneVideo, sceneProposalRevision, validateCreateScenesPayload } from '../../../shared/projectState';
 import { DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
 import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
+import { parseProductLine } from '../../../shared/quickProductLine';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
 
 const TEMPLATES = [
@@ -134,6 +136,64 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const patchQuickDraft = (patch: Partial<typeof quickDraft>) => updateProjectById(activeProject.id, (project) => ({
     ...project, quickDraft: { ...(project.quickDraft || quickDraft), ...patch }
   }));
+
+  // Sửa dòng sản phẩm trong textarea (P2-8): entry quickProducts khớp với dòng
+  // cũ (theo tên nguyên văn hoặc tên đã tách) được đổi tên theo dòng mới để
+  // ảnh đã thêm không bị mồ côi. Chỉ đổi khi số dòng không đổi và tên mới
+  // chưa có entry nào dùng.
+  const handleQuickProductLinesChange = (text: string) => {
+    const prevTitles = quickTitles;
+    const nextTitles = [...new Set(text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))];
+    updateProjectById(activeProject.id, (project) => {
+      let products = project.quickProducts || [];
+      if (prevTitles.length === nextTitles.length) {
+        prevTitles.forEach((oldLine, i) => {
+          const newLine = nextTitles[i];
+          if (!oldLine || !newLine || oldLine === newLine) return;
+          const oldParsed = parseProductLine(oldLine).title;
+          const newParsed = parseProductLine(newLine).title || newLine;
+          if (products.some((item) => item.title.trim() === newParsed)) return;
+          products = products.map((item) =>
+            item.title.trim() === oldLine || (oldParsed && item.title.trim() === oldParsed)
+              ? { ...item, title: newParsed }
+              : item
+          );
+        });
+      }
+      return {
+        ...project,
+        quickDraft: { ...(project.quickDraft || quickDraft), productLines: text },
+        quickProducts: products
+      };
+    });
+  };
+
+  // Xóa 1 dòng sản phẩm trong khung Làm nhanh (Studio): xóa dòng trong
+  // textarea + entry sản phẩm khớp + các việc đang chờ của sản phẩm đó.
+  const handleRemoveQuickTitle = (title: string) => {
+    const parsed = parseProductLine(title).title;
+    updateProjectById(activeProject.id, (project) => {
+      const products = project.quickProducts || [];
+      const removedIds = new Set(
+        products
+          .filter((item) => item.title.trim() === title || (parsed && item.title.trim() === parsed))
+          .map((item) => item.id)
+      );
+      return {
+        ...project,
+        quickDraft: {
+          ...(project.quickDraft || quickDraft),
+          productLines: (project.quickDraft?.productLines || quickDraft.productLines)
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line && line !== title)
+            .join('\n')
+        },
+        quickProducts: products.filter((item) => !removedIds.has(item.id)),
+        quickJobs: (project.quickJobs || []).filter((job) => !(removedIds.has(job.productId) && job.status === 'queued'))
+      };
+    });
+  };
   const sampleVideo = activeProject.cloneSampleVideo;
   const sampleMediaId = sampleVideo?.mediaId;
   const sampleInspection = sampleVideo?.inspection;
@@ -175,6 +235,11 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     status: string; requestId?: string; takes?: Array<{ url: string; label: string }>;
     takeIndex?: number; replay?: number; error?: string;
   }>>({});
+  // Nghe thử giọng của dự án (khung LỜI THOẠI & KỸ THUẬT): đọc câu mẫu bằng
+  // đúng giọng + provider đang chọn. Riêng với nghe thử cảnh (sceneTtsState).
+  const [voicePreview, setVoicePreview] = useState<{ status: string; url?: string; error?: string } | null>(null);
+  const [voicePreviewing, setVoicePreviewing] = useState(false);
+  const voicePreviewReqRef = useRef<string | null>(null);
   const voicePreviewRef = useRef<{ id: string; files: Set<string> } | null>(null);
   const clearSceneVoice = () => {
     const request = voicePreviewRef.current;
@@ -351,6 +416,58 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     }
   };
 
+  // Nghe thử giọng của dự án: đọc câu mẫu bằng ĐÚNG giọng + provider đang
+  // chọn trong khung LỜI THOẠI & KỸ THUẬT (CIT qua cổng 8001, VieNeu qua
+  // preset đã map, Kokoro không bao giờ đọc tiếng Việt — resolveStudioDialogue
+  // đã tự đổi giọng Kokoro sang giọng Việt kèm cảnh báo). Dùng lời thoại cảnh
+  // đang chọn nếu có, không thì câu mẫu cố định.
+  const handlePreviewProjectVoice = async () => {
+    if (voicePreviewing) return;
+    const selectedDialogue = (scenes.find((s) => s.id === selectedSceneId)?.dialogue || scenes[0]?.dialogue || '').trim();
+    const sampleText = (selectedDialogue || 'Xin chào mọi người, hôm nay mình giới thiệu sản phẩm mới cực kỳ tiện lợi.').slice(0, 200);
+    const requestId = `voice-preview-${Date.now()}`;
+    voicePreviewReqRef.current = requestId;
+    setVoicePreviewing(true);
+    setVoicePreview({ status: 'Đang tạo âm thanh...' });
+    try {
+      const ttsCfg = (await api?.store?.get?.('ttsCfg')) || {};
+      const voiceLib = (await api?.store?.get?.('voiceLibrary')) || [];
+      const voice = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, undefined, sampleText);
+      if (voice.note) addLog('[Giọng thoại] ' + voice.note);
+      if (voice.warning) addLog('[Giọng thoại] ' + voice.warning, 'warning');
+      const res = await api.ttsSynthesize({
+        provider: voice.provider,
+        voiceId: voice.voiceId,
+        text: sampleText,
+        language: voice.languageCode,
+        fallbackVoiceId: voice.fallbackVoiceId || undefined,
+        endpoint: voice.endpoint,
+        fileName: requestId
+      });
+      if (voicePreviewReqRef.current !== requestId) return;
+      if (res?.note) addLog('[Giọng thoại] ' + res.note, 'warning');
+      if (!res?.ok) throw new Error(res?.error || 'Không tạo được âm thanh.');
+      const url = res.mediaUrl || res.dataUrl;
+      if (!url) throw new Error('Không nhận được dữ liệu âm thanh.');
+      setVoicePreview({ status: `Đang phát: ${voice.label}`, url });
+    } catch (error) {
+      if (voicePreviewReqRef.current !== requestId) return;
+      const raw = error instanceof Error ? error.message : 'Lỗi không xác định.';
+      // CIT/VieNeu chưa chạy: báo rõ mở app/server lên, đừng báo lỗi chung chung.
+      const offline = /không kết nối được|ECONNREFUSED|Failed to fetch|fetch failed|NetworkError|network error/i.test(raw);
+      const hint = offline
+        ? scriptCfg.ttsProvider === 'cit'
+          ? 'Không kết nối được CIT Voice Studio — hãy mở app CIT Voice Studio trên máy rồi bấm Nghe thử lại.'
+          : scriptCfg.ttsProvider === 'vieneu'
+            ? 'Không kết nối được server VieNeu-TTS (http://127.0.0.1:8000) — hãy mở server VieNeu rồi bấm Nghe thử lại.'
+            : raw
+        : raw;
+      setVoicePreview({ status: 'Lỗi nghe thử', error: hint });
+    } finally {
+      if (voicePreviewReqRef.current === requestId) setVoicePreviewing(false);
+    }
+  };
+
   // Ghi chú/cảnh báo giọng thoại sẽ dùng thật sau khi tự chọn theo ngôn ngữ
   // (Kokoro) — hiện dưới mục LỜI THOẠI để người dùng thấy trước khi tạo thoại.
   const dialogueVoiceHint = resolveDialogueVoice({
@@ -470,10 +587,14 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
 
   const setQuickProductImages = (title: string, images: string[]) => {
     const id = crypto.randomUUID();
+    // Entry dùng tên sản phẩm đã tách sạch (không phải dòng dán nguyên văn có
+    // cả link) để khớp với tab Làm nhanh và với bản nháp; tìm entry cũ theo
+    // tên nguyên văn hoặc tên đã tách.
+    const entryTitle = parseProductLine(title).title || title;
     updateProjectById(activeProject.id, (project) => {
       const products = project.quickProducts || [];
-      const existing = products.find((item) => item.title.trim() === title);
-      const entry = existing || { id, title, url: '', price: '', description: '', note: '', images: [], selectedImages: [] };
+      const existing = products.find((item) => item.title.trim() === title || item.title.trim() === entryTitle);
+      const entry = existing || { id, title: entryTitle, url: '', price: '', description: '', note: '', images: [], selectedImages: [] };
       const selectedImages = images.length ? [...entry.selectedImages, ...images].slice(0, 5) : [];
       const updated = { ...entry, images: [...new Set([...entry.images, ...images])], selectedImages };
       return {
@@ -508,22 +629,42 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     const variants = Math.max(1, Math.min(5, Math.floor(quickDraft.variants) || 1));
     const list: SceneItem[] = [];
     let idx = 1;
-    for (const prod of items) {
+    for (const line of items) {
+      // Bản nháp dùng dữ liệu thật từ quickProducts (P0-3): dòng dán có thể
+      // chứa cả tên/giá/hoa hồng + link affiliate — tách tên sạch bằng
+      // parseProductLine, rồi tra sản phẩm đã đọc được (tên/giá/mô tả/ghi chú).
+      // Lời thoại KHÔNG BAO GIỜ chứa URL (trước đây đọc nguyên văn cả dòng
+      // dán, kể cả link affiliate, thành lời thoại).
+      const parsed = parseProductLine(line);
+      const entry = (activeProject.quickProducts || []).find(
+        (item) => item.title.trim() === line.trim() || (parsed.title && item.title.trim() === parsed.title)
+      );
+      const cleanTitle = entry?.title || parsed.title || line.replace(/https?:\/\/\S+/gi, '').trim();
+      if (!cleanTitle) continue;
       for (let v = 1; v <= variants; v++) {
-        const label = variants > 1 ? `${prod} (Biến thể ${v})` : prod;
+        const label = variants > 1 ? `${cleanTitle} (Biến thể ${v})` : cleanTitle;
+        const realData = [
+          entry?.price ? `giá ${entry.price}` : '',
+          entry?.description ? entry.description.slice(0, 200) : '',
+          entry?.note ? `Lưu ý: ${entry.note}` : ''
+        ].filter(Boolean).join(' — ');
         list.push({
           id: crypto.randomUUID(),
           index: idx++,
-          quickProductTitle: prod,
+          quickProductTitle: cleanTitle,
           quickVariantIndex: v,
-          visualPrompt: `Làm nhanh: ${label}. ${scriptCfg.visualStyle}, ${scriptCfg.aspectRatio}. ${scriptCfg.generalIdea || ''}`,
-          dialogue: scriptCfg.hasDialogue ? `Hôm nay mình giới thiệu ${prod}.` : '',
+          visualPrompt: `Làm nhanh: ${label}. ${scriptCfg.visualStyle}, ${scriptCfg.aspectRatio}. ${scriptCfg.generalIdea || ''}${realData ? ` Sản phẩm: ${realData}` : ''}`,
+          dialogue: scriptCfg.hasDialogue ? `Hôm nay mình giới thiệu ${cleanTitle}.` : '',
           hasProduct: true,
           muteOnMerge: false,
           imageApproved: false,
           status: 'pending'
         });
       }
+    }
+    if (list.length === 0) {
+      addLog('Không tách được tên sản phẩm nào từ các dòng đã dán.', 'warning');
+      return;
     }
     updateProjectById(activeProject.id, (project) => ({
       ...project, scenes: list, studioView: 'scenes', studioStep: 'step1'
@@ -539,6 +680,10 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
       return;
     }
     if (scenes.some((scene) => !scene.imageApproved)) {
+      // Chuyển tới đúng chỗ duyệt (danh sách cảnh, nút Duyệt từng cảnh) thay
+      // vì chỉ log cảnh báo như trước (P2-9) — nút "Kiểm tra ảnh chờ duyệt"
+      // phải đưa anh tới chỗ duyệt thật.
+      updateProjectById(activeProject.id, (project) => ({ ...project, studioView: 'scenes' }));
       addLog('Hãy duyệt ảnh của từng cảnh trước khi tạo clip.', 'warning');
       return;
     }
@@ -845,7 +990,14 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                 className="textarea"
                 style={{ minHeight: 58, fontSize: 12, marginBottom: 6 }}
                 value={quickDraft.productLines}
-                onChange={(e) => patchQuickDraft({ productLines: e.target.value })}
+                onChange={(e) => handleQuickProductLinesChange(e.target.value)}
+                onKeyDown={(e) => {
+                  // Ctrl+A trong ô dán link: xem ghi chú cùng tên trong QuickModeTab.
+                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+                    e.preventDefault();
+                    e.currentTarget.select();
+                  }
+                }}
               />
               <div className="row" style={{ marginBottom: 6 }}>
                 <span style={{ fontSize: 11.5 }}>Số biến thể/SP:</span>
@@ -872,7 +1024,8 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                 </select>
               </div>
               {quickTitles.map((title) => {
-                const imageCount = activeProject.quickProducts.find((item) => item.title.trim() === title)?.selectedImages.length || 0;
+                const parsedTitle = parseProductLine(title).title;
+                const imageCount = activeProject.quickProducts.find((item) => item.title.trim() === title || (parsedTitle && item.title.trim() === parsedTitle))?.selectedImages.length || 0;
                 return <div className="row" key={title} style={{ gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
                   <span style={{ flex: 1, minWidth: 80 }}>{title} · {imageCount}/5 ảnh</span>
                   <label className="btn" aria-label={'Thêm ảnh cho ' + title}>
@@ -884,6 +1037,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                     }} />
                   </label>
                   {imageCount > 0 && <button className="btn" onClick={() => setQuickProductImages(title, [])}>Bỏ ảnh</button>}
+                  <button className="btn btn-danger" aria-label={'Xóa sản phẩm ' + title} title="Xóa sản phẩm này (cả dòng đã dán và ảnh đã thêm)" onClick={() => handleRemoveQuickTitle(title)}>×</button>
                 </div>;
               })}
               <div className="row" style={{ gap: 6 }}>
@@ -1228,10 +1382,23 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
             <span style={{ fontSize: 11.5, color: 'var(--muted)', flex: 1 }}>
               Giọng: <strong>{scriptCfg.voiceName}</strong>
             </span>
+            <button className="btn" style={{ padding: '5px 10px', fontSize: 11.5 }} disabled={voicePreviewing} onClick={() => void handlePreviewProjectVoice()} title="Đọc thử một câu mẫu bằng đúng giọng và provider đang chọn (CIT qua cổng 8001, VieNeu qua preset đã map)">
+              <Volume2 size={13} /> {voicePreviewing ? 'Đang thử...' : 'Nghe thử giọng'}
+            </button>
             <button className="btn btn-yellow" style={{ padding: '5px 10px', fontSize: 11.5 }} onClick={() => setShowVoiceModal(true)}>
               Thư viện giọng
             </button>
           </div>
+          {voicePreview && (
+            <div style={{ marginBottom: 8 }}>
+              <div style={{ fontSize: 11, color: voicePreview.error ? 'var(--danger)' : '#94a3b8', marginBottom: 4 }}>
+                {voicePreview.status}{voicePreview.error ? `: ${voicePreview.error}` : ''}
+              </div>
+              {voicePreview.url && (
+                <audio controls autoPlay src={voicePreview.url} style={{ width: '100%', height: 30 }} />
+              )}
+            </div>
+          )}
           {dialogueVoiceHint.note && (
             <div style={{ fontSize: 11, color: '#facc15', marginBottom: 8 }}>ℹ {dialogueVoiceHint.note}</div>
           )}

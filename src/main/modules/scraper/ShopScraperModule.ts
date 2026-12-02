@@ -4,6 +4,12 @@ import type { Container } from '../../core/Container';
 import type { EventBus } from '../../core/EventBus';
 import type { ProxyModule } from '../proxy/ProxyModule';
 import type { FfmpegModule } from '../media/FfmpegModule';
+import {
+  isAffiliateShopeeUrl,
+  isProductPageUrl,
+  pickPriceFromCandidates,
+  rankImageUrls
+} from '../../../shared/shopScrape';
 
 const SHOP_PARTITION = 'persist:shop';
 
@@ -15,6 +21,9 @@ export class ShopScraperModule implements AppModule {
   private bus!: EventBus;
   private win: BrowserWindow | null = null;
   private aborted = false;
+  /** Đang trong một lượt đọc link hàng loạt (từ QuickModeTab). Khi true,
+   * readProduct không reset cờ dừng — cờ chỉ reset ở beginBatch(). */
+  private batchActive = false;
 
   init(container: Container): void {
     this.proxyModule = container.resolve<ProxyModule>('proxyModule');
@@ -27,6 +36,8 @@ export class ShopScraperModule implements AppModule {
     ipcMain.handle('shop:read', (_e, url: string) => this.readProduct(url));
     ipcMain.handle('shop:music', (_e, url: string) => this.readMusic(url));
     ipcMain.handle('shop:stop', () => this.stop());
+    ipcMain.handle('shop:beginRead', () => this.beginBatch());
+    ipcMain.handle('shop:endRead', () => this.endBatch());
     ipcMain.handle('shop:show', (_e, visible: boolean, url?: string) => this.show(visible, url));
     ipcMain.handle('shop:image', (_e, url: string) => this.fetchImage(url));
   }
@@ -86,98 +97,287 @@ export class ShopScraperModule implements AppModule {
     return { ok: true };
   }
 
+  /** Bắt đầu một lượt đọc link mới: cờ dừng được reset Ở ĐÂY, không reset ở
+   * đầu mỗi lần readProduct — nếu không, bấm "Dừng đọc link" giữa lượt sẽ bị
+   * lần readProduct tiếp theo xóa cờ và lượt vẫn đọc hết (P0-2). */
+  beginBatch() {
+    this.aborted = false;
+    this.batchActive = true;
+    return { ok: true };
+  }
+
+  endBatch() {
+    this.batchActive = false;
+    return { ok: true };
+  }
+
+  private loadWithTimeout(win: BrowserWindow, url: string, timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`Tải trang quá lâu (${Math.round(timeoutMs / 1000)}s)`)),
+        timeoutMs
+      );
+      win.loadURL(url).then(
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+  }
+
+  /** Chờ trang render xong dữ liệu sản phẩm (giá/gallery/tiêu đề) thay vì đợi
+   * cố định 2,5s: Shopee/TikTok là SPA nặng, mạng chậm thì 2,5s chưa hydrate
+   * kịp, mạng nhanh thì 2,5s là lãng phí. Link affiliate cần thêm điều kiện
+   * href đã rời khỏi miền affiliate (SPA chuyển hướng bằng JS). */
+  private async waitForProductReady(win: BrowserWindow, timeoutMs: number): Promise<void> {
+    const startedAt = Date.now();
+    const deadline = startedAt + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.aborted || win.isDestroyed()) return;
+      const state = await win.webContents
+        .executeJavaScript(
+          `(() => ({ href: location.href, hasPrice: /(?:₫|đ|VND)\\s*[0-9.,]+|[0-9.,]+\\s*(?:₫|đ|VND)/i.test(document.body?.innerText || ''), imgs: document.querySelectorAll('img').length, title: (document.querySelector('h1')?.innerText || document.title || '').trim() }))()`
+        )
+        .catch(() => null);
+      if (!state) {
+        await new Promise((r) => setTimeout(r, 500));
+        continue;
+      }
+      // Giá là tín hiệu chắc nhất. Đường "đã render" (tiêu đề + ảnh, đã rời
+      // miền affiliate) chỉ tính sau tối thiểu 2s để tránh trả về khi SPA mới
+      // vẽ khung mà chưa hydrate dữ liệu.
+      const leftAffiliate = !isAffiliateShopeeUrl(state.href);
+      const settled = leftAffiliate && Boolean(state.title) && state.imgs >= 3 && Date.now() - startedAt >= 2000;
+      if (state.hasPrice || settled) return;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+
+  private async extractProduct(win: BrowserWindow): Promise<{
+    url: string;
+    verifyKind: 'captcha' | 'login' | 'blocked' | null;
+    isErrorPage: boolean;
+    title: string;
+    description: string;
+    priceCandidates: string[];
+    originalPriceCandidates: string[];
+    images: string[];
+  }> {
+    return win.webContents.executeJavaScript(`
+      (() => {
+        const href = location.href;
+        const bodyText = (document.body?.innerText || '');
+        const lower = bodyText.toLowerCase();
+        const titleText = (document.querySelector('h1')?.innerText || '').trim();
+        const docTitle = document.title || '';
+        const hasPasswordInput = Boolean(document.querySelector('input[type="password"]'));
+        const isLoginUrl = /\\/buyer\\/login/i.test(href) || /(^|\\/)login(\\/|$|\\?)/i.test(href);
+        const looksCaptcha =
+          href.includes('/verify') || href.includes('captcha') ||
+          Boolean(document.querySelector('[class*="captcha"], iframe[src*="captcha"]')) ||
+          lower.includes('verify to continue') || lower.includes('verify you are a human') ||
+          lower.includes('please verify') || lower.includes('xác minh bạn không phải robot') ||
+          lower.includes("i'm not a robot") || lower.includes('not a robot');
+        const verifyKind = looksCaptcha ? 'captcha'
+          : (isLoginUrl || hasPasswordInput || /^(đăng nhập|login|sign in)/i.test(docTitle.trim())) ? 'login'
+          : (lower.includes('unusual traffic') || lower.includes('truy cập bất thường')) ? 'blocked'
+          : null;
+        const isErrorPage = /404|không tìm thấy|page not found|trang không tồn tại/i.test(docTitle) ||
+          /^\\s*404\\b/.test(bodyText) || lower.includes('trang này không tồn tại');
+        const title = titleText ||
+          document.querySelector('meta[property="og:title"]')?.content?.trim() || docTitle || '';
+        let description =
+          document.querySelector('meta[property="og:description"]')?.content?.trim() ||
+          document.querySelector('meta[name="description"]')?.content?.trim() || '';
+        if (!description) {
+          const descEl = document.querySelector('[class*="product-description"], [class*="description"], [id*="description"]');
+          const descText = (descEl?.innerText || '').trim();
+          if (descText && descText.length > 20) description = descText.slice(0, 1500);
+        }
+        // Giá: JSON-LD -> meta -> selector -> regex toàn trang (fallback cuối).
+        const priceCandidates = [];
+        try {
+          document.querySelectorAll('script[type="application/ld+json"]').forEach((el) => {
+            try {
+              const data = JSON.parse(el.textContent || '');
+              const items = Array.isArray(data) ? data : [data];
+              items.forEach((item) => {
+                const offers = item?.offers;
+                const list = Array.isArray(offers) ? offers : offers ? [offers] : [];
+                list.forEach((o) => { if (o?.price !== undefined && o.price !== null) priceCandidates.push(String(o.price)); });
+              });
+            } catch {}
+          });
+        } catch {}
+        document.querySelectorAll('meta[property="product:price:amount"], meta[property="og:price:amount"]').forEach((m) => {
+          const c = m.getAttribute('content'); if (c) priceCandidates.push(c);
+        });
+        document.querySelectorAll('[itemprop="price"], [class*="price"]').forEach((el) => {
+          const t = (el.innerText || '').trim();
+          if (t && t.length < 20 && /(?:₫|đ|VND)/.test(t) && !/giảm|mua|freeship|ship/i.test(t)) priceCandidates.push(t);
+        });
+        const moneyMatches = bodyText.match(/(?:₫|đ|VND)\\s*[0-9.,]+|[0-9.,]+\\s*(?:₫|đ|VND)/gi) || [];
+        moneyMatches.slice(0, 10).forEach((m) => priceCandidates.push(m));
+        const originalPriceCandidates = [];
+        document.querySelectorAll('s, del, [class*="original"], [class*="strike"]').forEach((el) => {
+          const t = (el.innerText || '').trim();
+          if (t && t.length < 20) originalPriceCandidates.push(t);
+        });
+        // Ảnh: chấm điểm theo kích thước + vùng gallery, bỏ ảnh nhỏ/icon.
+        const junk = /avatar|icon|logo|badge|banner|promo|suggest|recommend|placeholder|sprite|pixel|tracking|advert/i;
+        const scored = [];
+        document.querySelectorAll('img').forEach((img) => {
+          const src = img.currentSrc || img.src || img.getAttribute('data-src') || '';
+          if (!src || !/^https?:\\/\\//i.test(src) || junk.test(src)) return;
+          const w = img.naturalWidth || img.getBoundingClientRect().width || 0;
+          const h = img.naturalHeight || img.getBoundingClientRect().height || 0;
+          if (w > 0 && w < 40 && h > 0 && h < 40) return;
+          let inGallery = false;
+          let node = img.parentElement;
+          for (let i = 0; i < 3 && node; i++, node = node.parentElement) {
+            const cls = ((node.className || '') + ' ' + (node.id || '')).toLowerCase();
+            if (/gallery|product-image|product-brief|image-preview|carousel/.test(cls)) { inGallery = true; break; }
+          }
+          let score = 0;
+          if (inGallery) score += 3;
+          if (w >= 600) score += 2; else if (w >= 300) score += 1;
+          scored.push({ src, score, w });
+        });
+        scored.sort((a, b) => (b.score - a.score) || (b.w - a.w));
+        const images = scored.map((s) => s.src);
+        const ogImg = document.querySelector('meta[property="og:image"]')?.content;
+        if (ogImg) images.unshift(ogImg);
+        return { url: href, verifyKind, isErrorPage, title, description, priceCandidates, originalPriceCandidates, images };
+      })();
+    `);
+  }
+
+  private isEmptyExtract(result: { title: string; priceCandidates: string[]; images: string[] }): boolean {
+    const usableTitle = result.title && !/shopee affiliate program/i.test(result.title);
+    return !usableTitle && result.priceCandidates.length === 0 && result.images.length === 0;
+  }
+
+  /** Sau khi mở cửa sổ xác minh tay (captcha/đăng nhập), chờ tối đa ~120s cho
+   * người dùng xác minh xong: trang rời khỏi màn hình xác minh và hiện dữ liệu
+   * sản phẩm thì trả true để tự đọc lại link đang dở. */
+  private async waitForManualVerify(win: BrowserWindow, timeoutMs = 120000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.aborted || win.isDestroyed()) return false;
+      const state = await win.webContents
+        .executeJavaScript(
+          `(() => ({ href: location.href, hasPrice: /(?:₫|đ|VND)\\s*[0-9.,]+|[0-9.,]+\\s*(?:₫|đ|VND)/i.test(document.body?.innerText || ''), hasPassword: Boolean(document.querySelector('input[type="password"]')), title: (document.querySelector('h1')?.innerText || document.title || '').trim() }))()`
+        )
+        .catch(() => null);
+      if (state) {
+        const stillVerify =
+          /\/verify|captcha/i.test(state.href) ||
+          /\/buyer\/login/i.test(state.href) ||
+          /(^|\/)login(\/|$|\?)/i.test(state.href) ||
+          state.hasPassword;
+        if (!stillVerify && (state.hasPrice || (state.title && !/shopee affiliate program/i.test(state.title)))) return true;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    return false;
+  }
+
   async readProduct(url: string) {
     if (!url || !/^https?:\/\//i.test(url)) {
       return { ok: false, error: 'URL sản phẩm không hợp lệ' };
     }
-
-    this.aborted = false;
+    // Chỉ nhận URL trang sản phẩm (kể cả affiliate.shopee.vn và link rút gọn
+    // vt.tiktok.com) — link tìm kiếm/shop/danh mục/đăng nhập không tạo sản phẩm rác.
+    if (!isProductPageUrl(url)) {
+      return { ok: false, errorKind: 'not-product', error: 'Link không phải trang sản phẩm Shopee / TikTok Shop.' };
+    }
+    // Chỉ reset cờ dừng khi đọc lẻ; trong lượt đọc hàng loạt, cờ dừng do nút
+    // "Dừng đọc link" đặt phải sống qua mọi link trong lượt (xem beginBatch).
+    if (!this.batchActive) this.aborted = false;
     const win = await this._ensureWindow(false);
 
     try {
-      await win.loadURL(url);
-      await new Promise((r) => setTimeout(r, 2500));
+      await this.loadWithTimeout(win, url, 20000);
       if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
-
-      // Link affiliate Shopee (affiliate.shopee.vn) trả về trang SPA, không redirect
-      // HTTP về trang sản phẩm (đã kiểm chứng 02/12/2026: curl -L 0 redirect, về
-      // /shopee-affiliate-live-vn/index.html) — chờ thêm tối đa ~8s cho JS chuyển
-      // hướng về trang sản phẩm thật hoặc render xong giá trong DOM rồi mới đọc.
-      if (/affiliate\.shopee\.vn/i.test(url)) {
-        for (let i = 0; i < 8; i++) {
-          if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
-          const state = await win.webContents
-            .executeJavaScript(
-              `(() => ({ href: location.href, hasPrice: /(?:₫|đ|VND)\\s*[0-9.,]+|[0-9.,]+\\s*(?:₫|đ|VND)/i.test(document.body?.innerText || '') }))()`
-            )
-            .catch(() => ({ href: url, hasPrice: false }));
-          if (!/affiliate\.shopee\.vn/i.test(String(state.href)) || state.hasPrice) break;
-          await new Promise((r) => setTimeout(r, 1000));
-        }
+      await this.waitForProductReady(win, 10000);
+      if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
+      let result = await this.extractProduct(win);
+      // Trang chưa render xong dữ liệu (SPA nặng, mạng chậm): tải lại 1 lần.
+      if (this.isEmptyExtract(result) && !this.aborted) {
+        await this.loadWithTimeout(win, url, 20000);
+        await this.waitForProductReady(win, 10000);
+        if (!this.aborted) result = await this.extractProduct(win);
       }
-
-      const result = await win.webContents.executeJavaScript(`
-        (() => {
-          const href = location.href;
-          const bodyText = (document.body?.innerText || '').toLowerCase();
-          const hasCaptcha =
-            href.includes('/verify') ||
-            href.includes('captcha') ||
-            Boolean(document.querySelector('[class*="captcha"], iframe[src*="captcha"]')) ||
-            bodyText.includes('verify to continue');
-
-          const title =
-            document.querySelector('h1')?.innerText?.trim() ||
-            document.querySelector('meta[property="og:title"]')?.content?.trim() ||
-            document.title || '';
-
-          const description =
-            document.querySelector('meta[property="og:description"]')?.content?.trim() ||
-            document.querySelector('meta[name="description"]')?.content?.trim() ||
-            '';
-
-          const priceMatch = document.body?.innerText?.match(/(?:₫|đ|VND)\\s*[0-9.,]+|[0-9.,]+\\s*(?:₫|đ|VND)/i);
-          const price = priceMatch ? priceMatch[0].trim() : '';
-
-          const imgs = Array.from(document.querySelectorAll('img'))
-            .map((img) => img.currentSrc || img.src || img.getAttribute('data-src'))
-            .filter((src) => src && /^https?:\\/\\//i.test(src) && !src.includes('avatar') && !src.includes('icon'));
-
-          const ogImg = document.querySelector('meta[property="og:image"]')?.content;
-          if (ogImg) imgs.unshift(ogImg);
-
-          return {
-            url: href,
-            hasCaptcha,
-            title,
-            description,
-            price,
-            images: [...new Set(imgs)].slice(0, 12)
-          };
-        })();
-      `);
-
-      if (result.hasCaptcha) {
-        this.emitToRenderer('shop:captcha', { url: result.url });
+      // Captcha / đăng nhập / chặn: mở cửa sổ cho người dùng xác minh tay rồi
+      // tự đọc lại link đang dở, thay vì bắt bấm "Đọc lại" tay từng sản phẩm.
+      if (result.verifyKind && !this.aborted) {
+        this.emitToRenderer('shop:captcha', { url: result.url, kind: result.verifyKind });
         win.show();
         win.focus();
+        const verified = await this.waitForManualVerify(win);
+        if (verified && !this.aborted) {
+          await this.waitForProductReady(win, 10000);
+          if (!this.aborted) result = await this.extractProduct(win);
+        }
+      }
+      if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
+
+      if (result.verifyKind) {
         return {
           ok: false,
           captcha: true,
-          error: 'Trang yêu cầu xác minh Captcha hoặc đăng nhập. Hãy hoàn tất trên cửa sổ trình duyệt vừa mở rồi thử lại.'
+          errorKind: 'verify',
+          error: result.verifyKind === 'login'
+            ? 'Trang yêu cầu đăng nhập Shopee/TikTok để xem giá. Hãy đăng nhập trên cửa sổ trình duyệt vừa mở rồi bấm "Đọc lại".'
+            : result.verifyKind === 'blocked'
+              ? 'Trang chặn xem giá (nghi ngờ truy cập tự động). Hãy xác minh trên cửa sổ trình duyệt vừa mở rồi bấm "Đọc lại".'
+              : 'Trang yêu cầu xác minh Captcha. Hãy hoàn tất trên cửa sổ trình duyệt vừa mở rồi bấm "Đọc lại".'
         };
+      }
+
+      // Trang lỗi (404/trang không tồn tại): không tạo sản phẩm rác từ h1/giá
+      // của trang lỗi — báo lỗi để phía giao diện bỏ link này.
+      if (result.isErrorPage) {
+        return { ok: false, errorKind: 'error-page', error: 'Trang sản phẩm không tồn tại hoặc đã bị gỡ.' };
       }
 
       // Trang tải xong mà không đọc được gì (vd trang affiliate chưa render xong
       // hoặc yêu cầu đăng nhập Shopee): báo lỗi để phía giao diện giữ lại tên/giá
       // đã tách từ dòng dán thay vì tạo sản phẩm trống.
-      if (!result.title && !result.price && result.images.length === 0) {
-        return { ok: false, error: 'Không đọc được thông tin sản phẩm từ link này (trang chưa hiện tên/giá/ảnh — có thể cần đăng nhập Shopee trước). Thông tin đã dán sẽ được giữ lại.' };
+      if (this.isEmptyExtract(result)) {
+        return { ok: false, errorKind: 'empty', error: 'Không đọc được thông tin sản phẩm từ link này (trang chưa hiện tên/giá/ảnh — có thể cần đăng nhập Shopee trước). Thông tin đã dán sẽ được giữ lại.' };
       }
 
-      return { ok: true, product: result };
+      const picked = pickPriceFromCandidates(result.priceCandidates);
+      const original = pickPriceFromCandidates(result.originalPriceCandidates);
+      const images = rankImageUrls(result.images).slice(0, 12);
+      const warnings: string[] = [];
+      if (!picked) warnings.push('Không đọc được giá');
+      if (!images.length) warnings.push('Không đọc được ảnh');
+      if (!result.description) warnings.push('Không đọc được mô tả');
+      return {
+        ok: true,
+        product: {
+          url: result.url,
+          sourceUrl: url,
+          title: result.title,
+          description: (result.description || '').slice(0, 1500),
+          price: picked ? picked.display : '',
+          priceValue: picked ? picked.value : undefined,
+          originalPrice: original && (!picked || original.value !== picked.value) ? original.display : undefined,
+          images,
+          selectedImages: images.slice(0, 5),
+          note: '',
+          warnings
+        }
+      };
     } catch (err: any) {
-      return { ok: false, error: err.message };
+      return { ok: false, error: this.aborted ? 'Đã dừng đọc sản phẩm' : err.message };
     }
   }
 

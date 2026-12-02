@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2, Search, Square, Play, Eye, RotateCw } from 'lucide-react';
 import { useApp, type QuickProduct, type QuickJob } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
@@ -27,7 +27,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const api = (window as any).api;
 
   const products = activeProject.quickProducts || [];
-  const jobs = (activeProject.quickJobs || []).filter((job) => job.variantIndex !== undefined || job.id.startsWith('qjob-'));
+  // Hiện cả job quick cũ (không có variantIndex, id không bắt đầu bằng qjob-)
+  // miễn là còn trỏ tới một sản phẩm trong dự án (P2-4) — trước đây filter
+  // ẩn mất các job này khỏi danh sách.
+  const jobs = (activeProject.quickJobs || []).filter((job) => job.variantIndex !== undefined || job.id.startsWith('qjob-') || products.some((p) => p.id === job.productId));
   const setProducts = (updater: (prev: QuickProduct[]) => QuickProduct[]) =>
     updateProjectById(activeProject.id, (p) => ({ ...p, quickProducts: updater(p.quickProducts || []) }));
   const setJobs = (updater: (prev: QuickJob[]) => QuickJob[]) =>
@@ -39,8 +42,72 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const [noPriceMention, setNoPriceMention] = useState(true);
   const [variantsPerProd, setVariantsPerProd] = useState(1);
   const [showCharModal, setShowCharModal] = useState(false);
+  // Lỗi đọc link hiện ngay trên tab (link nào, lỗi gì) — không chỉ nằm trong
+  // Logs (P1-3): mỗi mục {url, title, error, kind} — kind 'error' (đỏ) hoặc
+  // 'warning' (vàng, VD thiếu giá/ảnh nhưng vẫn tạo được sản phẩm).
+  const [readErrors, setReadErrors] = useState<Array<{ url: string; title: string; error: string; kind: 'error' | 'warning' }>>([]);
+  // Sản phẩm đang chọn trong mục kiểm tra — nút "Mở trang sản" mở đúng sản
+  // phẩm này thay vì luôn mở sản phẩm đầu tiên (P2-1).
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const submittingProjects = useRef(new Set<string>());
   const [submitting, setSubmitting] = useState(false);
+  // Cờ dừng do nút "Dừng đọc link" đặt — vòng lặp đọc kiểm tra sau mỗi link
+  // (P0-2). Dùng ref để vòng lặp đang chạy đọc được giá trị mới nhất.
+  const stopRequestedRef = useRef(false);
+
+  // Kho link (Google Drive): trạng thái nối + Client ID/Secret cho lần đầu.
+  const [driveStatus, setDriveStatus] = useState<{ connected: boolean; email: string; sheetUrl: string; sheetTitle: string; pendingCount: number; clientConfigured: boolean } | null>(null);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveMsg, setDriveMsg] = useState('');
+  const [driveClientId, setDriveClientId] = useState('');
+  const [driveClientSecret, setDriveClientSecret] = useState('');
+  const refreshDriveStatus = async () => {
+    try { setDriveStatus(await api.driveStatus?.()); } catch { /* bản cũ chưa có module drive */ }
+  };
+  useEffect(() => { void refreshDriveStatus(); }, []);
+
+  const handleDriveConnect = async () => {
+    setDriveBusy(true);
+    setDriveMsg('');
+    try {
+      if (!driveStatus?.clientConfigured) {
+        if (!driveClientId.trim()) { setDriveMsg('Dán Client ID Google trước (xem hướng dẫn trong docs/nexus-vanzo/huong-dan-noi-google-drive-20261202.md).'); setDriveBusy(false); return; }
+        const r1 = await api.secret?.set?.('google.clientId', driveClientId.trim());
+        if (r1 && !r1.ok) { setDriveMsg(r1.error || 'Không lưu được Client ID.'); setDriveBusy(false); return; }
+        if (driveClientSecret.trim()) {
+          const r2 = await api.secret?.set?.('google.clientSecret', driveClientSecret.trim());
+          if (r2 && !r2.ok) { setDriveMsg(r2.error || 'Không lưu được Client secret.'); setDriveBusy(false); return; }
+        }
+        setDriveClientSecret('');
+      }
+      const res = await api.driveConnect?.();
+      if (res?.ok) {
+        setDriveMsg(`Đã nối Google Drive${res.email ? ` (${res.email})` : ''}. Sheet kho link sẽ tự tạo khi có link mới.`);
+        addLog('[Kho link] Đã nối Google Drive.');
+      } else {
+        setDriveMsg(res?.error || 'Nối Google Drive thất bại.');
+      }
+    } catch (err: any) {
+      setDriveMsg(err?.message || 'Nối Google Drive thất bại.');
+    } finally {
+      setDriveBusy(false);
+      await refreshDriveStatus();
+    }
+  };
+
+  const handleDriveSync = async () => {
+    setDriveBusy(true);
+    setDriveMsg('');
+    try {
+      const res = await api.driveSyncPending?.();
+      setDriveMsg(res?.ok ? `Đã đồng bộ ${res.synced} link lên Sheet.` : `Đồng bộ được ${res.synced} link, ${res.failed} link lỗi: ${res.error || ''}`);
+    } catch (err: any) {
+      setDriveMsg(err?.message || 'Đồng bộ thất bại.');
+    } finally {
+      setDriveBusy(false);
+      await refreshDriveStatus();
+    }
+  };
 
   // Dàn nhân vật Làm nhanh (không giới hạn số lượng): nhân vật đầu làm chính,
   // các nhân vật còn lại vẫn kèm vào prompt + payload để Muse giữ đúng mặt.
@@ -66,7 +133,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     const withoutUrl = entries.filter((e) => !e.url);
     // Dòng không có link: thêm làm sản phẩm nhập tay với tên/giá đã tách từ dòng.
     for (const entry of withoutUrl) {
-      if (!entry.title && !entry.price) continue;
+      if (!entry.title && !entry.price) {
+        setReadErrors((prev) => [...prev, { url: '', title: '', error: 'Dòng không có link và không tách được tên/giá nên đã bỏ qua.', kind: 'error' }]);
+        continue;
+      }
       setProducts((prev) => [
         ...prev,
         {
@@ -84,48 +154,103 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     }
     if (!withUrl.length) return;
 
+    // Mở lượt đọc mới: reset cờ dừng ở main (shop:beginRead) rồi vòng lặp
+    // kiểm tra cờ sau mỗi link — bấm "Dừng đọc link" dừng thật cả lượt (P0-2).
+    setReadErrors([]);
+    stopRequestedRef.current = false;
     setReading(true);
-    for (const entry of withUrl) {
-      addLog(`[Làm nhanh] Đang đọc link: ${entry.url}`);
-      const res = await api.shopRead(entry.url);
-      if (res?.ok && res.product) {
-        const p = res.product;
-        setProducts((prev) => [
-          ...prev,
-          {
-            id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-            url: p.url,
-            title: pickProductTitle(p.title, entry.title),
-            price: p.price || entry.price,
-            description: p.description || '',
-            images: p.images || [],
-            selectedImages: (p.images || []).slice(0, 5),
-            note: '',
-            commission: entry.commission
+    try {
+      await api.shopBeginRead?.().catch(() => {});
+      for (const entry of withUrl) {
+        if (stopRequestedRef.current) {
+          addLog('[Làm nhanh] Đã dừng đọc link theo yêu cầu.', 'warning');
+          break;
+        }
+        addLog(`[Làm nhanh] Đang đọc link: ${entry.url}`);
+        let res: any;
+        try {
+          res = await api.shopRead(entry.url);
+        } catch (err: any) {
+          res = { ok: false, error: err?.message || 'Lỗi không xác định khi đọc link.' };
+        }
+        if (stopRequestedRef.current) {
+          addLog('[Làm nhanh] Đã dừng đọc link theo yêu cầu.', 'warning');
+          break;
+        }
+        // Kho link (Drive): ghi 1 dòng cho link vừa dán/đọc xong — dùng dữ
+        // liệu thật đã đọc được, không thì tên/giá đã tách từ dòng dán.
+        // Ghi local luôn, đồng bộ lên Sheet nếu đã nối; lỗi đồng bộ không
+        // chặn luồng đọc link.
+        const recordLink = (resolvedUrl: string, title: string, price: string, priceValue: number | null) => {
+          void api.driveRecordLink?.({
+            sourceUrl: entry.url,
+            resolvedUrl,
+            title,
+            price,
+            priceValue,
+            commission: entry.commission,
+            projectId: activeProject.id,
+            projectName: activeProject.name
+          }).catch(() => {});
+        };
+        if (res?.ok && res.product) {
+          const p = res.product;
+          if (Array.isArray(p.warnings)) {
+            for (const w of p.warnings) {
+              setReadErrors((prev) => [...prev, { url: p.url || entry.url, title: p.title || entry.title, error: String(w), kind: 'warning' }]);
+            }
           }
-        ]);
-      } else {
-        // Đọc link thất bại (vd link affiliate chưa hiện thông tin sản phẩm):
-        // giữ lại tên/giá đã tách từ dòng làm dữ liệu dự phòng, không bỏ sản phẩm.
-        // Người dùng thêm ảnh tay vào thẻ sản phẩm rồi vẫn tạo video được.
-        addLog(`[Làm nhanh] Lỗi đọc link ${entry.url}: ${res?.error} — giữ lại tên/giá từ dòng đã dán.`, 'error');
-        setProducts((prev) => [
-          ...prev,
-          {
-            id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-            url: entry.url,
-            title: entry.title || 'Sản phẩm',
-            price: entry.price,
-            description: '',
-            images: [],
-            selectedImages: [],
-            note: '',
-            commission: entry.commission
+          setProducts((prev) => [
+            ...prev,
+            {
+              id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              url: p.url,
+              sourceUrl: entry.url,
+              title: pickProductTitle(p.title, entry.title),
+              price: p.price || entry.price,
+              priceValue: p.priceValue,
+              description: p.description || '',
+              images: p.images || [],
+              selectedImages: (p.images || []).slice(0, 5),
+              note: '',
+              commission: entry.commission
+            }
+          ]);
+          recordLink(p.url || entry.url, pickProductTitle(p.title, entry.title), p.price || entry.price, p.priceValue ?? null);
+        } else {
+          const errorKind = res?.errorKind;
+          const errorMsg = res?.error || 'Không đọc được link.';
+          setReadErrors((prev) => [...prev, { url: entry.url, title: entry.title, error: errorMsg, kind: 'error' }]);
+          addLog(`[Làm nhanh] Lỗi đọc link ${entry.url}: ${errorMsg}`, 'error');
+          // Trang lỗi (404) hoặc link không phải trang sản phẩm: KHÔNG tạo sản
+          // phẩm (P1-6) — chỉ giữ lại tên/giá khi đọc thất bại vì trang chưa
+          // render/captcha, để anh thêm ảnh tay rồi vẫn tạo video được.
+          if (errorKind === 'error-page' || errorKind === 'not-product') {
+            recordLink(entry.url, entry.title || 'Sản phẩm', entry.price, null);
+            continue;
           }
-        ]);
+          setProducts((prev) => [
+            ...prev,
+            {
+              id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              url: entry.url,
+              sourceUrl: entry.url,
+              title: entry.title || 'Sản phẩm',
+              price: entry.price,
+              description: '',
+              images: [],
+              selectedImages: [],
+              note: '',
+              commission: entry.commission
+            }
+          ]);
+          recordLink(entry.url, entry.title || 'Sản phẩm', entry.price, null);
+        }
       }
+    } finally {
+      await api.shopEndRead?.().catch(() => {});
+      setReading(false);
     }
-    setReading(false);
   };
 
   const handleAddManual = () => {
@@ -155,13 +280,20 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       if (res?.ok && res.product) {
         const p = res.product;
         const images: string[] = p.images || [];
+        if (Array.isArray(p.warnings)) {
+          for (const w of p.warnings) {
+            setReadErrors((prev) => [...prev, { url: p.url || prod.url, title: p.title || prod.title, error: String(w), kind: 'warning' }]);
+          }
+        }
         setProducts((prev) =>
           prev.map((x) =>
             x.id === prod.id
               ? {
                   ...x,
+                  url: p.url || x.url,
                   title: pickProductTitle(p.title, x.title),
                   price: p.price || x.price,
+                  priceValue: p.priceValue ?? x.priceValue,
                   description: p.description || x.description,
                   images,
                   selectedImages: x.selectedImages.filter((img) => images.includes(img)).slice(0, 5)
@@ -171,6 +303,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         );
         addLog(`[Làm nhanh] Đã đọc lại: ${p.title || prod.title}`);
       } else {
+        setReadErrors((prev) => [...prev, { url: prod.url, title: prod.title, error: res?.error || 'Không đọc lại được link.', kind: 'error' }]);
         addLog(`[Làm nhanh] Lỗi đọc lại link ${prod.url}: ${res?.error}`, 'error');
       }
     } finally {
@@ -198,6 +331,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         return { ...p, selectedImages: [...p.selectedImages, img] };
       })
     );
+  };
+
+  // Xóa 1 sản phẩm đã dán: xóa cả sản phẩm và các việc đang chờ của nó
+  // (tránh việc mồ côi chạy tiếp); ô dán link không bị ảnh hưởng.
+  const removeProduct = (id: string) => {
+    setProducts((p) => p.filter((x) => x.id !== id));
+    setJobs((js) => js.filter((j) => !(j.productId === id && j.status === 'queued')));
+    setSelectedProductId((cur) => (cur === id ? '' : cur));
   };
 
   const handleUploadProdImg = (prodId: string, files: FileList | null) => {
@@ -233,7 +374,15 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     slotId: `${product.id}-v${job.variantIndex || 1}`,
     aspectRatio: scriptCfg.aspectRatio,
     preferredAccountId: scriptCfg.preferredAccountId || 'auto',
-    prompt: `Review sản phẩm: ${product.title}. ${product.description ? `Mô tả: ${product.description.slice(0, 500)} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${product.price}.`} ${product.note}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
+    // Mẫu kịch bản + số cảnh đã nối vào payload (P1-5): trước đây 2 control
+    // này chỉ ghi scriptCfg, không đi vào việc Muse. Prompt cũng ghi rõ để
+    // lane nào chưa đọc 2 trường này vẫn làm đúng.
+    template: scriptCfg.template,
+    sceneCount: scriptCfg.sceneCount,
+    // Mô tả gửi đủ 1500 ký tự như ô UI (P1-4) — trước đây chỉ slice(0, 500).
+    // Giá chỉ nhắc khi tắt checkbox "Không nhắc giá" và giá đọc được (P2-2:
+    // trước đây giá rỗng vẫn sinh ra "Giá: ." trong prompt).
+    prompt: `Review sản phẩm: ${product.title}. Mẫu kịch bản: ${scriptCfg.template}. Số cảnh: ${scriptCfg.sceneCount}. ${product.description ? `Mô tả: ${product.description.slice(0, 1500)} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : product.price ? `Giá: ${product.price}.` : ''} ${product.note}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
     backgroundRef: activeProject.bgMode === 'reference' ? { image: activeProject.bgImage, mediaId: activeProject.bgMediaId } : undefined,
     lockedCharacters: cast,
     lockedProductImages: product.selectedImages
@@ -298,6 +447,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       return { job, product };
     }));
     await submitJobs(entries, true);
+    // Kho link: sản phẩm đã đưa vào làm video → trạng thái "đã làm video".
+    for (const product of validProducts) {
+      if (product.url) void api.driveMarkDone?.(product.sourceUrl || product.url, activeProject.id).catch(() => {});
+    }
   };
 
   const handleRetryJob = async (job: QuickJob) => {
@@ -347,8 +500,12 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           <button
             className="btn"
             style={{ flex: 1, fontSize: 11.5 }}
-            title="Mở cửa sổ trình duyệt trang sản (cùng cửa sổ dùng để đăng nhập shop / xác minh captcha)"
-            onClick={() => api.shopShow(true, products.find((p) => p.url)?.url || 'https://shopee.vn/')}
+            title="Mở cửa sổ trình duyệt trang sản đang chọn (bấm vào thẻ sản phẩm để chọn; cùng cửa sổ dùng để đăng nhập shop / xác minh captcha)"
+            onClick={() => {
+              const selected = products.find((p) => p.id === selectedProductId);
+              const last = [...products].reverse().find((p) => p.url);
+              api.shopShow(true, selected?.url || last?.url || 'https://shopee.vn/');
+            }}
           >
             Mở trang sản
           </button>
@@ -431,6 +588,38 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           <input type="checkbox" checked={noPriceMention} onChange={(e) => setNoPriceMention(e.target.checked)} />
           <span>Không nhắc giá trong video (affiliate)</span>
         </label>
+
+        <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 10 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>KHO LINK (GOOGLE DRIVE)</div>
+          <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 8 }}>
+            Link đã dán/đọc xong được lưu thêm 1 bản lên Google Sheet để anh quản lý.
+            {driveStatus?.connected
+              ? ` Đã nối: ${driveStatus.email || 'Google Drive'}${driveStatus.pendingCount ? ` · ${driveStatus.pendingCount} link chờ đồng bộ.` : ' · đã đồng bộ hết.'}`
+              : ' Chưa nối — link vẫn được lưu local trong app, không mất.'}
+          </div>
+          {driveStatus && !driveStatus.clientConfigured && (
+            <>
+              <label className="label">GOOGLE OAUTH — CLIENT ID (DESKTOP APP)</label>
+              <input className="input" style={{ marginBottom: 6 }} placeholder="VD 123456789-abc.apps.googleusercontent.com" value={driveClientId} onChange={(e) => setDriveClientId(e.target.value)} />
+              <label className="label">CLIENT SECRET</label>
+              <input className="input" type="password" style={{ marginBottom: 8 }} placeholder="Dán Client secret (lưu mã hóa, không hiện lại)" value={driveClientSecret} onChange={(e) => setDriveClientSecret(e.target.value)} />
+              <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 8 }}>Tạo trong Google Cloud Console (OAuth client loại Desktop app) — xem docs/nexus-vanzo/huong-dan-noi-google-drive-20261202.md</div>
+            </>
+          )}
+          <div className="row" style={{ flexWrap: 'wrap' }}>
+            <button className="btn btn-yellow" disabled={driveBusy} onClick={() => void handleDriveConnect()}>
+              {driveStatus?.connected ? 'Nối lại Google Drive' : 'Nối Google Drive'}
+            </button>
+            {driveStatus?.connected && (
+              <>
+                <button className="btn" disabled={driveBusy || !driveStatus.sheetUrl} onClick={() => void api.driveOpenSheet?.()}>Mở Sheet</button>
+                <button className="btn" disabled={driveBusy || !driveStatus.pendingCount} onClick={() => void handleDriveSync()}>Đồng bộ lại ({driveStatus.pendingCount})</button>
+                <button className="btn" disabled={driveBusy} onClick={async () => { await api.driveDisconnect?.(); setDriveMsg('Đã ngắt kết nối Google Drive. Link local vẫn giữ nguyên.'); await refreshDriveStatus(); }}>Ngắt kết nối</button>
+              </>
+            )}
+          </div>
+          {driveMsg && <div style={{ fontSize: 11.5, marginTop: 8, color: '#facc15' }}>{driveMsg}</div>}
+        </div>
       </div>
 
       {/* Cột phải Làm nhanh */}
@@ -443,21 +632,69 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             placeholder={"Mỗi dòng 1 link, VD:\nhttps://shopee.vn/...\nhttps://www.tiktok.com/view/product/..."}
             value={linksText}
             onChange={(e) => setLinksText(e.target.value)}
+            onKeyDown={(e) => {
+              // Ctrl+A trong ô dán link: Electron trên máy anh không chọn hết
+              // text (không có menu Edit với role selectAll) nên xử lý trực
+              // tiếp tại ô — chọn toàn bộ text trong ô, Delete/Backspace sau
+              // đó xóa hết như textarea thường.
+              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+                e.preventDefault();
+                e.currentTarget.select();
+              }
+            }}
           />
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <div className="row">
               <button className="btn btn-yellow" disabled={reading} onClick={handleReadLinks}><Search size={14} /> Đọc link</button>
-              {reading && <button className="btn btn-danger" onClick={() => { api.shopStop(); setReading(false); }}><Square size={14} /> Dừng đọc link</button>}
+              {reading && <button className="btn btn-danger" onClick={() => { stopRequestedRef.current = true; api.shopStop(); setReading(false); }}><Square size={14} /> Dừng đọc link</button>}
               <button className="btn" onClick={handleAddManual}><Plus size={14} /> Nhập tay 1 sản phẩm</button>
+              <button
+                className="btn"
+                disabled={!linksText.trim()}
+                title="Xóa toàn bộ link đã dán trong ô này — các sản phẩm đã đọc xong KHÔNG bị ảnh hưởng"
+                onClick={() => {
+                  if (window.confirm('Xóa toàn bộ link đã dán trong ô này?\n(Các sản phẩm đã đọc xong không bị ảnh hưởng.)')) setLinksText('');
+                }}
+              ><Trash2 size={14} /> Xóa tất cả</button>
             </div>
             <span style={{ fontSize: 12, color: 'var(--muted)' }}>{products.length} sản phẩm</span>
           </div>
+          {readErrors.length > 0 && (
+            <div style={{ marginTop: 10 }}>
+              {readErrors.map((e, i) => (
+                <div key={i} style={{ fontSize: 12, color: e.kind === 'error' ? '#fca5a5' : '#facc15', marginBottom: 4 }}>
+                  {e.kind === 'error' ? '✕ ' : '⚠ '}{e.title ? `${e.title} — ` : ''}{e.url ? `${e.url}: ` : ''}{e.error}
+                </div>
+              ))}
+              <button className="btn" style={{ fontSize: 11, marginTop: 4 }} onClick={() => setReadErrors([])}>Ẩn thông báo</button>
+            </div>
+          )}
         </div>
 
         <div className="card">
           <div className="card-title" style={{ color: '#facc15' }}>2. KIỂM TRA SẢN PHẨM (BẤM ẢNH ĐỂ CHỌN / BỎ, TỐI ĐA 5 ẢNH GỬI MUSE)</div>
+          {products.length > 0 && (
+            <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 8 }}>
+              <button
+                className="btn btn-danger"
+                title="Xóa tất cả sản phẩm đã đọc (kèm các việc đang chờ) — ô dán link không bị ảnh hưởng"
+                onClick={() => {
+                  if (window.confirm(`Xóa tất cả ${products.length} sản phẩm đã đọc (kèm các việc đang chờ của chúng)?\nÔ dán link không bị ảnh hưởng.`)) {
+                    setProducts(() => []);
+                    setJobs((js) => js.filter((j) => j.status !== 'queued'));
+                    setSelectedProductId('');
+                  }
+                }}
+              ><Trash2 size={13} /> Xóa tất cả sản phẩm</button>
+            </div>
+          )}
           {products.map((prod, idx) => (
-            <div key={prod.id} style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 12, marginBottom: 10, background: 'var(--bg)' }}>
+            <div
+              key={prod.id}
+              onClick={() => setSelectedProductId(prod.id)}
+              title="Bấm vào thẻ để chọn sản phẩm này (nút Mở trang sản sẽ mở đúng sản phẩm đã chọn)"
+              style={{ border: selectedProductId === prod.id ? '1px solid #eab308' : '1px solid var(--border)', borderRadius: 10, padding: 12, marginBottom: 10, background: 'var(--bg)' }}
+            >
               <div className="row" style={{ marginBottom: 10 }}>
                 <span className="badge" style={{ background: '#eab308', color: '#000', fontWeight: 700 }}>{idx + 1}</span>
                 <input className="input" style={{ flex: 1 }} placeholder="Tên sản phẩm" value={prod.title} onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, title: e.target.value } : x))} />
@@ -472,7 +709,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                     </button>
                   </>
                 ) : null}
-                <button className="btn btn-danger" onClick={() => setProducts((p) => p.filter((x) => x.id !== prod.id))}><Trash2 size={13} /></button>
+                <button className="btn btn-danger" title="Xóa sản phẩm này (cả link đã dán và các việc đang chờ của nó)" onClick={() => removeProduct(prod.id)}><Trash2 size={13} /></button>
               </div>
 
               {prod.commission ? (

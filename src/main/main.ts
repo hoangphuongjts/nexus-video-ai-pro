@@ -25,6 +25,7 @@ import { AutoVideoModule } from './modules/autovideo/AutoVideoModule';
 import { AutoPublishModule } from './modules/publisher/AutoPublishModule';
 import { AiHubModule } from './modules/ai/AiHubModule';
 import { AppUpdateModule } from './modules/update/AppUpdateModule';
+import { GoogleDriveModule } from './modules/google/GoogleDriveModule';
 
 let mainWindow: BrowserWindow | null = null;
 const container = new Container();
@@ -172,7 +173,8 @@ app.whenReady().then(async () => {
     .use(new AutoVideoModule())
     .use(new AutoPublishModule())
     .use(new AiHubModule())
-    .use(new AppUpdateModule());
+    .use(new AppUpdateModule())
+    .use(new GoogleDriveModule());
 
   await registry.initAll(container);
   const ffmpegMod = container.resolve<FfmpegModule>('ffmpegModule');

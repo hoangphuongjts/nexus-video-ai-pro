@@ -10,8 +10,13 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 | [Prompt AI Agent và module dựng video](prompt-ai-agent-va-dung-video.md) | Đọc mục tiêu, cầu nối cần kiểm thử và tiêu chí bàn giao |
 | [Kiểm tra nút bấm Nexus so với Vanzo 1.4.29](kiem-tra-nut-bam-20261130.md) | Tra kết quả audit 66 nút bấm (30/11/2026), kèm 3 video thao tác Vanzo |
 | [Biên bản rà soát P0](sua-loi-p0-20261130.md) | Tra phần đã sửa và giới hạn nhận ảnh Muse |
+| [Hướng dẫn nối Google Drive cho kho link](huong-dan-noi-google-drive-20261202.md) | Tạo OAuth client Desktop app, nối Drive và kiểm thử Sheet kho link |
 
 ## Mốc hiện tại
+
+- **02/12/2026 · Sửa vòng đối chiếu v2 chế độ Làm nhanh (P0-2, P0-3, P1-1–P1-8, P2-1–P2-4, P2-8, P2-9).** Nút "Dừng đọc link" dừng thật cả lượt; bản nháp Studio dùng tên/giá/mô tả thật từ sản phẩm đã đọc, không đưa URL vào lời thoại; giá chọn theo thứ tự JSON-LD → meta → selector → regex; chờ render SPA tối đa 10s + thử lại 1 lần; lỗi link hiện ngay trên tab; mô tả vào prompt đủ 1500 ký tự; mẫu kịch bản + số cảnh nối vào payload; trang lỗi/404 không tạo sản phẩm; captcha/đăng nhập tự đọc lại sau xác minh tay; ảnh ưu tiên gallery chính. Thêm nút "Nghe thử giọng" trong khung LỜI THOẠI & KỸ THUẬT (đọc thử đúng giọng + provider đang chọn), nút × xóa từng link/sản phẩm, nút "Xóa tất cả" riêng cho ô dán link và cho sản phẩm, Ctrl+A chọn hết trong ô dán link, và kho link Google Drive (xem dưới). Kiểm chứng: `tests/quick-read-fixes.test.js` + `tests/shop-scrape.test.js`.
+
+- **02/12/2026 · Kho link làm nhanh lên Google Drive.** Link dán/đọc xong lưu thêm 1 bản lên Sheet "Nexus — Kho link làm nhanh" (ngày/link gốc/link resolve/tên/giá/% hoa hồng/hoa hồng ước tính/dự án/trạng thái), trùng link không ghi trùng; chưa nối Drive thì lưu local (`link-archive.json`) làm dự phòng. Cần anh tạo OAuth client loại "Desktop app" trong Google Cloud Console (Client ID + Client secret) rồi dán vào mục KHO LINK trong tab Làm nhanh — xem [hướng dẫn nối Google Drive](huong-dan-noi-google-drive-20261202.md). OAuth thật chưa kiểm chứng trên Windows (chỉ test với fetch giả).
 
 - **02/12/2026 · Làm nhanh đầy đủ giống Vanzo 1.4.29.** Dự án quick mở lại tab dán link/đọc link/tạo video (không giới hạn số link theo quyết định của anh), thêm "Đọc lại"/"Xem" từng sản phẩm, ô "Mô tả đọc được", chọn bối cảnh và nút "Mở trang sản"/"Ẩn trang sản". Đọc được link affiliate Shopee (tách URL khỏi dòng có tên/giá/hoa hồng, chờ JS render). Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 

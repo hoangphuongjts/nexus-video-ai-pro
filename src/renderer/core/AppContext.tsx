@@ -146,8 +146,13 @@ export interface ScriptConfig {
 export interface QuickProduct {
   id: string;
   url: string;
+  /** URL gốc đã dán (VD link affiliate.shopee.vn) — url là URL đã resolve về
+   * trang sản phẩm thật. Giữ cả hai để kiểm tra param affiliate còn nguyên. */
+  sourceUrl?: string;
   title: string;
   price: string;
+  /** Giá đã chuẩn hoá về số (đồng) — dùng để so sánh/sắp xếp, hiển thị vẫn dùng price. */
+  priceValue?: number;
   description: string;
   images: string[];
   selectedImages: string[];
@@ -1063,7 +1068,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCastCharacterIds(castCharacterIds.filter((x) => x !== id));
   };
   const setBgMode = (bgMode: 'ai' | 'reference') => updateActiveProject((p) => ({ ...p, bgMode }));
-  const setBgImage = (bgImage: string) => updateActiveProject((p) => ({ ...p, bgImage, bgMediaId: '', bgId: '', bgName: '', bgDescription: '' }));
+  // Tải ảnh bối cảnh mới: giữ lại mô tả bối cảnh cũ (P2-3) — mô tả là chữ do
+  // người dùng viết, không gắn với file ảnh cũ; chỉ xóa định danh media cũ.
+  const setBgImage = (bgImage: string) => updateActiveProject((p) => ({ ...p, bgImage, bgMediaId: '', bgId: '', bgName: '' }));
   const setScriptCfg: React.Dispatch<React.SetStateAction<ScriptConfig>> = (val) =>
     updateActiveProject((p) => ({ ...p, scriptCfg: typeof val === 'function' ? val(p.scriptCfg) : val }));
   useEffect(() => {

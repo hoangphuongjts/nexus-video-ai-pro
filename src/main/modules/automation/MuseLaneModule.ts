@@ -75,6 +75,10 @@ export interface BatchJobInput {
   title?: string;
   slotId?: string;
   aspectRatio?: string;
+  /** Mẫu kịch bản + số cảnh ở tab Làm nhanh (P1-5) — trước đây 2 control này
+   * chỉ ghi scriptCfg, không đi vào payload gửi Muse. */
+  template?: string;
+  sceneCount?: number;
   prompt: string;
   referenceImageUrl?: string;
   referenceImageMediaId?: string;

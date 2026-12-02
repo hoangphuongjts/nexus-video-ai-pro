@@ -102,21 +102,30 @@ test('4. Thẻ sản phẩm có Đọc lại, Xem và ô Mô tả đọc đượ
 });
 
 test('5. ShopScraperModule chờ link affiliate Shopee render xong mới đọc', () => {
-  const body = fnBody(scraperSrc, 'async readProduct(', 'async readMusic(');
+  // Việc chờ render đã tách khỏi readProduct thành waitForProductReady (vòng
+  // v2): nhận diện affiliate + poll tín hiệu giá/gallery tới 10s, thử lại 1
+  // lần khi rỗng; extractProduct trả về URL thật sau chuyển hướng.
+  const readBody = fnBody(scraperSrc, 'async readProduct(', 'async readMusic(');
+  const waitBody = fnBody(scraperSrc, 'private async waitForProductReady', 'private async extractProduct');
+  const extractBody = fnBody(scraperSrc, 'private async extractProduct', 'private isEmptyExtract');
   assert.ok(
-    body.includes('affiliate\\.shopee\\.vn'),
-    'readProduct phải nhận diện link affiliate.shopee.vn'
+    waitBody.includes('isAffiliateShopeeUrl'),
+    'waitForProductReady phải nhận diện link affiliate.shopee.vn'
   );
   assert.ok(
-    body.includes('hasPrice'),
-    'readProduct phải chờ cho tới khi trang affiliate hiện giá hoặc chuyển khỏi affiliate'
+    waitBody.includes('hasPrice'),
+    'waitForProductReady phải chờ cho tới khi trang affiliate hiện giá hoặc chuyển khỏi affiliate'
   );
   assert.ok(
-    body.includes('for (let i = 0; i < 8; i++)') && body.includes('setTimeout(r, 1000)'),
-    'readProduct phải chờ tối đa ~8s (poll mỗi 1s) cho JS của trang affiliate chuyển hướng/render xong'
+    readBody.includes('waitForProductReady(win, 10000)'),
+    'readProduct phải chờ tối đa 10s cho JS của trang affiliate chuyển hướng/render xong'
   );
   assert.ok(
-    body.includes("url: href"),
-    'readProduct phải trả về URL thật sau chuyển hướng (location.href), không phải URL affiliate gốc'
+    readBody.includes('isEmptyExtract(result)'),
+    'readProduct thử lại 1 lần khi trang chưa render xong dữ liệu'
+  );
+  assert.ok(
+    extractBody.includes('url: href'),
+    'extractProduct phải trả về URL thật sau chuyển hướng (location.href), không phải URL affiliate gốc'
   );
 });
