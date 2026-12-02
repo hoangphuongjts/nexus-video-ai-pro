@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Nghiệm thu video mẫu trên Electron.** Nạp video qua hộp tệp Windows, dò mốc, tạo bản nháp và mở lại. Hai mẫu cho kết quả mốc khác nhau. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Xuất lô Làm nhanh.** Một nút xuất nhiều MP4 riêng trong dự án. Trên Electron dev, hai tệp xuất đúng, một việc lỗi được báo và một việc thiếu clip được bỏ qua. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · MP4 theo biến thể Làm nhanh.** Ghép phim xuất riêng theo sản phẩm và biến thể. Hai MP4 cùng caption riêng đã được kiểm tra trên Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

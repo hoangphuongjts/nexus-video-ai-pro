@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { app, BrowserWindow, ipcMain, net, protocol } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol } from 'electron';
 import { Container } from './core/Container';
 import { EventBus } from './core/EventBus';
 import { ModuleRegistry } from './core/ModuleRegistry';
@@ -181,6 +181,31 @@ app.whenReady().then(async () => {
     }
   });
   registerCoreIpc(store, secrets, mediaStore, license, logger);
+  ipcMain.handle('media:pickSample', async (event, projectId: string) => {
+    if (typeof projectId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(projectId)) {
+      return { ok: false, error: 'Mã dự án không hợp lệ.' };
+    }
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    if (!parent) return { ok: false, error: 'Không mở được hộp chọn video.' };
+    try {
+      const picked = await dialog.showOpenDialog(parent, {
+        title: 'Chọn video mẫu',
+        properties: ['openFile'],
+        filters: [{ name: 'Video mẫu', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi'] }]
+      });
+      if (picked.canceled || !picked.filePaths[0]) return { ok: false, canceled: true };
+      const source = picked.filePaths[0];
+      const name = path.basename(source);
+      const stat = await fs.promises.stat(source);
+      if (!stat.isFile() || !/\.(mp4|webm|mov|m4v|mkv|avi)$/i.test(name) || stat.size === 0 || stat.size > 40 * 1024 * 1024) {
+        return { ok: false, error: 'Chọn video hợp lệ, dung lượng tối đa 40 MB.' };
+      }
+      const saved = mediaStore.saveMedia(projectId, 'sample', name, await fs.promises.readFile(source));
+      return saved.ok ? { ok: true, name, mediaId: saved.mediaId } : { ok: false, error: 'Không lưu được video mẫu.' };
+    } catch {
+      return { ok: false, error: 'Không đọc được video mẫu. Hãy chọn lại tệp.' };
+    }
+  });
   ipcMain.handle('media:inspectSample', (_e, projectId: string, mediaId: string) => {
     if (typeof projectId !== 'string' || !projectId || typeof mediaId !== 'string') {
       return { ok: false, error: 'Thiếu mã dự án hoặc tệp video mẫu.' };

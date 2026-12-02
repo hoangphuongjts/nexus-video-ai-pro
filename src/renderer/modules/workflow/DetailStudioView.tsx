@@ -494,25 +494,21 @@ export default function DetailStudioView() {
     }
   };
 
-  const loadCloneSample = async (file: File) => {
+  const loadCloneSample = async () => {
     const projectId = activeProject.id;
     if (sampleJob) return;
-    if (!/\.(mp4|webm|mov|m4v|mkv|avi)$/i.test(file.name) || file.size === 0 || file.size > 40 * 1024 * 1024) {
-      setSampleErrors((errors) => ({ ...errors, [projectId]: 'Chọn video hợp lệ, dung lượng tối đa 40 MB.' }));
-      return;
-    }
     setSampleJobs((jobs) => ({ ...jobs, [projectId]: 'loading' }));
     setSampleErrors((errors) => ({ ...errors, [projectId]: undefined }));
     try {
-      const data = new Uint8Array(await file.arrayBuffer());
-      const saved = await api.media.save(projectId, 'sample', file.name, data);
-      if (!saved?.ok || !saved.mediaId) throw new Error();
+      const saved = await api.media.pickSample(projectId);
+      if (saved?.canceled) return;
+      if (!saved?.ok || !saved.mediaId) throw new Error(saved?.error || 'Không lưu được video mẫu.');
       updateProjectById(projectId, (project) => ({
-        ...project, cloneSampleVideo: { name: file.name, mediaId: saved.mediaId }
+        ...project, cloneSampleVideo: { name: saved.name, mediaId: saved.mediaId }
       }));
       addLog('[Sao chép ý tưởng] Đã lưu video mẫu vào dự án.');
-    } catch {
-      setSampleErrors((errors) => ({ ...errors, [projectId]: 'Không lưu được video mẫu. Hãy thử lại.' }));
+    } catch (error) {
+      setSampleErrors((errors) => ({ ...errors, [projectId]: error instanceof Error ? error.message : 'Không lưu được video mẫu.' }));
     } finally {
       setSampleJobs((jobs) => ({ ...jobs, [projectId]: undefined }));
     }
@@ -787,20 +783,10 @@ export default function DetailStudioView() {
           {activeProject.mode === 'clone' && (
             <div className="card" style={{ padding: 10, marginBottom: 10, borderColor: '#a855f7' }}>
               <div style={{ fontSize: 11.5, fontWeight: 800, color: '#c084fc', marginBottom: 6 }}>SAO CHÉP Ý TƯỞNG</div>
-              <label className="btn" style={{ width: '100%', justifyContent: 'center', fontSize: 11.5, marginBottom: 6, cursor: 'pointer' }}>
-                <Upload size={12} /> {sampleJob === 'loading' ? 'Đang lưu video mẫu...' : sampleVideo?.name ? 'Đổi video mẫu' : 'Nạp video mẫu (tối đa 40 MB)'}
-                <input
-                  type="file"
-                  accept=".mp4,.webm,.mov,.m4v,.mkv,.avi"
-                  disabled={Boolean(sampleJob)}
-                  hidden
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = '';
-                    if (file) void loadCloneSample(file);
-                  }}
-                />
-              </label>
+              <button type="button" className="btn" disabled={Boolean(sampleJob)} onClick={() => void loadCloneSample()}
+                style={{ width: '100%', justifyContent: 'center', fontSize: 11.5, marginBottom: 6 }}>
+                <Upload size={12} /> {sampleJob === 'loading' ? 'Đang chọn hoặc lưu video...' : sampleVideo?.name ? 'Đổi video mẫu' : 'Nạp video mẫu (tối đa 40 MB)'}
+              </button>
               {sampleVideo?.name && <div className="label">{sampleVideo.name}</div>}
               {sampleMediaId && samplePreview?.mediaId === sampleMediaId && (
                 samplePreview.url ? <video
@@ -1106,7 +1092,7 @@ export default function DetailStudioView() {
             </select>
           </div>
           <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 8 }}>
-            Mỗi cảnh ~10s • Tổng dự kiến <strong>{scriptCfg.sceneCount * 10} giây</strong>
+            {scenes.length ? 'Theo thời lượng từng cảnh' : 'Mỗi cảnh khoảng 10 giây'} · Tổng dự kiến <strong>{(scenes.length ? scenes.reduce((total, scene) => total + (scene.durationSec ?? 10), 0) : scriptCfg.sceneCount * 10).toLocaleString('vi-VN', { maximumFractionDigits: 2 })} giây</strong>
           </div>
 
           <button className="btn" style={{ width: '100%', justifyContent: 'space-between', fontSize: 12 }} onClick={() => setShowAdvanced((v) => !v)}>
@@ -1288,7 +1274,7 @@ export default function DetailStudioView() {
                       <strong>Cảnh {scene.index}</strong>
                     </div>
                     <div className="row">
-                      <span style={{ fontSize: 12, color: 'var(--muted)' }}>~10s</span>
+                      <span style={{ fontSize: 12, color: 'var(--muted)' }}>{scene.durationSec === undefined ? 'Khoảng 10 giây' : scene.durationSec.toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + ' giây'}</span>
                       <button
                         className="btn"
                         style={{ padding: '3px 7px', fontSize: 11 }}
