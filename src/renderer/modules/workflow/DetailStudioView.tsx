@@ -1836,18 +1836,19 @@ export default function DetailStudioView() {
                     ẢNH CHỜ GÁN ({(unassignedImages || []).length}) — ảnh Muse trả về nhưng chưa xác định đúng cảnh, chọn cảnh để gán tay
                   </div>
                   {(unassignedImages || []).map((img) => {
-                    const runningImageJobs = (activeProject.quickJobs || []).filter((j) => j.kind === 'image' && j.status === 'running');
-                    const target = imageAssignTarget[img.id] || runningImageJobs[0]?.id || '';
+                    const runningImageJobs = (activeProject.quickJobs || []).filter((j) => j.kind === 'image' && j.status === 'running' && j.laneId === img.laneId && j.runId);
+                    const target = runningImageJobs.find((job) => job.runId === imageAssignTarget[img.id]);
                     return (
                       <div key={img.id} className="row" style={{ gap: 8, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' }}>
                         {img.imageUrl ? <img src={img.imageUrl} alt={img.name} style={{ width: 72, height: 72, objectFit: 'cover', borderRadius: 6 }} /> : null}
                         <span style={{ fontSize: 12 }}>{img.name}{img.reason ? ` — ${img.reason}` : ''}</span>
                         {runningImageJobs.length > 0 ? (
                           <>
-                            <select className="input" value={target} onChange={(e) => setImageAssignTarget((prev) => ({ ...prev, [img.id]: e.target.value }))} style={{ maxWidth: 220 }}>
-                              {runningImageJobs.map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
+                            <select className="input" aria-label="Chọn tác vụ ảnh nhận kết quả" value={target?.runId || ''} onChange={(e) => setImageAssignTarget((prev) => ({ ...prev, [img.id]: e.target.value }))} style={{ maxWidth: 220 }}>
+                              <option value="">Chọn tác vụ ảnh</option>
+                              {runningImageJobs.map((j) => <option key={j.runId} value={j.runId}>{j.title}</option>)}
                             </select>
-                            <button className="btn btn-yellow" disabled={!target} onClick={() => void assignUnassignedImage(img.id, target)}>Gán cho cảnh này</button>
+                            <button className="btn btn-yellow" disabled={!target?.runId} onClick={() => target?.runId && void assignUnassignedImage(img.id, target.id, target.runId)}>Gán cho cảnh này</button>
                           </>
                         ) : (
                           <span style={{ fontSize: 12, color: '#facc15' }}>Không có tác vụ ảnh nào đang chạy — ảnh nằm chờ ở đây.</span>

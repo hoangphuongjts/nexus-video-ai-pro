@@ -435,7 +435,7 @@ interface AppContextValue {
   assignUnassignedClipToJob: (clipId: string, jobId: string, runId: string) => Promise<{ ok: boolean; error?: string }>;
 
   unassignedImages: UnassignedImage[];
-  assignUnassignedImage: (imageId: string, jobId: string) => void;
+  assignUnassignedImage: (imageId: string, jobId: string, runId: string) => void;
   discardUnassignedImage: (imageId: string) => void;
 
   logs: LogEntry[];
@@ -829,13 +829,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addLog(`[Chờ gán] Có clip chưa xác định nguồn: ${clip.workName}`, 'warning');
     });
     api.museListUnassignedClips?.().then(mergeWaitingClips).catch(() => addLog('Không mở được khay clip chờ gán đã lưu.', 'warning'));
-    const u7b = api.onMuseUnassignedImage?.((img: any) => {
-      setUnassignedImages((prev) => [
-        { id: img.workName, laneId: img.laneId || 'lane-1', name: img.name || img.workName, workName: img.workName, imageUrl: img.imageUrl || '', reason: img.reason || '' },
-        ...prev
-      ]);
+    const mergeWaitingImages = (images: Omit<UnassignedImage, 'id'>[]) => {
+      setUnassignedImages((prev) => {
+        const existing = new Set(prev.map(({ id }) => id));
+        return [...images.filter(({ workName }) => !existing.has(workName)).map((img) => ({ ...img, id: img.workName })), ...prev];
+      });
+    };
+    const u7b = api.onMuseUnassignedImage?.((img: Omit<UnassignedImage, 'id'>) => {
+      mergeWaitingImages([img]);
       addLog(`[Chờ gán] Có ảnh chưa xác định nguồn: ${img.workName}`, 'warning');
     });
+    api.museListUnassignedImages?.().then(mergeWaitingImages).catch(() => addLog('Không mở được khay ảnh chờ gán đã lưu.', 'warning'));
 
     return () => {
       u1?.();
@@ -1056,8 +1060,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Gán tay ảnh trong khay chờ cho job ảnh đang chạy: main kiểm tra lại lúc
   // gán (job còn đúng lần chạy đang mở, chưa hủy/lỗi/hoàn tất); gán xong
   // ảnh về đúng cảnh qua đường imageCaptured như ảnh bắt tự động.
-  const assignUnassignedImage = async (imageId: string, jobId: string) => {
-    const res = await (window as any).api?.museAssignUnassignedImage?.(imageId, jobId);
+  const assignUnassignedImage = async (imageId: string, jobId: string, runId: string) => {
+    const res = await (window as any).api?.museAssignUnassignedImage?.(imageId, jobId, runId);
     if (res?.ok) {
       setUnassignedImages((prev) => prev.filter((i) => i.id !== imageId));
       addLog(`Đã gán ảnh chờ ${imageId} cho tác vụ ${jobId}.`);
@@ -1067,8 +1071,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const discardUnassignedImage = async (imageId: string) => {
-    await (window as any).api?.museDiscardUnassignedImage?.(imageId);
-    setUnassignedImages((prev) => prev.filter((i) => i.id !== imageId));
+    const result = await (window as any).api?.museDiscardUnassignedImage?.(imageId);
+    if (result?.ok) setUnassignedImages((prev) => prev.filter((i) => i.id !== imageId));
+    else addLog(result?.error || 'Không bỏ được ảnh chờ gán.', 'error');
   };
 
   const canAccessTab = (id: string): { allowed: boolean; reason?: string } => {

@@ -93,6 +93,20 @@ interface PendingMuseClip {
   mediaUrl?: string;
 }
 
+interface PendingMuseImage {
+  workName: string;
+  laneId: string;
+  name: string;
+  width: number;
+  height: number;
+  hash: string;
+  mimeType: string;
+  imageUrl: string;
+  reason: string;
+  mediaId?: string;
+  base64?: string;
+}
+
 interface LaneState {
   win: BrowserWindow;
   partition: string;
@@ -137,8 +151,7 @@ export class MuseLaneModule implements AppModule {
   // Ảnh bắt được nhưng chưa đối chiếu được với job nào -> giữ trong khay
   // "Ảnh chờ gán" để người dùng gán tay, KHÔNG tự gán mò.
   private unassignedClips = new Map<string, PendingMuseClip>();
-  private unassignedImages = new Map<string, { base64: string; mimeType: string; width: number; height: number; laneId: string; hash: string }>();
-  private unassignedImageHashes = new Set<string>();
+  private unassignedImages = new Map<string, PendingMuseImage>();
   // Vòng canh job ảnh: sau khi gửi mà quá hạn không thấy ảnh thì gửi lại với
   // câu lệnh mạnh hơn (tối đa imageWatchdogMaxAttempts lần gửi), rồi đánh dấu
   // job lỗi rõ ràng thay vì treo. Test có thể hạ imageWatchdogMs xuống.
@@ -179,6 +192,15 @@ export class MuseLaneModule implements AppModule {
       }
       this.listUnassignedClips();
     }
+    const images = this.store?.get?.<PendingMuseImage[]>('muse:pendingImages');
+    if (Array.isArray(images)) {
+      const assigned = this.assignedImageMediaIds();
+      for (const image of images) {
+        if (!image?.workName || !image.mediaId || assigned.has(image.mediaId)) continue;
+        const media = this.mediaStore?.resolveMedia?.(image.mediaId);
+        if (media?.exists && media.mediaUrl) this.unassignedImages.set(image.workName, { ...image, imageUrl: media.mediaUrl });
+      }
+    }
     container.register('museModule', this);
   }
 
@@ -200,7 +222,9 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:listUnassignedClips', () => this.listUnassignedClips());
     ipcMain.handle('muse:assignUnassignedClip', (_e, clipId: string, jobId: string, runId: string) =>
       this.assignUnassignedClip(clipId, jobId, runId));
-    ipcMain.handle('muse:assignUnassignedImage', (_e, imageId: string, jobId: string) => this.assignUnassignedImage(imageId, jobId));
+    ipcMain.handle('muse:listUnassignedImages', () => this.listUnassignedImages());
+    ipcMain.handle('muse:assignUnassignedImage', (_e, imageId: string, jobId: string, runId: string) =>
+      this.assignUnassignedImage(imageId, jobId, runId));
     ipcMain.handle('muse:discardUnassignedImage', (_e, imageId: string) => this.discardUnassignedImage(imageId));
     ipcMain.handle('muse:cancelAll', (_e, projectId?: string) => this.cancelAll(projectId));
     ipcMain.handle('muse:accounts:state', () => this.getAccountsState());
@@ -463,7 +487,8 @@ export class MuseLaneModule implements AppModule {
 
   handleCapturedImage(
     sourceLane: string,
-    data: { base64: string; mimeType?: string; width?: number; height?: number; jobId?: string; runId?: string }
+    data: { base64: string; mimeType?: string; width?: number; height?: number; jobId?: string; runId?: string },
+    held?: PendingMuseImage
   ): { ok: boolean; duplicateIgnored?: boolean; unassigned?: boolean; projectId?: string; jobId?: string; runId?: string; sceneId?: string; mediaId?: string; imageUrl?: string; workName?: string; error?: string } {
     let task: TaskTriple | undefined;
     let ambiguousMultiRun = false;
@@ -527,9 +552,8 @@ export class MuseLaneModule implements AppModule {
     }
 
     const fileName = `img-${task.sceneId || task.jobId}-${Date.now()}.${ext}`;
-    const saved = typeof this.mediaStore?.saveMedia === 'function'
-      ? this.mediaStore.saveMedia(task.projectId, 'image', fileName, data.base64)
-      : undefined;
+    const saved = held?.mediaId ? { ok: true, mediaId: held.mediaId, mediaUrl: held.imageUrl }
+      : this.mediaStore?.saveMedia?.(task.projectId, 'image', fileName, data.base64);
     const imageUrl = saved?.ok && saved.mediaUrl
       ? saved.mediaUrl
       : `data:image/${ext === 'jpg' ? 'jpeg' : ext};base64,${String(data.base64).replace(/^data:.*;base64,/, '')}`;
@@ -563,91 +587,92 @@ export class MuseLaneModule implements AppModule {
     return { ok: true, projectId: task.projectId, jobId: task.jobId, runId: task.runId, sceneId: task.sceneId, mediaId, imageUrl };
   }
 
-  // Giữ ảnh chưa đối chiếu được trong khay "Ảnh chờ gán" (mirror khay clip chờ
-  // của handleCapturedVideo): lưu file vào @work, phát sự kiện cho renderer,
-  // KHÔNG gán vào cảnh nào. Ảnh trùng nội dung thì bỏ qua, không tạo thêm mục.
+  private assignedImageMediaIds() {
+    const projects = this.store?.get?.<{ scenes?: { imageMediaId?: string }[] }[]>('projects:list');
+    return new Set(Array.isArray(projects)
+      ? projects.flatMap((project) => Array.isArray(project?.scenes) ? project.scenes.map((scene) => scene?.imageMediaId) : [])
+      : []);
+  }
+
+  private savePendingImages(append?: PendingMuseImage, removeId?: string) {
+    const stored = this.store?.get?.<PendingMuseImage[]>('muse:pendingImages');
+    const assigned = this.assignedImageMediaIds();
+    const images = (Array.isArray(stored) ? stored : []).filter((image) =>
+      image?.workName && image.workName !== removeId && !assigned.has(image.mediaId));
+    if (append) images.push(append);
+    return this.store?.set?.('muse:pendingImages', images);
+  }
+
+  listUnassignedImages() {
+    return Array.from(this.unassignedImages.values()).reverse().map(({ base64: _bytes, ...image }) => image);
+  }
+
   private holdUnassignedImage(
     sourceLane: string,
-    data: { base64: string; mimeType?: string; width?: number; height?: number; jobId?: string; runId?: string },
+    data: { base64: string; mimeType?: string; width?: number; height?: number },
     reason: string
   ): { ok: boolean; duplicateIgnored?: boolean; unassigned?: boolean; workName?: string; error?: string } {
     const mime = String(data.mimeType || 'image/png').toLowerCase();
     const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
     const hash = createHash('sha256').update(data.base64).digest('hex');
-    if (this.unassignedImageHashes.has(hash)) {
+    if (Array.from(this.unassignedImages.values()).some((image) => image.hash === hash)) {
       return { ok: true, duplicateIgnored: true, unassigned: true };
     }
     const workName = `unassigned-img-${sourceLane}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.${ext}`;
     try {
-      this.ffmpegModule.write(workName, data.base64);
-    } catch (err: any) {
-      return { ok: false, unassigned: true, error: err?.message || 'Không lưu được ảnh chờ gán.' };
+      const durable = typeof this.store?.set === 'function'
+        ? this.mediaStore?.saveMedia?.('muse-pending', 'image', workName, data.base64) : undefined;
+      if (!durable?.ok) this.ffmpegModule.write(workName, data.base64);
+      const width = data.width || 0;
+      const height = data.height || 0;
+      const image: PendingMuseImage = {
+        workName, laneId: sourceLane, name: `${sourceLane} (${width}x${height})`, width, height,
+        mimeType: mime, hash, reason, mediaId: durable?.mediaId, base64: durable?.ok ? undefined : data.base64,
+        imageUrl: durable?.mediaUrl || `nexus-media://work/${encodeURIComponent(workName)}`
+      };
+      if (image.mediaId && !this.savePendingImages(image)) image.reason += ' · Chưa lưu được khay để mở lại.';
+      this.unassignedImages.set(workName, image);
+      const { base64: _bytes, ...preview } = image;
+      this.emitToRenderer('muse:unassignedImage', preview);
+      return { ok: true, unassigned: true, workName };
+    } catch {
+      return { ok: false, unassigned: true, error: 'Không lưu được ảnh chờ gán.' };
     }
-    if (this.unassignedImages.size >= 20) {
-      const oldest = this.unassignedImages.keys().next().value as string | undefined;
-      if (oldest) {
-        this.unassignedImages.delete(oldest);
-        try {
-          if (typeof this.ffmpegModule.remove === 'function') this.ffmpegModule.remove(oldest);
-        } catch { /* bỏ qua */ }
-      }
-    }
-    this.unassignedImageHashes.add(hash);
-    this.unassignedImages.set(workName, {
-      base64: data.base64,
-      mimeType: mime,
-      width: data.width || 0,
-      height: data.height || 0,
-      laneId: sourceLane,
-      hash
-    });
-    this.emitToRenderer('muse:unassignedImage', {
-      laneId: sourceLane,
-      workName,
-      imageUrl: `nexus-media://work/${encodeURIComponent(workName)}`,
-      name: `${sourceLane} (${data.width || 0}x${data.height || 0})`,
-      width: data.width || 0,
-      height: data.height || 0,
-      reason
-    });
-    return { ok: true, unassigned: true, workName };
   }
 
-  // Người dùng gán tay một ảnh trong khay chờ cho một job ảnh đang chạy.
-  // Kiểm tra lại lúc gán: job phải còn đúng lần chạy đang mở, chưa hủy/lỗi/
-  // hoàn tất — giống hệt đường nạp tay importResult, chỉ khác nguồn ảnh.
-  async assignUnassignedImage(imageId: string, jobId: string) {
+  assignUnassignedImage(imageId: string, jobId: string, runId: string) {
     const held = this.unassignedImages.get(imageId);
     if (!held) return { ok: false, error: 'Không tìm thấy ảnh chờ gán.' };
-    const runId = this.activeRunIdByJobId.get(jobId);
-    const task = runId ? this.runsByRunId.get(runId) : undefined;
-    if (!task || task.kind !== 'image' || !task.workerId ||
-      this.canceledJobIds.has(jobId) || this.canceledRunIds.has(task.runId) ||
-      this.failedRunIds.has(task.runId) || this.completedJobIds.has(jobId) ||
-      this.completedRunIds.has(task.runId)) {
-      return { ok: false, error: 'Tác vụ này đã kết thúc hoặc không còn đúng lần chạy.' };
+    const task = this.activeTaskByLane.get(held.laneId);
+    if (!runId || !task?.sceneId || task.kind !== 'image' || task.jobId !== jobId || task.runId !== runId) {
+      return { ok: false, error: 'Tác vụ đã đổi hoặc không thuộc cửa sổ Muse của ảnh.' };
     }
-    const res = this.handleCapturedImage(task.workerId, {
-      base64: held.base64, mimeType: held.mimeType, width: held.width, height: held.height, jobId, runId: task.runId
-    });
-    if (res.ok && !res.duplicateIgnored) {
-      this.unassignedImages.delete(imageId);
-      this.unassignedImageHashes.delete(held.hash);
-      try {
-        if (typeof this.ffmpegModule.remove === 'function') this.ffmpegModule.remove(imageId);
-      } catch { /* bỏ qua */ }
+    if (held.mediaId && !this.mediaStore?.resolveMedia?.(held.mediaId).exists) {
+      return { ok: false, error: 'Không còn tệp ảnh đã lưu.' };
     }
-    return res;
+    const result = this.handleCapturedImage(held.laneId, {
+      base64: held.base64 || '', mimeType: held.mimeType, width: held.width, height: held.height, jobId, runId
+    }, held);
+    if (!result.ok || result.unassigned || result.duplicateIgnored) {
+      return { ok: false, error: result.error || 'Tác vụ không còn nhận ảnh.' };
+    }
+    this.unassignedImages.delete(imageId);
+    if (!held.mediaId) {
+      try { this.ffmpegModule.remove?.(imageId); } catch { /* ảnh đã gán */ }
+    }
+    return result;
   }
 
   discardUnassignedImage(imageId: string) {
     const held = this.unassignedImages.get(imageId);
     if (!held) return { ok: false, error: 'Không tìm thấy ảnh chờ gán.' };
+    if (held.mediaId && !this.savePendingImages(undefined, imageId)) {
+      return { ok: false, error: 'Không ghi được thay đổi của khay ảnh.' };
+    }
     this.unassignedImages.delete(imageId);
-    this.unassignedImageHashes.delete(held.hash);
-    try {
-      if (typeof this.ffmpegModule.remove === 'function') this.ffmpegModule.remove(imageId);
-    } catch { /* bỏ qua */ }
+    if (!held.mediaId) {
+      try { this.ffmpegModule.remove?.(imageId); } catch { /* ảnh đã bỏ khỏi khay */ }
+    }
     return { ok: true };
   }
 

@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Mở lại khay Ảnh chờ gán.** Đã thử xem lại ảnh sau khởi động và gán đúng cảnh, đúng lần chạy Muse trên Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Đếm từ thoại từng cảnh, rà kịch bản Bước 2 trong tab & caption AI thật.** `DetailStudioView` thêm chỉ báo số từ thoại theo thời lượng cảnh (`evaluateSceneDialogueWordCount`) và đồng bộ pipeline lập kịch bản trong tab; `Step2ScriptConfigTab` chuyển rà kịch bản sang `generateScript` trong tab; `Step4MergeExportTab` nối tạo caption AI thật (`generateSocialCaption`) kèm `tests/caption-ai.test.js`. Typecheck PASS, 61/61 test PASS, build PASS trên Windows; vẫn chờ phiên Muse A/B & Muse Agent thật, CIT Voice Studio 9 preset / Kokoro thật và 4 quyết định mở của anh. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Mở lại khay Clip chờ gán.** Đã kiểm chứng đóng mở Electron dev, gán clip lưu vào lần chạy mới và xuất MP4 từ Ghép phim. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

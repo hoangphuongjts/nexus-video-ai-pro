@@ -152,7 +152,7 @@ export function applyCapturedImageToProjects<T extends ProjectRecordLike>(
             ? {
                 ...sc,
                 imageUrl: img.imageUrl,
-                imageMediaId: img.mediaId || sc.imageMediaId,
+                imageMediaId: img.mediaId ?? (img.imageUrl === sc.imageUrl ? sc.imageMediaId : undefined),
                 imageApproved: false, // Must be explicitly approved by user ("Chờ duyệt")
                 status: sc.videoWorkName ? sc.status : 'image_done'
               }

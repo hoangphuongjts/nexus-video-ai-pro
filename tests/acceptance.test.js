@@ -1690,7 +1690,8 @@ test('15b. Ảnh không đối chiếu được vào khay "Ảnh chờ gán": tr
     assert.equal(mod.unassignedImages.size, 1);
 
     // 3. Gán tay ảnh chờ cho job B đang chạy -> về đúng cảnh B, khay trống, lane giải phóng
-    const assigned = await mod.assignUnassignedImage(lateA.workName, 'job-B');
+    assert.equal(mod.assignUnassignedImage(lateA.workName, 'job-B', 'stale-B').ok, false);
+    const assigned = await mod.assignUnassignedImage(lateA.workName, 'job-B', 'run-B1');
     assert.equal(assigned.ok, true);
     assert.equal(assigned.sceneId, 'scene-B1');
     assert.equal(imgEvents().length, 1);
@@ -1702,16 +1703,58 @@ test('15b. Ảnh không đối chiếu được vào khay "Ảnh chờ gán": tr
     const lateD = mod.handleCapturedImage('lane-1', { base64: 'DDDD', mimeType: 'image/png', width: 1080, height: 1920 });
     assert.equal(lateD.unassigned, true);
     assert.equal(mod.unassignedImages.size, 1);
-    const assignDone = await mod.assignUnassignedImage(lateD.workName, 'job-B');
+    const assignDone = await mod.assignUnassignedImage(lateD.workName, 'job-B', 'run-B1');
     assert.equal(assignDone.ok, false, 'Không gán ảnh chờ vào job đã hoàn tất');
     assert.equal(mod.unassignedImages.size, 1);
 
     // 5. Gán ảnh không tồn tại -> từ chối; bỏ ảnh -> xóa khỏi khay
-    const assignMissing = await mod.assignUnassignedImage('khong-co.png', 'job-B');
+    const assignMissing = await mod.assignUnassignedImage('khong-co.png', 'job-B', 'run-B1');
     assert.equal(assignMissing.ok, false);
     const discarded = mod.discardUnassignedImage(lateD.workName);
     assert.equal(discarded.ok, true);
     assert.equal(mod.unassignedImages.size, 0);
+
+    const config = new Map();
+    const media = new Map();
+    const dependencies = {
+      store: { get: (key) => config.get(key), set: (key, value) => { config.set(key, value); return true; } },
+      ffmpegModule: { write: () => { throw new Error('Temporary directory unavailable'); } },
+      mediaStore: {
+        saveMedia: (_project, _kind, name, bytes) => {
+          const id = 'muse-pending/' + name;
+          media.set(id, bytes);
+          return { ok: true, mediaId: id, mediaUrl: 'nexus-media://media/' + encodeURIComponent(id) };
+        },
+        resolveMedia: (id) => ({ exists: media.has(id), mediaUrl: 'nexus-media://media/' + encodeURIComponent(id) })
+      },
+      bus: { emit: () => {} }
+    };
+    const fresh = () => {
+      const next = new MuseLaneModule();
+      next.init({ resolve: (key) => dependencies[key], register: () => {} });
+      return next;
+    };
+    const diskTray = fresh();
+    const received = diskTray.handleCapturedImage('lane-1', { base64: 'EEEE', width: 720, height: 1280 });
+    assert.equal(received.ok, true);
+    const reopened = fresh();
+    const [pending] = reopened.listUnassignedImages();
+    assert.equal(pending.workName, received.workName);
+    assert.equal(pending.base64, undefined);
+    assert.equal(media.get(pending.mediaId), 'EEEE');
+    assert.equal(reopened.handleCapturedImage('lane-1', { base64: 'EEEE' }).duplicateIgnored, true);
+    reopened.lanes.set('lane-1', mod.lanes.get('lane-1'));
+    assert.equal(reopened.send('lane-1', { projectId: 'proj-C', sceneId: 'scene-C', kind: 'image', jobId: 'new-image', runId: 'new-image-run' }).ok, true);
+    assert.equal(reopened.assignUnassignedImage(pending.workName, 'new-image', 'previous-run').ok, false);
+    const wrongLaneImage = reopened.handleCapturedImage('lane-2', { base64: 'FFFF' });
+    assert.equal(reopened.assignUnassignedImage(wrongLaneImage.workName, 'new-image', 'new-image-run').ok, false);
+    assert.equal(reopened.discardUnassignedImage(wrongLaneImage.workName).ok, true);
+    const delivered = reopened.assignUnassignedImage(pending.workName, 'new-image', 'new-image-run');
+    assert.equal(delivered.ok, true);
+    assert.equal(delivered.sceneId, 'scene-C');
+    assert.equal(delivered.mediaId, pending.mediaId);
+    config.set('projects:list', [{ id: 'proj-C', scenes: [{ imageMediaId: pending.mediaId }] }]);
+    assert.deepEqual(fresh().listUnassignedImages(), []);
   } finally {
     Module._load = origLoad;
     fs.rmSync(mlTmp, { recursive: true, force: true });
