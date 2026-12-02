@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Sparkles, Mic, Sliders, ArrowRight, Bot } from 'lucide-react';
 import { useApp, type SceneItem } from '../../core/AppContext';
-import { dialogueReviewInstruction } from '../../../shared/projectState';
+import { dialogueReviewInstruction, validateCreateScenesPayload } from '../../../shared/projectState';
 import {
   resolvePresetForVoiceName,
   unmappedVoiceReason,
@@ -82,9 +82,12 @@ export default function Step2ScriptConfigTab() {
   } = useApp();
 
   const api = (window as any).api;
-  const [reviewAi, setReviewAi] = useState<'none' | 'chatgpt' | 'gemini' | 'muse'>('chatgpt');
-  const [reviewLoading, setReviewLoading] = useState(false);
-  const [reviewFeedback, setReviewFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  // Rà kịch bản chạy ngay trong tab này qua đường việc chữ đã nối — không còn
+  // chọn nhà cung cấp ChatGPT/Gemini/Muse riêng, không mở cửa sổ AI riêng
+  // (nguyên tắc "1 tab = 1 chỗ làm việc" 2/12/2026).
+  const [reviewing, setReviewing] = useState(false);
+  const [reviewStatus, setReviewStatus] = useState('');
+  const [reviewErrors, setReviewErrors] = useState<string[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const update = (patch: Partial<typeof scriptCfg>) => setScriptCfg((prev) => ({ ...prev, ...patch }));
@@ -141,8 +144,16 @@ export default function Step2ScriptConfigTab() {
     sampleText: scriptCfg.generalIdea
   });
 
-  const handleSendForAiReview = async () => {
-    if (reviewAi === 'none') return;
+  // Rà kịch bản trong tab qua đường việc chữ đã nối (AiHubModule.generateScript:
+  // tài khoản Muse cho agent trước, OpenAI dự phòng theo ưu tiên đã chọn) —
+  // KHÔNG mở cửa sổ AI riêng, KHÔNG mở trang đăng nhập riêng. Kết quả JSON
+  // hợp lệ được kiểm tra rồi nạp thẳng vào Bước 3; JSON chưa đạt thì kịch
+  // bản cũ giữ nguyên và lỗi hiện ngay trong tab để sửa rồi rà lại.
+  const handleReviewScriptInTab = async () => {
+    if (reviewing) return;
+    setReviewing(true);
+    setReviewErrors([]);
+    setReviewStatus('Đang rà kịch bản trong tab này (tài khoản Muse cho agent trước, OpenAI dự phòng)…');
     const cast = characters.filter((c) => castCharacterIds.includes(c.id));
     const reviewPrompt = [
       `Hãy đánh giá và tối ưu lại toàn bộ kịch bản, prompt từng cảnh, định dạng (${scriptCfg.aspectRatio}), thông tin nhân vật & bối cảnh dưới đây trước khi đưa sang AI tạo video:`,
@@ -154,23 +165,69 @@ export default function Step2ScriptConfigTab() {
       scriptCfg.hasDialogue ? dialogueReviewInstruction(scriptCfg) : 'Dự án không có thoại. Trả dialogue rỗng và dialogueLines là mảng rỗng.',
       `\nHãy kiểm tra sự đồng nhất nhân vật/sản phẩm/bối cảnh, sửa lỗi xung đột khung hình và trả về JSON {"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...","dialogue":"...","hasProduct":true}]} để nạp thẳng vào Bước 3.`
     ].join('\n');
+    const requestId = `aireq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    setReviewLoading(true);
-    setReviewFeedback(null);
     try {
-      const result = await api?.ai?.generateScript?.({ prompt: reviewPrompt, includeSkills: true, projectId: activeProject.id });
-      if (!result?.ok) throw new Error(result?.error || 'Không rà được kịch bản trong tab.');
-      const msg = result.via === 'muse-agent'
-        ? '[Rà kịch bản] Đã rà kịch bản trong tab qua Muse agent — kiểm tra đề xuất để áp dụng.'
-        : '[Rà kịch bản] Đã rà kịch bản trong tab qua OpenAI — kiểm tra đề xuất để áp dụng.';
-      setReviewFeedback({ ok: true, message: msg });
-      addLog(msg);
+      const res = await api?.ai?.generateScript?.({
+        prompt: reviewPrompt,
+        includeSkills: true,
+        projectId: activeProject.id,
+        requestId
+      });
+      if (!res?.ok || !res?.text) {
+        const why = res?.error || 'Không rà được kịch bản.';
+        setReviewStatus(`Không rà được kịch bản: ${why}`);
+        addLog(`[Rà kịch bản] ${why}`, 'error');
+        return;
+      }
+      let parsed: any;
+      try {
+        parsed = JSON.parse(res.text.trim());
+      } catch (err: any) {
+        setReviewErrors([`JSON không hợp lệ: ${err?.message || 'Lỗi cú pháp'}`]);
+        setReviewStatus('AI trả về nội dung không phải JSON — kịch bản cũ giữ nguyên, bấm rà lại để thử lại.');
+        addLog('[Rà kịch bản] AI trả về nội dung không phải JSON.', 'error');
+        return;
+      }
+      const check = validateCreateScenesPayload(parsed, {
+        expectedAspectRatio: scriptCfg.aspectRatio,
+        hasDialogue: scriptCfg.hasDialogue,
+        validCharacterIds: characters.map((c) => c.id)
+      });
+      if (!check.ok || !check.normalizedScenes) {
+        setReviewErrors(check.errors);
+        setReviewStatus('Kịch bản AI trả về chưa đạt — kịch bản cũ giữ nguyên, sửa cấu hình rồi bấm rà lại.');
+        addLog(`[Rà kịch bản] JSON chưa đạt: ${check.errors[0] || 'không rõ lý do'}`, 'error');
+        return;
+      }
+      const reviewed: SceneItem[] = check.normalizedScenes.map((s) => ({
+        id: s.id,
+        index: s.index,
+        visualPrompt: s.visualPrompt,
+        dialogue: s.dialogue,
+        durationSec: s.durationSec,
+        characterIds: s.characterIds,
+        dialogueLines: s.dialogueLines,
+        hasProduct: s.hasProduct,
+        muteOnMerge: false,
+        imageApproved: false,
+        status: 'pending' as const
+      }));
+      setScenes(reviewed);
+      setReviewStatus(
+        res.via === 'muse-agent'
+          ? `Đã rà xong qua tài khoản Muse cho agent — ${reviewed.length} cảnh đã nạp vào Bước 3.`
+          : `Tài khoản Muse cho agent không dùng được — đã rà xong qua OpenAI, ${reviewed.length} cảnh đã nạp vào Bước 3.`
+      );
+      addLog(
+        `[Rà kịch bản] Đã tối ưu ${reviewed.length} cảnh qua ${res.via === 'muse-agent' ? 'tài khoản Muse cho agent' : 'OpenAI'} — nạp thẳng vào Bước 3.`
+      );
+      setActiveTab('step3');
     } catch (err: any) {
-      const msg = err?.message || 'Không rà được kịch bản qua AI trong tab.';
-      setReviewFeedback({ ok: false, message: msg });
-      addLog(`[Rà kịch bản] ${msg}`, 'error');
+      setReviewStatus(`Không rà được kịch bản: ${err?.message || 'Lỗi kết nối AI.'}`);
+      addLog('[Rà kịch bản] Không rà được kịch bản trong tab.', 'error');
     } finally {
-      setReviewLoading(false);
+      setReviewing(false);
     }
   };
 
@@ -395,22 +452,24 @@ export default function Step2ScriptConfigTab() {
             </div>
 
             <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-              <label className="label" style={{ color: '#facc15' }}>Đánh giá & tối ưu lại bởi AI trước khi tạo video (ChatGPT / Gemini / Muse)</label>
+              <label className="label" style={{ color: '#facc15' }}>Đánh giá & tối ưu lại bởi AI trước khi tạo video — chạy ngay trong tab này</label>
+              <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 8 }}>
+                Chạy qua đường việc chữ đã nối (tài khoản Muse cho agent trước, OpenAI dự phòng) — không mở cửa sổ AI riêng, kết quả hợp lệ nạp thẳng vào Bước 3.
+              </div>
               <div className="row">
-                <select className="select" style={{ width: 250 }} value={reviewAi} onChange={(e) => setReviewAi(e.target.value as any)}>
-                  <option value="none">Bỏ qua (Dùng kịch bản mặc định)</option>
-                  <option value="chatgpt">Qua ChatGPT (kèm Skill đang bật)</option>
-                  <option value="gemini">Qua Gemini (kèm Skill đang bật)</option>
-                  <option value="muse">Qua Muse AI (kèm Skill đang bật)</option>
-                </select>
-                <button className="btn btn-yellow" disabled={reviewAi === 'none' || reviewLoading} onClick={handleSendForAiReview}>
-                  <Bot size={14} /> {reviewLoading ? 'Đang rà kịch bản...' : `Rà kịch bản bằng AI (${reviewAi === 'none' ? 'tắt' : reviewAi.toUpperCase()})`}
+                <button className="btn btn-yellow" disabled={reviewing} onClick={handleReviewScriptInTab}>
+                  <Bot size={14} /> {reviewing ? 'Đang rà kịch bản…' : 'Rà kịch bản bằng AI'}
                 </button>
               </div>
-              {reviewFeedback && (
-                <div style={{ fontSize: 12, color: reviewFeedback.ok ? '#4ade80' : '#fca5a5', marginTop: 6 }}>
-                  {reviewFeedback.ok ? '● ' : '⚠ '}{reviewFeedback.message}
+              {reviewStatus && (
+                <div style={{ fontSize: 12, color: reviewErrors.length ? 'var(--warning)' : 'var(--muted)', marginTop: 8 }}>
+                  {reviewStatus}
                 </div>
+              )}
+              {reviewErrors.length > 0 && (
+                <ul style={{ fontSize: 12, color: 'var(--warning)', marginTop: 6, paddingLeft: 16 }}>
+                  {reviewErrors.map((e) => <li key={e}>{e}</li>)}
+                </ul>
               )}
             </div>
           </div>

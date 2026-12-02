@@ -4515,8 +4515,8 @@ test('42. DetailStudioView word-count indicator & in-tab script pipeline alignme
 
   // Step2ScriptConfigTab must not open a separate AI window via sendTask
   assert.ok(!step2Src.includes('api.ai.sendTask'), 'Step2ScriptConfigTab must not call api.ai.sendTask');
-  assert.ok(step2Src.includes('generateScript'), 'Step2ScriptConfigTab handleSendForAiReview must use generateScript');
-  assert.ok(step2Src.includes('reviewLoading') && step2Src.includes('reviewFeedback'), 'Step2ScriptConfigTab must provide loading/error feedback');
+  assert.ok(step2Src.includes('generateScript'), 'Step2ScriptConfigTab handleReviewScriptInTab must use generateScript');
+  assert.ok(step2Src.includes('validateCreateScenesPayload') && step2Src.includes('setScenes(') && step2Src.includes('reviewErrors'), 'Step2ScriptConfigTab must validate AI JSON, load reviewed scenes and show in-tab errors');
 
   // DetailStudioView must align handleGenerateScript with in-tab AI pipeline and render per-scene word count
   assert.ok(detailSrc.includes('isGeneratingScript'), 'DetailStudioView must track in-tab script generation loading state');
@@ -4605,4 +4605,22 @@ test('CIT readiness distinguishes ready, loading, and HTTP errors', async () => 
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('43. Rà kịch bản Bước 2 chạy trong tab qua đường việc chữ đã nối — không mở cửa sổ AI riêng', () => {
+  const s2 = fs.readFileSync('src/renderer/modules/workflow/Step2ScriptConfigTab.tsx', 'utf8');
+  assert.ok(!s2.includes('api.ai.sendTask'), 'Bước 2 không còn mở cửa sổ AI riêng qua sendTask');
+  assert.ok(!s2.includes('reviewAi'), 'Bước 2 không còn chọn nhà cung cấp ChatGPT/Gemini/Muse riêng cho việc rà kịch bản');
+  assert.ok(!s2.includes('ChatGPT / Gemini / Muse'), 'Không còn nhãn chọn 3 nhà cung cấp ở mục rà kịch bản');
+  assert.ok(s2.includes('generateScript'), 'Nút rà kịch bản phải gọi đường việc chữ trong tab (generateScript), không mở cửa sổ AI riêng');
+  assert.ok(s2.includes('validateCreateScenesPayload'), 'Kết quả AI phải được kiểm tra bằng validateCreateScenesPayload trước khi nạp');
+  assert.ok(s2.includes('setScenes('), 'Kịch bản đã rà đạt phải nạp thẳng vào danh sách cảnh');
+  assert.ok(s2.includes("setActiveTab('step3')"), 'Rà xong đạt phải chuyển sang Bước 3 xem cảnh');
+  assert.ok(s2.includes('Đang rà kịch bản'), 'Phải hiện trạng thái đang rà trong tab');
+  assert.ok(s2.includes('reviewErrors'), 'Lỗi kiểm tra JSON phải hiện trong tab, kịch bản cũ giữ nguyên');
+  assert.ok(s2.includes('không mở cửa sổ AI riêng'), 'Phải ghi rõ không mở cửa sổ AI riêng');
+  // Đường việc chữ đã nối vẫn là generateScript (test 41 kiểm chứng định tuyến
+  // Muse agent -> OpenAI) — Bước 2 dùng chung, không tự mở đường mới.
+  const hub = fs.readFileSync('src/main/modules/ai/AiHubModule.ts', 'utf8');
+  assert.ok(hub.includes('async generateScript'), 'AiHubModule phải giữ generateScript làm đường việc chữ chung');
 });
