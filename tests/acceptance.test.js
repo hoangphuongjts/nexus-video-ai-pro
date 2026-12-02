@@ -620,7 +620,7 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
   const { outFile: psFile, tmpDir: psTmp } = compileTsToTemp('src/shared/projectState.ts', 'ProjectStateQueue');
   try {
     const { MuseLaneModule } = require(mlFile);
-    const { applyQuickJobStatusToProjects, restoreProjectsState } = require(psFile);
+    const { applyQuickJobStatusToProjects, markUnacknowledgedQuickJobs, restoreProjectsState } = require(psFile);
     const events = [];
     const mod = new MuseLaneModule();
     mod.init({
@@ -651,6 +651,15 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
 
     const enq = await mod.enqueueBatch(jobs);
     assert.equal(enq.queuedCount, 4);
+    assert.deepEqual(enq.acknowledgedJobIds, jobs.map((job) => job.jobId));
+    const repeated = await mod.enqueueBatch([jobs[0], jobs[3], { ...jobs[1], projectId: 'proj-other' }, { ...jobs[2], kind: 'text' }]);
+    assert.equal(repeated.queuedCount, 0);
+    assert.deepEqual(repeated.acknowledgedJobIds, ['qj-1', 'qj-4']);
+    const submitted = ['qj-1', 'qj-2', 'qj-3', 'qj-4', 'qj-5'].map((id) => ({ id, status: 'queued' }));
+    const currentJobs = submitted.map((job) => job.id === 'qj-3' ? { ...job, runId: 'new-run' }
+      : job.id === 'qj-5' ? { ...job, status: 'canceled' } : job);
+    const reconciled = markUnacknowledgedQuickJobs(currentJobs, submitted, repeated.acknowledgedJobIds);
+    assert.deepEqual(reconciled.map((job) => job.status), ['queued', 'failed', 'queued', 'queued', 'canceled']);
 
     // 2 running on lane-1 & lane-2, 2 queued
     const runningEvents = events.filter((e) => e.ch === 'muse:jobStatus' && e.p.status === 'running');

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Plus, Trash2, Search, Square, Play, Eye, RotateCw } from 'lucide-react';
 import { useApp, type QuickProduct, type QuickJob } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
+import { markUnacknowledgedQuickJobs } from '../../../shared/projectState';
 
 export default function QuickModeTab() {
   const {
@@ -20,7 +21,7 @@ export default function QuickModeTab() {
   const api = (window as any).api;
 
   const products = activeProject.quickProducts || [];
-  const jobs = activeProject.quickJobs || [];
+  const jobs = (activeProject.quickJobs || []).filter((job) => job.variantIndex !== undefined || job.id.startsWith('qjob-'));
   const setProducts = (updater: (prev: QuickProduct[]) => QuickProduct[]) =>
     updateProjectById(activeProject.id, (p) => ({ ...p, quickProducts: updater(p.quickProducts || []) }));
   const setJobs = (updater: (prev: QuickJob[]) => QuickJob[]) =>
@@ -31,6 +32,8 @@ export default function QuickModeTab() {
   const [noPriceMention, setNoPriceMention] = useState(true);
   const [variantsPerProd, setVariantsPerProd] = useState(1);
   const [showCharModal, setShowCharModal] = useState(false);
+  const submittingProjects = useRef(new Set<string>());
+  const [submitting, setSubmitting] = useState(false);
 
   // Dàn nhân vật Làm nhanh (không giới hạn số lượng): nhân vật đầu làm chính,
   // các nhân vật còn lại vẫn kèm vào prompt + payload để Muse giữ đúng mặt.
@@ -128,100 +131,100 @@ export default function QuickModeTab() {
 
   const validProducts = products.filter((p) => p.title.trim() && p.selectedImages.length > 0);
 
+  const buildQueueEntry = (job: QuickJob, product: QuickProduct) => ({
+    jobId: job.id,
+    projectId: activeProject.id,
+    productId: product.id,
+    variantIndex: job.variantIndex || 1,
+    title: product.title,
+    slotId: `${product.id}-v${job.variantIndex || 1}`,
+    aspectRatio: scriptCfg.aspectRatio,
+    preferredAccountId: scriptCfg.preferredAccountId || 'auto',
+    prompt: `Review sản phẩm: ${product.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${product.price}.`} ${product.note}${castAnchor}`,
+    lockedCharacters: cast,
+    lockedProductImages: product.selectedImages
+  });
+
+  const submitJobs = async (entries: { job: QuickJob; product: QuickProduct }[], fresh: boolean) => {
+    const targetProjectId = activeProject.id;
+    if (!entries.length || submittingProjects.current.has(targetProjectId)) return;
+    submittingProjects.current.add(targetProjectId);
+    setSubmitting(true);
+    const submittedJobs = entries.map(({ job }) => job);
+    const submittedIds = submittedJobs.map((job) => job.id);
+    const submittedIdSet = new Set(submittedIds);
+    try {
+      if (fresh) {
+        updateProjectById(targetProjectId, (project) => ({
+          ...project,
+          quickJobs: [...submittedJobs, ...project.quickJobs.filter((job) => !submittedIdSet.has(job.id))]
+        }));
+      }
+      const receipt = await api.museEnqueueBatch(entries.map(({ job, product }) => buildQueueEntry(job, product)));
+      if (!receipt?.ok || !Array.isArray(receipt.acknowledgedJobIds)) throw new Error('Không nhận được xác nhận từ hàng đợi Muse.');
+      const acknowledgedIds = new Set<string>(receipt.acknowledgedJobIds);
+      const confirmed = submittedIds.filter((id) => acknowledgedIds.has(id));
+      if (confirmed.length < submittedIds.length) {
+        updateProjectById(targetProjectId, (project) => ({
+          ...project,
+          quickJobs: markUnacknowledgedQuickJobs(project.quickJobs, submittedJobs, confirmed)
+        }));
+      }
+      addLog(`[Làm nhanh] Muse xác nhận ${confirmed.length}/${submittedIds.length} việc (${receipt.queuedCount} mới xếp).`,
+        confirmed.length < submittedIds.length ? 'warning' : 'info');
+    } catch {
+      updateProjectById(targetProjectId, (project) => ({
+        ...project,
+        quickJobs: markUnacknowledgedQuickJobs(project.quickJobs, submittedJobs, [])
+      }));
+      addLog('[Làm nhanh] Không nhận được xác nhận từ hàng đợi Muse. Kiểm tra các việc cần thử lại.', 'error');
+    } finally {
+      submittingProjects.current.delete(targetProjectId);
+      setSubmitting(submittingProjects.current.size > 0);
+    }
+  };
+
   const handleStartBatch = async () => {
     if (!validProducts.length) {
       return addLog('Sản phẩm chưa có tên hoặc chưa chọn ảnh sẽ bị bỏ qua.', 'warning');
     }
-    const targetProjectId = activeProject.id;
     const countVariants = Math.max(1, Math.min(3, variantsPerProd || 1));
-    const newJobs: QuickJob[] = [];
-    const batchPayload: any[] = [];
-    for (const p of validProducts) {
-      for (let v = 1; v <= countVariants; v++) {
-        const jobId = `qjob-${Date.now()}-${p.id}-v${v}`;
-        newJobs.push({
-          id: jobId,
-          productId: p.id,
-          variantIndex: v,
-          title: countVariants > 1 ? `${p.title} (Biến thể ${v})` : p.title,
-          status: 'queued',
-          progress: 0,
-          eta: 'Đang chờ lane',
-          stepText: 'Chờ lane'
-        });
-        batchPayload.push({
-          jobId,
-          projectId: targetProjectId,
-          productId: p.id,
-          variantIndex: v,
-          title: p.title,
-          slotId: `${p.id}-v${v}`,
-          aspectRatio: scriptCfg.aspectRatio,
-          prompt: `Review sản phẩm: ${p.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${p.price}.`} ${p.note}${castAnchor}`,
-          lockedCharacters: cast,
-          lockedProductImages: p.selectedImages
-        });
-      }
-    }
-    setJobs((prev) => [...newJobs, ...prev]);
-
-    const res = await api.museEnqueueBatch(batchPayload);
-    addLog(`[Làm nhanh] Đã xếp hàng ${res?.queuedCount ?? newJobs.length} tác vụ vào 2 lane cho dự án ${targetProjectId}.`);
+    const entries = validProducts.flatMap((product) => Array.from({ length: countVariants }, (_, index) => {
+      const variantIndex = index + 1;
+      const job: QuickJob = {
+        id: crypto.randomUUID(),
+        productId: product.id,
+        variantIndex,
+        title: countVariants > 1 ? `${product.title} (Biến thể ${variantIndex})` : product.title,
+        status: 'queued',
+        progress: 0,
+        eta: 'Đang chờ tài khoản Muse',
+        stepText: 'Đang gửi vào hàng đợi'
+      };
+      return { job, product };
+    }));
+    await submitJobs(entries, true);
   };
 
   const handleRetryJob = async (job: QuickJob) => {
-    const prod = products.find((p) => p.id === job.productId);
-    if (!prod) return addLog('Không tìm thấy sản phẩm nguồn để thử lại.', 'warning');
-    const targetProjectId = activeProject.id;
-    updateProjectById(targetProjectId, (proj) => ({
-      ...proj,
-      quickJobs: proj.quickJobs.map((j) =>
-        j.id === job.id ? { ...j, status: 'queued', progress: 0, error: undefined, eta: 'Đang chờ lane', stepText: 'Chờ lane (thử lại)' } : j
-      )
-    }));
-    await api.museEnqueueBatch([
-      {
-        jobId: job.id,
-        projectId: targetProjectId,
-        productId: prod.id,
-        variantIndex: job.variantIndex || 1,
-        title: prod.title,
-        slotId: `${prod.id}-v${job.variantIndex || 1}`,
-        aspectRatio: scriptCfg.aspectRatio,
-        prompt: `Review sản phẩm: ${prod.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${prod.price}.`} ${prod.note}${castAnchor}`,
-        lockedCharacters: cast,
-        lockedProductImages: prod.selectedImages
-      }
-    ]);
-    addLog(`[Làm nhanh] Đã đưa riêng tác vụ "${job.title}" vào hàng đợi thử lại.`);
+    const product = products.find((item) => item.id === job.productId);
+    if (!product) return addLog('Không tìm thấy sản phẩm nguồn để thử lại.', 'warning');
+    await submitJobs([{
+      job: { ...job, runId: undefined, laneId: undefined, status: 'queued', progress: 0, error: undefined, eta: 'Đang chờ tài khoản Muse', stepText: 'Đang gửi lại' },
+      product
+    }], true);
   };
 
   const handleResumeQueued = async () => {
-    const queued = jobs.filter((j) => j.status === 'queued');
-    if (!queued.length) return;
-    const payload = queued
-      .map((j) => {
-        const prod = products.find((p) => p.id === j.productId);
-        if (!prod) return null;
-        return {
-          jobId: j.id,
-          projectId: activeProject.id,
-          productId: prod.id,
-          variantIndex: j.variantIndex || 1,
-          title: prod.title,
-          slotId: `${prod.id}-v${j.variantIndex || 1}`,
-          aspectRatio: scriptCfg.aspectRatio,
-          prompt: `Review sản phẩm: ${prod.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${prod.price}.`} ${prod.note}${castAnchor}`,
-          lockedCharacters: cast,
-          lockedProductImages: prod.selectedImages
-        };
-      })
-      .filter(Boolean);
-    if (payload.length) {
-      await api.museEnqueueBatch(payload);
-      addLog(`[Làm nhanh] Đã tiếp tục xếp hàng ${payload.length} tác vụ đang chờ.`);
-    }
+    const queued = jobs.filter((job) => job.status === 'queued');
+    const entries = queued.flatMap((job) => {
+      const product = products.find((item) => item.id === job.productId);
+      return product ? [{ job, product }] : [];
+    });
+    if (entries.length < queued.length) addLog('[Làm nhanh] Bỏ qua việc có sản phẩm nguồn đã bị xóa.', 'warning');
+    await submitJobs(entries, false);
   };
+
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '300px 1fr', gap: 16, alignItems: 'start' }}>
@@ -372,7 +375,7 @@ export default function QuickModeTab() {
             </div>
           ))}
 
-          <button className="btn btn-yellow" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px' }} onClick={handleStartBatch}>
+          <button className="btn btn-yellow" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px' }} disabled={submitting} onClick={handleStartBatch}>
             <Play size={15} /> 3. TẠO {validProducts.length * variantsPerProd} VIDEO CHO {validProducts.length} SẢN PHẨM
           </button>
         </div>
@@ -395,17 +398,22 @@ export default function QuickModeTab() {
           <div className="card">
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
               <div className="card-title" style={{ margin: 0, color: '#facc15' }}>
-                HÀNG ĐỢI 2 LANE ({jobs.filter((j) => j.status === 'done').length}/{jobs.length} XONG)
+                HÀNG ĐỢI MUSE ({jobs.filter((j) => j.status === 'done').length}/{jobs.length} XONG)
               </div>
               <div className="row">
                 {jobs.some((j) => j.status === 'queued') && (
-                  <button className="btn btn-primary" onClick={handleResumeQueued}>Tiếp tục hàng đợi</button>
+                  <button className="btn btn-primary" disabled={submitting} onClick={handleResumeQueued}>Tiếp tục hàng đợi</button>
                 )}
                 <button
                   className="btn btn-danger"
+                  disabled={submitting}
                   onClick={async () => {
-                    await api.museCancelAll(activeProject.id);
-                    setJobs((prev) => prev.map((x) => (x.status === 'queued' || x.status === 'running' ? { ...x, status: 'canceled', stepText: 'Đã hủy' } : x)));
+                    try {
+                      await Promise.all(jobs.filter((job) => job.status === 'queued' || job.status === 'running')
+                        .map((job) => api.museCancelJob(job.id)));
+                    } catch {
+                      addLog('[Làm nhanh] Không gửi được yêu cầu hủy hàng đợi.', 'error');
+                    }
                   }}
                 >
                   Hủy hàng đợi
@@ -442,7 +450,7 @@ export default function QuickModeTab() {
                     <div className="row">
                       <span style={{ fontSize: 12, color: 'var(--muted)' }}>{j.progress}% • {j.eta}</span>
                       {(j.status === 'failed' || j.status === 'interrupted') && (
-                        <button className="btn btn-warning" onClick={() => handleRetryJob(j)}><RotateCw size={13} /> Thử lại</button>
+                        <button className="btn btn-warning" disabled={submitting} onClick={() => handleRetryJob(j)}><RotateCw size={13} /> Thử lại</button>
                       )}
                       {(j.status === 'queued' || j.status === 'running') && (
                         <button className="btn" onClick={() => api.museCancelJob(j.id)}>Hủy</button>

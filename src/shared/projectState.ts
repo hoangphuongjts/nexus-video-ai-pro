@@ -242,6 +242,16 @@ export function applyQuickJobStatusToProjects<T extends ProjectRecordLike>(
   });
 }
 
+export function markUnacknowledgedQuickJobs<T extends { id: string; status: string; runId?: string }>(
+  jobs: T[], submittedJobs: T[], acknowledgedIds: string[]
+): T[] {
+  const unacknowledged = new Map(submittedJobs.map((job) => [job.id, job]));
+  for (const id of acknowledgedIds) unacknowledged.delete(id);
+  return jobs.map((job) => job.status === 'queued' && unacknowledged.get(job.id)?.runId === job.runId && unacknowledged.has(job.id)
+    ? { ...job, status: 'failed', stepText: 'Chưa xếp được việc', eta: 'Có thể thử lại', error: 'Hàng đợi Muse chưa xác nhận việc này.' }
+    : job);
+}
+
 export interface AiActionApplyResult<T extends ProjectRecordLike> {
   applied: boolean;
   reason?: string;

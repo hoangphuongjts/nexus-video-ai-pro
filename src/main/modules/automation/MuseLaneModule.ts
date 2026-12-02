@@ -727,8 +727,9 @@ export class MuseLaneModule implements AppModule {
     void this._dispatchAvailableLanes();
   }
 
-  async enqueueBatch(jobs: BatchJobInput[]): Promise<{ ok: boolean; queuedCount: number }> {
+  async enqueueBatch(jobs: BatchJobInput[]): Promise<{ ok: boolean; queuedCount: number; acknowledgedJobIds: string[] }> {
     const list = Array.isArray(jobs) ? jobs : [];
+    const acknowledgedJobIds = new Set<string>();
     let added = 0;
     for (const job of list) {
       if (!job?.jobId || !job?.projectId) continue;
@@ -737,14 +738,18 @@ export class MuseLaneModule implements AppModule {
       // 'text' (renderer cũ) bị từ chối xếp hàng thay vì chạy nhầm thành clip.
       if (job?.kind && job.kind !== 'image' && job.kind !== 'video') continue;
       if (this.completedJobIds.has(job.jobId)) continue;
-      if (this.batchQueue.some((q) => q.jobId === job.jobId)) continue;
-      const runningHere = Array.from(this.activeTaskByLane.values()).some((t) => t.jobId === job.jobId);
-      if (runningHere) continue;
+      const existing = this.batchQueue.find((q) => q.jobId === job.jobId)
+        ?? Array.from(this.activeTaskByLane.values()).find((t) => t.jobId === job.jobId);
+      if (existing) {
+        if (existing.projectId === job.projectId) acknowledgedJobIds.add(job.jobId);
+        continue;
+      }
 
       const runId = job.runId || `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const entry: BatchJobInput = { ...job, runId };
       this.canceledJobIds.delete(job.jobId);
       this.batchQueue.push(entry);
+      acknowledgedJobIds.add(entry.jobId);
       added++;
       this.emitToRenderer('muse:jobStatus', {
         jobId: entry.jobId,
@@ -758,7 +763,7 @@ export class MuseLaneModule implements AppModule {
       });
     }
     await this._dispatchAvailableLanes();
-    return { ok: true, queuedCount: added };
+    return { ok: true, queuedCount: added, acknowledgedJobIds: [...acknowledgedJobIds] };
   }
 
   private async _dispatchAvailableLanes(): Promise<void> {
