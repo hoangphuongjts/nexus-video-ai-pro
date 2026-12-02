@@ -86,14 +86,24 @@ export class TtsModule implements AppModule {
     ipcMain.handle('tts:synthesize', (_e, req: TtsRequest) => this.synthesize(req));
   }
 
-  getStatus(): Record<string, { configured: boolean; detail: string }> {
+  private async checkCit(endpoint: string): Promise<{ configured: boolean; ready: boolean; detail: string }> {
+    const state = { configured: true, ready: false };
+    try {
+      const health = new URL('/health', endpoint);
+      const response = await fetch(health, { signal: AbortSignal.timeout(1800), redirect: 'error' });
+      if (!response.ok) return { ...state, detail: `CIT Voice Studio trả lỗi kiểm tra kết nối (${response.status}).` };
+      const { status } = await response.json();
+      if (status === 'ok') return { ...state, ready: true, detail: 'CIT Voice Studio sẵn sàng.' };
+      if (status === 'loading') return { ...state, detail: 'CIT Voice Studio đang nạp mô hình giọng đọc.' };
+      return { ...state, detail: 'CIT Voice Studio chưa báo sẵn sàng.' };
+    } catch {
+      return { ...state, detail: 'Chưa kết nối được CIT Voice Studio. Mở ứng dụng CIT rồi kiểm tra lại.' };
+    }
+  }
+
+  async getStatus(): Promise<Record<string, { configured: boolean; ready?: boolean; detail: string }>> {
     const elKey = this.secrets?.getSecret('tts.elevenlabs.apiKey') || '';
-    const citKey = this.secrets?.getSecret('tts.cit.apiKey') || '';
-    // CIT Voice Studio chạy offline trên cùng máy: không cần API key, endpoint mặc định
-    // là http://127.0.0.1:8001/api/tts/generate (chỉ cần key khi gọi từ máy khác trong LAN,
-    // xem docs/cit-voice-studio.md §4.0). Trạng thái "đã cấu hình" ở đây chỉ nghĩa là
-    // đã biết gọi vào đâu — ứng dụng CIT có đang mở hay không chỉ biết khi gọi thật.
-    const citEndpoint = (this.store?.get('tts.cit.endpoint') as string) || CIT_DEFAULT_ENDPOINT;
+    const citEndpoint = this.getCitEndpoint();
     const vieneuEndpoint = (this.store?.get('tts.vieneu.endpoint') as string) || 'http://127.0.0.1:8000/tts';
     return {
       windows: {
@@ -108,13 +118,13 @@ export class TtsModule implements AppModule {
         configured: Boolean(vieneuEndpoint),
         detail: `Endpoint: ${vieneuEndpoint}`
       },
-      cit: {
-        configured: true,
-        detail: citKey
-          ? `Endpoint: ${citEndpoint} • Đã có API key (dùng khi gọi từ máy khác)`
-          : `Offline — cần mở CIT Voice Studio • Endpoint: ${citEndpoint} • Không cần API key trên cùng máy`
-      }
+      cit: await this.checkCit(citEndpoint)
     };
+  }
+
+  private getCitEndpoint(requestEndpoint?: string): string {
+    const endpoint = requestEndpoint || (this.store?.get('tts.cit.endpoint') as string);
+    return !endpoint || endpoint === CIT_WRONG_ENDPOINT ? CIT_DEFAULT_ENDPOINT : endpoint;
   }
 
   async synthesize(req: TtsRequest): Promise<TtsResult> {
@@ -133,10 +143,7 @@ export class TtsModule implements AppModule {
     }
     if (providerId === 'cit') {
       if (!apiKey) apiKey = this.secrets?.getSecret('tts.cit.apiKey') || '';
-      if (!endpoint) endpoint = (this.store?.get('tts.cit.endpoint') as string) || '';
-      // Endpoint CIT sai của bản cũ (cổng 8080) — tự sửa về endpoint thật, vì giá trị
-      // này không có UI nào cho sửa tay mà chỉ có thể là mặc định cũ bị lưu lại.
-      if (endpoint === CIT_WRONG_ENDPOINT) endpoint = CIT_DEFAULT_ENDPOINT;
+      endpoint = this.getCitEndpoint(endpoint);
     }
     if (providerId === 'vieneu' && !endpoint) {
       endpoint = (this.store?.get('tts.vieneu.endpoint') as string) || '';

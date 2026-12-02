@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Kiểm tra kết nối CIT từ Nexus.** Thư viện giọng và Ghép phim báo trạng thái theo dịch vụ đang chạy. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Ảnh bìa lưu theo dự án.** Đã thử mở lại, xem trước và xuất PNG cùng MP4 từ giao diện Ghép phim. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Lưu tệp Ghép phim theo dự án.** Đã kiểm chứng mở lại và xuất MP4 có logo, nhạc nền và giọng nạp tay. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

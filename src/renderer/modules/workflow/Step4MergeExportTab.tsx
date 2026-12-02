@@ -259,7 +259,19 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     || (!sceneIds ? completedVideos.find((item) => item.projectId === activeProject.id && item.mergeVariantKey === variantKey) : undefined);
   const exportedPath = exportItem?.path || '';
   const exportFolder = exportedPath.slice(0, Math.max(exportedPath.lastIndexOf('\\'), exportedPath.lastIndexOf('/')) + 1);
-  const [ttsStatusMap, setTtsStatusMap] = useState<Record<string, { configured: boolean; detail: string }>>({});
+  const [ttsStatusMap, setTtsStatusMap] = useState<Record<string, { configured: boolean; ready?: boolean; detail: string }>>({});
+  const [checkingTts, setCheckingTts] = useState(false);
+  const refreshTtsStatus = async () => {
+    setCheckingTts(true);
+    try {
+      const status = await api?.ttsStatus?.();
+      if (status) setTtsStatusMap(status);
+    } catch {
+      setTtsStatusMap((previous) => ({ ...previous, cit: { configured: false, ready: false, detail: 'Không kiểm tra được kết nối CIT.' } }));
+    } finally {
+      setCheckingTts(false);
+    }
+  };
   const [testingTts, setTestingTts] = useState(false);
   const [ttsPreviewUrl, setTtsPreviewUrl] = useState('');
   const [showVoiceModal, setShowVoiceModal] = useState(false);
@@ -276,7 +288,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   }));
 
   useEffect(() => {
-    api.ttsStatus?.().then((s: any) => { if (s) setTtsStatusMap(s); }).catch(() => {});
+    void refreshTtsStatus();
     const unsub = api.onFfmpegProgress?.((p: any) => {
       if (renderingJobId.current && p?.jobId === renderingJobId.current && p.time) setRenderProgress(`Đang render... (${p.time})`);
     });
@@ -883,9 +895,14 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
           </div>
 
           <div className="row" style={{ marginBottom: 10 }}>
-            <span className={`badge ${ttsStatusMap[scriptCfg.ttsProvider]?.configured ? 'badge-green' : 'badge-amber'}`}>
+            <span className={`badge ${(ttsStatusMap[scriptCfg.ttsProvider]?.ready ?? ttsStatusMap[scriptCfg.ttsProvider]?.configured) ? 'badge-green' : 'badge-amber'}`}>
               TTS ({scriptCfg.ttsProvider}): {ttsStatusMap[scriptCfg.ttsProvider]?.detail || 'Đang kiểm tra...'}
             </span>
+            {scriptCfg.ttsProvider === 'cit' && (
+              <button className="btn" disabled={checkingTts} onClick={() => void refreshTtsStatus()}>
+                {checkingTts ? 'Đang kiểm tra CIT...' : 'Kiểm tra kết nối CIT'}
+              </button>
+            )}
             <button className="btn" disabled={testingTts} onClick={handleTestVoice}>
               <Volume2 size={14} /> {testingTts ? 'Đang tạo...' : 'Thử giọng'}
             </button>

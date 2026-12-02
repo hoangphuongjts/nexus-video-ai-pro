@@ -151,7 +151,19 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
   const [voices, setVoices] = useState<VoicePreset[]>(DEFAULT_VOICES);
   const [filterProvider, setFilterProvider] = useState<string>('all');
   const [sampleText, setSampleText] = useState('Xin chào, đây là giọng đọc thử từ thư viện Nexus Video AI Pro.');
-  const [ttsStatusMap, setTtsStatusMap] = useState<Record<string, { configured: boolean; detail: string }>>({});
+  const [ttsStatusMap, setTtsStatusMap] = useState<Record<string, { configured: boolean; ready?: boolean; detail: string }>>({});
+  const [checkingTts, setCheckingTts] = useState(false);
+  const refreshTtsStatus = async () => {
+    setCheckingTts(true);
+    try {
+      const status = await api?.ttsStatus?.();
+      if (status) setTtsStatusMap(status);
+    } catch {
+      setTtsStatusMap((previous) => ({ ...previous, cit: { configured: false, ready: false, detail: 'Không kiểm tra được kết nối CIT.' } }));
+    } finally {
+      setCheckingTts(false);
+    }
+  };
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewStatus, setPreviewStatus] = useState('');
   const [testingId, setTestingId] = useState('');
@@ -166,7 +178,7 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
 
   useEffect(() => {
     if (!open) return;
-    api?.ttsStatus?.().then((s: any) => { if (s) setTtsStatusMap(s); }).catch(() => {});
+    void refreshTtsStatus();
     (async () => {
       const saved = await api?.store?.get?.('voiceLibrary');
       let list: VoicePreset[] = Array.isArray(saved) && saved.length ? saved : [...DEFAULT_VOICES];
@@ -357,10 +369,15 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
           />
           {Object.keys(ttsStatusMap).length > 0 && (
             <span style={{ fontSize: 11, color: 'var(--muted)' }}>
-              {Object.entries(ttsStatusMap).map(([k, v]) => `${k}: ${v.configured ? '✓' : 'Thiếu cấu hình'}`).join(' • ')}
+              {Object.entries(ttsStatusMap).map(([k, v]) => k === 'cit'
+                ? v.detail : `${k}: ${v.configured ? '✓' : 'Thiếu cấu hình'}`).join(' • ')}
             </span>
           )}
         </div>
+
+        <button className="btn" disabled={checkingTts} onClick={() => void refreshTtsStatus()}>
+          {checkingTts ? 'Đang kiểm tra CIT...' : 'Kiểm tra kết nối CIT'}
+        </button>
 
         {previewStatus && (
           <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 6 }}>Trạng thái nghe thử: {previewStatus}</div>

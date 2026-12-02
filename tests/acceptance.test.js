@@ -4548,3 +4548,42 @@ test('42. DetailStudioView word-count indicator & in-tab script pipeline alignme
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('CIT readiness distinguishes ready, loading, and HTTP errors', async () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/tts/TtsModule.ts', 'ttsCitReadiness');
+  let state = { code: 200, body: { status: 'loading' } };
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push([req.method, req.url, req.headers.authorization]);
+    res.writeHead(state.code, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(state.body));
+  });
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { TtsModule } = require(outFile);
+    const endpoint = `http://127.0.0.1:${server.address().port}/api/tts/generate`;
+    const tts = new TtsModule();
+    tts.init({
+      resolve(name) {
+        if (name === 'store') return { get: () => endpoint };
+        if (name === 'secretStore') return { getSecret: () => 'test-secret' };
+        return {};
+      },
+      register() {}
+    });
+    const loading = (await tts.getStatus()).cit;
+    assert.equal(loading.configured, true);
+    assert.equal(loading.ready, false);
+    assert.match(loading.detail, /đang nạp/);
+    state = { code: 200, body: { status: 'ok' } };
+    assert.equal((await tts.getStatus()).cit.ready, true);
+    state = { code: 503, body: {} };
+    const unavailable = (await tts.getStatus()).cit;
+    assert.equal(unavailable.ready, false);
+    assert.match(unavailable.detail, /503/);
+    assert.deepEqual(requests, Array.from({ length: 3 }, () => ['GET', '/health', undefined]));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
