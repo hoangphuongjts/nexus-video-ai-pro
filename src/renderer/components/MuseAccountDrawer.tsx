@@ -10,6 +10,7 @@ export interface MuseAccountItem {
   maxConcurrent: number | null;
   activeJobCount?: number;
   awaitingReconcileCount?: number;
+  nextRecoveryAt?: number;
   status: 'unchecked' | 'need_login' | 'ready' | 'busy' | 'quota' | 'error' | 'paused';
   todayCount: number;
   lastError?: string;
@@ -209,6 +210,7 @@ export default function MuseAccountDrawer() {
                       </strong>
                     )}
                     <span className={`badge ${badge.cls}`}>{badge.label}</span>
+                    {acc.status === 'error' && acc.nextRecoveryAt && <small>Rà soát lại lúc {new Date(acc.nextRecoveryAt).toLocaleTimeString('vi-VN')}</small>}
                     <span style={{ fontSize: 11, color: 'var(--muted)' }}>• đang chạy {acc.activeJobCount || 0}{!!acc.awaitingReconcileCount && ` • đối soát ${acc.awaitingReconcileCount}`}</span>
                     <label>Mỗi tài khoản tối đa <input key={String(acc.maxConcurrent)} className="input" type="text"
                       inputMode="numeric" style={{ width: 120 }} aria-label={'Số việc tối đa của ' + acc.name}

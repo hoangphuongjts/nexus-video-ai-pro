@@ -791,6 +791,33 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
     assert.equal(mod.activeTaskByLane.get('lane-1').jobId, waiting.jobId);
     mod.cancelJob(waiting.jobId);
 
+    // The background check backs off after rejection and resumes a pinned job when the composer returns.
+    mod.lanes.get('lane-1').win.isVisible = () => true;
+    mod.accountRecoveryBaseMs = 15;
+    mod.accountRecoveryMaxMs = 60;
+    let probes = 0;
+    webContents.executeJavaScript = async () => ({ login: false, composer: ++probes >= 2 });
+    mod.updateAccount('lane-1', { status: 'error' });
+    const backgroundJob = { ...waiting, jobId: 'recover-background' };
+    await mod.enqueueBatch([backgroundJob]);
+    assert.ok(mod.getAccountsState().accounts[0].nextRecoveryAt > Date.now());
+    const deadline = Date.now() + 2000;
+    while (mod.activeTaskByLane.get('lane-1')?.jobId !== backgroundJob.jobId && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(probes, 2);
+    assert.equal(mod.activeTaskByLane.get('lane-1').jobId, backgroundJob.jobId);
+    assert.equal(mod.getAccountsState().accounts[0].nextRecoveryAt, undefined);
+    mod.cancelJob(backgroundJob.jobId);
+    for (const paused of ['quota', 'paused', 'need_login']) {
+      mod.updateAccount('lane-1', { status: paused, enabled: paused !== 'paused' });
+      const job = { ...waiting, jobId: 'skip-background-' + paused };
+      await mod.enqueueBatch([job]);
+      assert.equal(mod.getAccountsState().accounts[0].nextRecoveryAt, undefined);
+      mod.cancelJob(job.jobId);
+      mod.updateAccount('lane-1', { enabled: true, status: 'ready' });
+    }
+
     // New account workers use the same partition but must never accept another worker's result.
     assert.equal(mod.setGlobalConcurrency(null).ok, true);
     assert.equal(mod.updateAccount('lane-1', { maxConcurrent: null }).ok, true);

@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Tự rà soát kết nối Muse.** Hồ sơ lỗi được rà lại khi có việc phù hợp đang chờ. Ngăn Muse hiện giờ kiểm tra kế tiếp. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Mở phiên Muse đồng thời.** Hàng đợi và nút Mở phiên dùng chung lượt khởi tạo của từng cửa sổ. Lỗi muộn của cửa sổ cũ không ảnh hưởng cửa sổ mới. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Rà soát tài khoản Muse.** Kiểm tra trang và ô soạn trước khi trả tài khoản vào hàng đợi. Tài khoản hết lượt cần xác nhận đã có lượt. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

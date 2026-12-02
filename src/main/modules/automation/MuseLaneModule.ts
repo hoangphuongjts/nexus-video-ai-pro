@@ -112,6 +112,12 @@ export class MuseLaneModule implements AppModule {
   private laneIds = ['lane-1', 'lane-2'];
   private isDispatching = false;
   private dispatchRequested = false;
+  private accountRecovery = new Map<string, { nextAt: number; delay: number }>();
+  private accountRecoveryTimer?: ReturnType<typeof setTimeout>;
+  private accountRecoveryRunning = false;
+  private accountRecoveryStopped = false;
+  private accountRecoveryBaseMs = 30_000;
+  private accountRecoveryMaxMs = 300_000;
   // Ảnh bắt được nhưng chưa đối chiếu được với job nào -> giữ trong khay
   // "Ảnh chờ gán" để người dùng gán tay, KHÔNG tự gán mò.
   private unassignedImages = new Map<string, { base64: string; mimeType: string; width: number; height: number; laneId: string; hash: string }>();
@@ -861,7 +867,60 @@ export class MuseLaneModule implements AppModule {
       } while (this.dispatchRequested);
     } finally {
       this.isDispatching = false;
+      this.scheduleAccountRecovery();
       this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
+    }
+  }
+
+  private scheduleAccountRecovery() {
+    if (this.accountRecoveryStopped || this.accountRecoveryRunning) return;
+    if (this.accountRecoveryTimer) clearTimeout(this.accountRecoveryTimer);
+    this.accountRecoveryTimer = undefined;
+
+    const eligible = this.accounts.filter((account) => account.enabled && account.status === 'error' &&
+      this.batchQueue.some((job) => !job.preferredAccountId || job.preferredAccountId === 'auto' || job.preferredAccountId === account.id));
+    for (const id of this.accountRecovery.keys()) {
+      if (!eligible.some((account) => account.id === id)) this.accountRecovery.delete(id);
+    }
+    const now = Date.now();
+    for (const { id } of eligible) {
+      if (!this.accountRecovery.has(id)) {
+        this.accountRecovery.set(id, { nextAt: now + this.accountRecoveryBaseMs, delay: this.accountRecoveryBaseMs });
+      }
+    }
+    if (!this.accountRecovery.size) return;
+    const next = Math.min(...Array.from(this.accountRecovery.values(), (item) => item.nextAt));
+    this.accountRecoveryTimer = setTimeout(() => void this.recheckNextAccount(), Math.max(0, next - now));
+    this.accountRecoveryTimer.unref?.();
+  }
+
+  private async recheckNextAccount() {
+    const now = Date.now();
+    const due = Array.from(this.accountRecovery).find(([, retry]) => retry.nextAt <= now);
+    if (!due) {
+      this.scheduleAccountRecovery();
+      return;
+    }
+    const [id, retry] = due;
+    this.accountRecoveryRunning = true;
+    try {
+      // Keep an open session intact if it may hold a result or the user is using it.
+      const win = this.lanes.get(id)?.win;
+      if (win && !win.isDestroyed() && !win.isVisible() &&
+          !this.activeTaskByLane.has(id) && !this.openingLanes.has(id)) {
+        await this.kill(id);
+      }
+      if (!this.accountRecoveryStopped) await this.checkAccount(id);
+    } catch (error: any) {
+      if (!this.accountRecoveryStopped) this.updateAccount(id, { status: 'error', lastError: error?.message || 'Lỗi rà soát phiên Muse.' });
+    } finally {
+      this.accountRecoveryRunning = false;
+      if (!this.accountRecoveryStopped) {
+        const delay = Math.min(this.accountRecoveryMaxMs, retry.delay * 2);
+        this.accountRecovery.set(id, { delay, nextAt: Date.now() + delay });
+        this.scheduleAccountRecovery();
+        this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
+      }
     }
   }
 
@@ -962,6 +1021,7 @@ export class MuseLaneModule implements AppModule {
       this.store.set('muse:accounts', this.accounts);
       this.store.set('muse:globalConcurrency', this.globalConcurrency);
     }
+    this.scheduleAccountRecovery();
     this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
   }
 
@@ -973,6 +1033,7 @@ export class MuseLaneModule implements AppModule {
         ...a,
         isOpen: Boolean(this.lanes.get(a.id) && !this.lanes.get(a.id)!.win.isDestroyed()),
         activeJobCount: this.runningTaskCount(a.id),
+        nextRecoveryAt: this.accountRecovery.get(a.id)?.nextAt,
         awaitingReconcileCount: tasks.filter(([workerId, task]) => task.awaitingReconcile && this.accountForWorker(workerId) === a.id).length,
         activeJobId: tasks.find(([workerId, task]) => !task.awaitingReconcile && this.accountForWorker(workerId) === a.id)?.[1].jobId || null
       })),
@@ -1067,6 +1128,7 @@ export class MuseLaneModule implements AppModule {
       checked = { status: 'error', error: this.redactText(err?.message || 'Lỗi kiểm tra phiên Muse.') };
     }
 
+    if (this.accountRecoveryStopped) return { ok: false, error: 'Nexus đang đóng.' };
     const current = this.accounts.find((a) => a.id === id);
     if (!current) return { ok: false, error: 'Tài khoản đã bị gỡ.' };
     if (!current.enabled) return { ok: true, status: 'paused' };
@@ -1458,6 +1520,9 @@ export class MuseLaneModule implements AppModule {
   }
 
   dispose(): void {
+    this.accountRecoveryStopped = true;
+    if (this.accountRecoveryTimer) clearTimeout(this.accountRecoveryTimer);
+    this.accountRecovery.clear();
     for (const { controller } of this.openingLanes.values()) controller.abort();
     this.openingLanes.clear();
     for (const lane of this.lanes.values()) {
