@@ -23,7 +23,7 @@ import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
 import UnassignedClipTray from './UnassignedClipTray';
-import { dialogueReviewInstruction, validateCreateScenesPayload } from '../../../shared/projectState';
+import { dialogueReviewInstruction, reviewSceneImage, reviewSceneVideo, stageSceneImage, stageSceneVideo, validateCreateScenesPayload } from '../../../shared/projectState';
 import { DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
 import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
@@ -670,6 +670,12 @@ export default function DetailStudioView() {
 
   const updateScene = (id: string, patch: Partial<SceneItem>) => {
     setScenes((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  };
+
+  const changeSceneMedia = (projectId: string, sceneId: string, change: (scene: SceneItem) => SceneItem) => {
+    updateProjectById(projectId, (project) => ({
+      ...project, scenes: project.scenes.map((scene) => scene.id === sceneId ? change(scene) : scene)
+    }));
   };
 
   const enqueueScenes = async (selected: SceneItem[], kind: 'image' | 'video') => {
@@ -1647,6 +1653,24 @@ export default function DetailStudioView() {
                     </label>
                   </div>
 
+                  {scene.pendingImage && (
+                    <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+                      <img src={scene.pendingImage.imageUrl} alt="Ảnh thay thế đang chờ duyệt" style={{ width: 100, height: 76, objectFit: 'contain' }} />
+                      <button className="btn btn-success" onClick={() => changeSceneMedia(activeProject.id, scene.id, (current) => reviewSceneImage(current, scene.pendingImage, true))}>Dùng ảnh mới</button>
+                      <button className="btn" onClick={() => changeSceneMedia(activeProject.id, scene.id, (current) => reviewSceneImage(current, scene.pendingImage, false))}>Giữ ảnh đang dùng</button>
+                    </div>
+                  )}
+
+                  {scene.pendingVideo && (
+                    <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+                      <video controls preload="none" aria-label="Xem clip thay thế"
+                        src={scene.pendingVideo.mediaId ? `nexus-media://media/${encodeURIComponent(scene.pendingVideo.mediaId)}` : `nexus-media://work/${encodeURIComponent(scene.pendingVideo.workName)}`}
+                        style={{ width: 128, maxHeight: 100 }} />
+                      <button className="btn btn-success" onClick={() => changeSceneMedia(activeProject.id, scene.id, (current) => reviewSceneVideo(current, scene.pendingVideo, true))}>Dùng clip mới</button>
+                      <button className="btn" onClick={() => changeSceneMedia(activeProject.id, scene.id, (current) => reviewSceneVideo(current, scene.pendingVideo, false))}>Giữ clip đang dùng</button>
+                    </div>
+                  )}
+
                   <div className="row">
                     <button className="btn btn-yellow" style={{ fontSize: 12 }} onClick={() => handleSendToMuse(scene, 'image')}>Tạo lại ảnh</button>
                     <label className="btn" style={{ fontSize: 12, cursor: 'pointer' }}>
@@ -1658,19 +1682,17 @@ export default function DetailStudioView() {
                         r.onload = async () => {
                           const dataUrl = String(r.result || '');
                           const savedM = await api?.media?.save?.(activeProject.id, 'image', f.name, dataUrl);
-                          updateScene(scene.id, {
+                          changeSceneMedia(activeProject.id, scene.id, (current) => stageSceneImage(current, {
                             imageUrl: savedM?.ok ? (savedM.mediaUrl || dataUrl) : dataUrl,
-                            imageMediaId: savedM?.ok ? savedM.mediaId : undefined,
-                            imageApproved: false,
-                            status: 'image_done'
-                          });
+                            mediaId: savedM?.ok ? savedM.mediaId : undefined
+                          }));
                           setSelectedSceneId(scene.id);
                           addLog(`Đã nạp ảnh cho Cảnh ${scene.index} (Chờ duyệt): ${f.name}`);
                         };
                         r.readAsDataURL(f);
                       }} />
                     </label>
-                    <button className="btn btn-success" disabled={!scene.imageUrl && !scene.imageMediaId} style={{ fontSize: 12 }} onClick={() => {
+                    <button className="btn btn-success" disabled={scene.imageApproved || (!scene.imageUrl && !scene.imageMediaId)} style={{ fontSize: 12 }} onClick={() => {
                       updateScene(scene.id, { imageApproved: true, status: scene.videoWorkName ? 'video_done' : 'image_done' });
                       setSelectedSceneId(scene.id);
                     }}>
@@ -1697,7 +1719,9 @@ export default function DetailStudioView() {
                           const wn = `scene-${scene.id}-${Date.now()}.mp4`;
                           await api.ffmpeg.write(wn, String(r.result || ''));
                           const savedM = await api.media?.save(activeProject.id, 'clip', f.name, String(r.result || ''));
-                          updateScene(scene.id, { videoWorkName: wn, videoMediaId: savedM?.ok ? savedM.mediaId : undefined, status: 'video_done' });
+                          changeSceneMedia(activeProject.id, scene.id, (current) => stageSceneVideo(current, {
+                            workName: wn, mediaId: savedM?.ok ? savedM.mediaId : undefined
+                          }));
                           setSelectedSceneId(scene.id);
                           addLog(`Đã nạp clip cho Cảnh ${scene.index}: ${f.name}`);
                         };

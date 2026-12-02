@@ -1227,7 +1227,7 @@ test('5. Export to Vietnamese Unicode path + TtsModule error handling + AutoPubl
 test('6. applyCapturedImageToProjects sets Chờ duyệt (imageApproved=false) without overwriting existing clip', () => {
   const { outFile, tmpDir } = compileTsToTemp('src/shared/projectState.ts', 'projectStateImg');
   try {
-    const { applyCapturedImageToProjects } = require(outFile);
+    const { applyCapturedImageToProjects, applyCapturedClipToProjects, reviewSceneImage, reviewSceneVideo } = require(outFile);
     const projects = [
       {
         id: 'proj-A',
@@ -1260,6 +1260,28 @@ test('6. applyCapturedImageToProjects sets Chờ duyệt (imageApproved=false) w
     assert.equal(next.nextProjects[0].scenes[0].imageApproved, false);
     assert.equal(next.nextProjects[0].scenes[0].videoWorkName, 'existing-clip.mp4');
     assert.equal(next.nextProjects[0].scenes[0].videoMediaId, 'media-existing');
+
+    const base = { ...next.nextProjects[0], capturedClips: [] };
+    base.scenes = [{ ...base.scenes[0], imageApproved: true }];
+    const incoming = applyCapturedImageToProjects([base], 'other-project', {
+      projectId: 'proj-A', sceneId: 'sc-1', mediaId: 'img-media-2', imageUrl: 'nexus-media://media/img-media-2'
+    }).nextProjects;
+    const staged = applyCapturedClipToProjects(incoming, 'other-project', {
+      projectId: 'proj-A', sceneId: 'sc-1', name: 'Clip mới', workName: 'new-clip.mp4', mediaId: 'media-new'
+    }).nextProjects[0];
+    const current = staged.scenes[0];
+    assert.equal(current.imageMediaId, 'img-media-1');
+    assert.equal(current.imageApproved, true);
+    assert.equal(current.videoWorkName, 'existing-clip.mp4');
+    assert.equal(current.pendingImage.mediaId, 'img-media-2');
+    assert.equal(current.pendingVideo.mediaId, 'media-new');
+    assert.equal(staged.capturedClips[0].sceneId, 'sc-1');
+    assert.ok(staged.capturedImageMediaIds.includes('img-media-2'));
+    assert.equal(reviewSceneImage(current, current.pendingImage, false).imageMediaId, 'img-media-1');
+    assert.equal(reviewSceneVideo(current, current.pendingVideo, false).videoWorkName, 'existing-clip.mp4');
+    assert.equal(reviewSceneImage(current, current.pendingImage, true).imageMediaId, 'img-media-2');
+    assert.equal(reviewSceneVideo(current, current.pendingVideo, true).videoMediaId, 'media-new');
+    assert.equal(reviewSceneVideo(current, { workName: 'older-clip.mp4' }, true), current);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

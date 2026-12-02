@@ -588,10 +588,11 @@ export class MuseLaneModule implements AppModule {
   }
 
   private assignedImageMediaIds() {
-    const projects = this.store?.get?.<{ scenes?: { imageMediaId?: string }[] }[]>('projects:list');
-    return new Set(Array.isArray(projects)
-      ? projects.flatMap((project) => Array.isArray(project?.scenes) ? project.scenes.map((scene) => scene?.imageMediaId) : [])
-      : []);
+    const projects = this.store?.get?.<{ capturedImageMediaIds?: string[]; scenes?: { imageMediaId?: string }[] }[]>('projects:list');
+    return new Set(Array.isArray(projects) ? projects.flatMap((project) => [
+      ...(Array.isArray(project?.capturedImageMediaIds) ? project.capturedImageMediaIds : []),
+      ...(Array.isArray(project?.scenes) ? project.scenes.map((scene) => scene?.imageMediaId) : [])
+    ]) : []);
   }
 
   private savePendingImages(append?: PendingMuseImage, removeId?: string) {

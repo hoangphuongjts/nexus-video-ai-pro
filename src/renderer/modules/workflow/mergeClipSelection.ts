@@ -56,7 +56,7 @@ export function getMergeClipSelection(
 
   if (!filter) {
     for (const clip of capturedClips) {
-      if (!clip.workName || assignedNames.has(clip.workName) || seen.has(clip.workName)) continue;
+      if (!clip.workName || clip.sceneId || assignedNames.has(clip.workName) || seen.has(clip.workName)) continue;
       seen.add(clip.workName);
       extras.push(clip);
       if (clip.includeInMerge) clips.push({ workName: clip.workName, mediaId: clip.mediaId, label: clip.name || clip.workName });

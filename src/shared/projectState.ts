@@ -44,6 +44,8 @@ export interface ProjectSceneLike {
   imageUrl?: string;
   imageMediaId?: string;
   imageHistory?: string[];
+  pendingImage?: { imageUrl: string; mediaId?: string };
+  pendingVideo?: { workName: string; mediaId?: string };
   imageApproved: boolean;
   videoWorkName?: string;
   videoMediaId?: string;
@@ -52,6 +54,7 @@ export interface ProjectSceneLike {
 
 export interface CapturedProjectClip {
   id: string;
+  sceneId?: string;
   name: string;
   workName: string;
   mediaId?: string;
@@ -115,6 +118,34 @@ export function updateProjectInList<T extends ProjectRecordLike>(
   );
 }
 
+export function stageSceneImage<T extends ProjectSceneLike>(scene: T, image: { imageUrl: string; mediaId?: string }): T {
+  if (scene.imageUrl === image.imageUrl && scene.imageMediaId === image.mediaId) return scene;
+  if (scene.imageApproved && (scene.imageUrl || scene.imageMediaId)) return { ...scene, pendingImage: image };
+  return {
+    ...scene, imageUrl: image.imageUrl, imageMediaId: image.mediaId, imageApproved: false,
+    status: scene.videoWorkName ? 'video_done' : 'image_done'
+  };
+}
+
+export function stageSceneVideo<T extends ProjectSceneLike>(scene: T, video: { workName: string; mediaId?: string }): T {
+  if (scene.videoWorkName === video.workName && scene.videoMediaId === video.mediaId) return scene;
+  if (scene.videoWorkName || scene.videoMediaId) return { ...scene, pendingVideo: video };
+  return { ...scene, videoWorkName: video.workName, videoMediaId: video.mediaId, status: 'video_done' };
+}
+
+export function reviewSceneImage<T extends ProjectSceneLike>(scene: T, candidate: ProjectSceneLike['pendingImage'], accept: boolean): T {
+  if (!candidate || scene.pendingImage !== candidate) return scene;
+  if (!accept) return { ...scene, pendingImage: undefined };
+  return { ...scene, pendingImage: undefined, imageUrl: candidate.imageUrl, imageMediaId: candidate.mediaId,
+    imageApproved: true, status: scene.videoWorkName ? 'video_done' : 'image_done' };
+}
+
+export function reviewSceneVideo<T extends ProjectSceneLike>(scene: T, candidate: ProjectSceneLike['pendingVideo'], accept: boolean): T {
+  if (!candidate || scene.pendingVideo !== candidate) return scene;
+  if (!accept) return { ...scene, pendingVideo: undefined };
+  return { ...scene, pendingVideo: undefined, videoWorkName: candidate.workName, videoMediaId: candidate.mediaId, status: 'video_done' };
+}
+
 export function applyCapturedClipToProjects<T extends ProjectRecordLike>(
   projects: T[],
   fallbackActiveProjectId: string,
@@ -123,14 +154,14 @@ export function applyCapturedClipToProjects<T extends ProjectRecordLike>(
   const targetProjectId = clip.projectId || fallbackActiveProjectId;
   const nextProjects = updateProjectInList(projects, targetProjectId, (p) => ({
     ...p,
-    capturedClips: [
+    capturedClips: p.capturedClips.some((item) => item.workName === clip.workName) ? p.capturedClips : [
       ...p.capturedClips,
-      { id: clip.workName, name: clip.name, workName: clip.workName, mediaId: clip.mediaId }
+      { id: clip.workName, name: clip.name, workName: clip.workName, mediaId: clip.mediaId, ...(clip.sceneId ? { sceneId: clip.sceneId } : {}) }
     ],
     scenes: clip.sceneId
       ? p.scenes.map((sc) =>
           sc.id === clip.sceneId
-            ? { ...sc, videoWorkName: clip.workName, videoMediaId: clip.mediaId ?? (clip.workName === sc.videoWorkName ? sc.videoMediaId : undefined), status: 'video_done' }
+            ? stageSceneVideo(sc, clip)
             : sc
         )
       : p.scenes
@@ -146,18 +177,9 @@ export function applyCapturedImageToProjects<T extends ProjectRecordLike>(
   const targetProjectId = img.projectId || fallbackActiveProjectId;
   const nextProjects = updateProjectInList(projects, targetProjectId, (p) => ({
     ...p,
+    ...(img.sceneId && img.mediaId ? { capturedImageMediaIds: Array.from(new Set([...(p.capturedImageMediaIds || []), img.mediaId])) } : {}),
     scenes: img.sceneId
-      ? p.scenes.map((sc) =>
-          sc.id === img.sceneId
-            ? {
-                ...sc,
-                imageUrl: img.imageUrl,
-                imageMediaId: img.mediaId ?? (img.imageUrl === sc.imageUrl ? sc.imageMediaId : undefined),
-                imageApproved: false, // Must be explicitly approved by user ("Chờ duyệt")
-                status: sc.videoWorkName ? sc.status : 'image_done'
-              }
-            : sc
-        )
+      ? p.scenes.map((sc) => sc.id === img.sceneId ? stageSceneImage(sc, img) : sc)
       : p.scenes
   }));
   return { nextProjects, targetProjectId };

@@ -73,6 +73,8 @@ export interface SceneItem {
   imageUrl?: string;
   imageMediaId?: string;
   imageHistory?: string[];
+  pendingImage?: { imageUrl: string; mediaId?: string };
+  pendingVideo?: { workName: string; mediaId?: string };
   imageApproved: boolean;
   videoWorkName?: string;
   videoMediaId?: string;
