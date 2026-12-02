@@ -24,6 +24,7 @@ import { MuseAgentModule } from './modules/automation/MuseAgentModule';
 import { AutoVideoModule } from './modules/autovideo/AutoVideoModule';
 import { AutoPublishModule } from './modules/publisher/AutoPublishModule';
 import { AiHubModule } from './modules/ai/AiHubModule';
+import { AppUpdateModule } from './modules/update/AppUpdateModule';
 
 let mainWindow: BrowserWindow | null = null;
 const container = new Container();
@@ -170,7 +171,8 @@ app.whenReady().then(async () => {
     .use(new MuseAgentModule())
     .use(new AutoVideoModule())
     .use(new AutoPublishModule())
-    .use(new AiHubModule());
+    .use(new AiHubModule())
+    .use(new AppUpdateModule());
 
   await registry.initAll(container);
   const ffmpegMod = container.resolve<FfmpegModule>('ffmpegModule');

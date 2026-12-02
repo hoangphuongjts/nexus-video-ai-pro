@@ -12,9 +12,13 @@ import {
   Users,
   Sparkles,
   Send,
-  Bot
+  Bot,
+  BookOpen
 } from 'lucide-react';
 import { AppProvider, useApp } from './core/AppContext';
+import { ONBOARDING_STORE_KEY, shouldShowOnboarding } from '../shared/onboarding';
+import OnboardingWizard from './components/OnboardingWizard';
+import UpdateCheckModal from './components/UpdateCheckModal';
 import QuickModeTab from './modules/workflow/QuickModeTab';
 import CloneIdeaTab from './modules/workflow/CloneIdeaTab';
 import DetailStudioView from './modules/workflow/DetailStudioView';
@@ -27,7 +31,7 @@ import ProxySettingsTab from './modules/settings/ProxySettingsTab';
 import LogsTab from './modules/logs/LogsTab';
 import MuseAccountDrawer from './components/MuseAccountDrawer';
 
-function TopBar() {
+function TopBar({ onOpenWizard, onOpenUpdate }: { onOpenWizard: () => void; onOpenUpdate: () => void }) {
   const {
     projects,
     activeProjectId,
@@ -125,6 +129,12 @@ function TopBar() {
         <button className={activeTab === 'agent' ? 'btn btn-ruby' : 'btn'} onClick={() => setActiveTab('agent')}>AI Agent</button>
 
         <span style={{ fontSize: 11, color: 'var(--muted)', margin: '0 4px' }}>v{sysInfo?.appVersion || '1.0.0'}</span>
+        <button className="btn" style={{ padding: '4px 7px' }} title="Kiểm tra bản mới" onClick={onOpenUpdate}>
+          <Sparkles size={13} /> Cập nhật
+        </button>
+        <button className="btn" style={{ padding: '4px 7px' }} title="Mở lại hướng dẫn lần đầu" onClick={onOpenWizard}>
+          <BookOpen size={14} /> Hướng dẫn
+        </button>
         <button className="btn" style={{ padding: '4px 7px' }} title="Studio" onClick={() => setActiveTab('step1')}>
           <HelpCircle size={14} />
         </button>
@@ -202,6 +212,25 @@ function NewProjectModal() {
 
 function ShellContent() {
   const { activeTab, activeProject } = useApp();
+  const [showWizard, setShowWizard] = React.useState(false);
+  const [showUpdateModal, setShowUpdateModal] = React.useState(false);
+
+  // Wizard lần đầu: hiện khi mở app nếu chưa từng bấm "Vào app" ở bước 5.
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const saved = await (window as any).api?.store?.get?.(ONBOARDING_STORE_KEY);
+        if (!cancelled && shouldShowOnboarding(saved)) setShowWizard(true);
+      } catch {
+        // Không đọc được trạng thái thì hiện wizard cho chắc — người dùng vẫn bỏ qua được.
+        if (!cancelled) setShowWizard(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const renderBody = () => {
     if (activeTab === 'autovideo') return <div className="main-content"><AutoVideoTab /></div>;
@@ -218,12 +247,14 @@ function ShellContent() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      <TopBar />
+      <TopBar onOpenWizard={() => setShowWizard(true)} onOpenUpdate={() => setShowUpdateModal(true)} />
       <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         {renderBody()}
       </div>
       <NewProjectModal />
       <MuseAccountDrawer />
+      <OnboardingWizard open={showWizard} onClose={() => setShowWizard(false)} />
+      <UpdateCheckModal open={showUpdateModal} onClose={() => setShowUpdateModal(false)} />
     </div>
   );
 }

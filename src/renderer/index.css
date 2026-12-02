@@ -74,6 +74,11 @@ body {
 .textarea { resize: vertical; min-height: 84px; font-family: inherit; }
 
 .agent-workspace { display: flex; flex: 1; min-height: 0; gap: 12px; padding: 12px; }
+/* Thanh chia kéo được giữa các khung tab AI Agent: rộng 8px, kéo chuột
+   hoặc phím mũi tên khi focus, bấm đúp để về mặc định. */
+.agent-splitter { flex: 0 0 auto; width: 8px; min-height: 40px; border-radius: 4px; background: transparent; cursor: col-resize; touch-action: none; }
+.agent-splitter:hover, .agent-splitter:focus-visible { background: var(--accent); opacity: 0.7; outline: none; }
+.agent-splitter:active { background: var(--accent); opacity: 1; }
 .agent-pane { padding: 12px; border: 1px solid var(--border); border-radius: 12px; min-width: 0; overflow: auto; flex: 1; }
 .agent-heading { justify-content: space-between; }
 .agent-heading h2 { margin: 4px 0 10px; font-size: 1.05rem; }
@@ -90,7 +95,12 @@ body {
 .agent-message p { white-space: pre-wrap; margin: 6px 0; }
 .agent-user { margin: 6px 0 6px 10px; background: #41172b; }
 .agent-composer textarea { display: block; width: 100%; margin: 6px 0; }
-@media (max-width: 900px) { .agent-workspace .agent-room { display: none; } }
+@media (max-width: 900px) {
+  .agent-workspace .agent-room { display: none; }
+  .agent-workspace .agent-splitter-left { display: none; }
+  /* Phòng ẩn thì khung chat giãn hết chỗ còn lại, bất kể rộng đã lưu. */
+  .agent-workspace .agent-chat { flex: 1 1 auto !important; width: auto !important; }
+}
 
 /* --- Phòng Marketing 10 agent --- */
 .mkt-left { flex: 1.1; }
@@ -122,18 +132,23 @@ body {
 .mkt-paused { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
 .mkt-room { flex: 1.2; }
 .mkt-room-scroll { overflow: auto; max-height: calc(100vh - 140px); }
-.mkt-room-inner { position: relative; min-width: 620px; padding: 8px; }
+/* Phòng co vừa khung (không ép min-width 620px như trước — đó là nguyên
+   nhân chữ thẻ agent bị cắt ở mép phải khi khung giữa hẹp). Phóng to
+   (zoom) vẫn cuộn ngang trong khung như cũ. */
+.mkt-room-inner { position: relative; min-width: 0; padding: 8px; }
 .mkt-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .mkt-lines g { pointer-events: all; }
 .mkt-line-label { fill: #fcd34d; font-size: 11px; paint-order: stroke; stroke: #08090d; stroke-width: 3px; }
 .mkt-desk-row { display: flex; justify-content: center; }
 .mkt-desk-lead { margin-bottom: 14px; }
-.mkt-desk-groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.mkt-desk-cluster { border: 1px dashed var(--border); border-radius: 12px; padding: 8px; }
-.mkt-desk-cluster > strong { display: block; margin-bottom: 6px; font-size: 12.5px; }
+/* Cụm thẻ tự xuống dòng theo rộng khung thay vì ép 3 cột cố định. */
+.mkt-desk-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.mkt-desk-cluster { border: 1px dashed var(--border); border-radius: 12px; padding: 8px; min-width: 0; }
+.mkt-desk-cluster > strong { display: block; margin-bottom: 6px; font-size: 12.5px; overflow-wrap: break-word; }
 .mkt-desk {
   background: var(--panel); border: 1px solid #a64062; border-radius: 12px;
   box-shadow: 0 5px 0 #63233f; padding: 10px; margin: 6px 0; cursor: pointer; text-align: center;
+  min-width: 0; overflow-wrap: break-word;
 }
 .mkt-desk:hover { border-color: var(--accent); }
 .mkt-desk.selected { border-color: #eab308; box-shadow: 0 5px 0 #92400e; }

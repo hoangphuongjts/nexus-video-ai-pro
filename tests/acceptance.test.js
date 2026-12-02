@@ -4624,3 +4624,156 @@ test('43. Rà kịch bản Bước 2 chạy trong tab qua đường việc chữ
   const hub = fs.readFileSync('src/main/modules/ai/AiHubModule.ts', 'utf8');
   assert.ok(hub.includes('async generateScript'), 'AiHubModule phải giữ generateScript làm đường việc chữ chung');
 });
+
+test('44. Wizard lần đầu 5 bước: hiện khi chưa hoàn thành, bỏ qua từng bước, nhớ đã xong', () => {
+  const { outFile } = compileTsToTemp('src/shared/onboarding.ts', 'onboarding');
+  const ob = require(outFile);
+  assert.equal(ob.ONBOARDING_STEPS.length, 5, 'Wizard phải có đúng 5 bước kiểu Vanzo');
+  assert.deepEqual(
+    ob.ONBOARDING_STEPS.map((s) => s.id),
+    ['gioi-thieu', 'giong-noi', 'muse-video', 'muse-agent', 'hoan-tat'],
+    'Thứ tự bước: giới thiệu → giọng → Muse video → Muse agent → xong'
+  );
+  // Chưa có state (lần đầu mở app) thì hiện wizard.
+  assert.equal(ob.shouldShowOnboarding(undefined), true);
+  assert.equal(ob.shouldShowOnboarding(null), true);
+  assert.equal(ob.shouldShowOnboarding({}), true);
+  let st = ob.defaultOnboardingState();
+  assert.equal(ob.shouldShowOnboarding(st), true);
+  assert.equal(ob.nextIncompleteStep(st), 'gioi-thieu');
+  // Hoàn thành 1 bước, bỏ qua 1 bước: bước tiếp theo là bước chưa chạm tới.
+  st = ob.markStepDone(st, 'gioi-thieu');
+  st = ob.markStepSkipped(st, 'giong-noi');
+  assert.equal(ob.nextIncompleteStep(st), 'muse-video');
+  assert.deepEqual(st.completedSteps, ['gioi-thieu']);
+  assert.deepEqual(st.skippedSteps, ['giong-noi']);
+  // Hoàn thành lại bước đã bỏ qua thì bỏ cờ bỏ qua.
+  st = ob.markStepDone(st, 'giong-noi');
+  assert.deepEqual(st.skippedSteps, []);
+  // Hoàn thành hết rồi bấm Vào app thì lần sau không hiện lại.
+  st = ob.markStepDone(ob.markStepDone(ob.markStepDone(st, 'muse-video'), 'muse-agent'), 'hoan-tat');
+  assert.equal(ob.nextIncompleteStep(st), null);
+  st = ob.finishOnboarding(st);
+  assert.equal(ob.shouldShowOnboarding(st), false);
+  // Mở lại hướng dẫn: giữ lịch sử bước, chỉ bỏ cờ hoàn thành.
+  st = ob.reopenOnboarding(st);
+  assert.equal(ob.shouldShowOnboarding(st), true);
+  assert.deepEqual(st.completedSteps, ['gioi-thieu', 'giong-noi', 'muse-video', 'muse-agent', 'hoan-tat']);
+  // State lạ (bước không tồn tại) không làm vỡ máy trạng thái.
+  assert.equal(ob.shouldShowOnboarding({ completed: false, completedSteps: ['khong-co'], skippedSteps: 'x' }), true);
+});
+
+test('45. Tự kiểm tra cập nhật: so phiên bản, đọc GitHub Releases, chỉ báo + dẫn link tải', async () => {
+  const { outFile } = compileTsToTemp('src/shared/appUpdate.ts', 'appUpdate');
+  const up = require(outFile);
+  assert.equal(up.compareVersions('1.0.0', '1.0.0'), 0);
+  assert.equal(up.compareVersions('v1.0.1', '1.0.0'), 1);
+  assert.equal(up.compareVersions('1.0.0', '1.0.1'), -1);
+  assert.equal(up.compareVersions('1.10.0', '1.9.0'), 1);
+  assert.equal(up.compareVersions('2.0', '1.9.9'), 1);
+  assert.equal(up.UPDATE_REPO, 'hoangphuongjts/nexus-video-ai-pro');
+  // Có bản mới + có file .exe: link tải là file exe, không phải trang release.
+  const newer = up.parseLatestRelease(
+    {
+      tag_name: 'v1.1.0',
+      html_url: 'https://github.com/hoangphuongjts/nexus-video-ai-pro/releases/tag/v1.1.0',
+      published_at: '2026-12-02T00:00:00Z',
+      body: 'Sửa lỗi...',
+      assets: [
+        { name: 'Nexus-Video-AI-Pro-1.1.0.exe', browser_download_url: 'https://github.com/x/Nexus-1.1.0.exe' },
+        { name: 'notes.txt', browser_download_url: 'https://github.com/x/notes.txt' }
+      ]
+    },
+    '1.0.0'
+  );
+  assert.equal(newer.ok, true);
+  assert.equal(newer.latestVersion, '1.1.0');
+  assert.equal(newer.updateAvailable, true);
+  assert.equal(newer.downloadUrl, 'https://github.com/x/Nexus-1.1.0.exe');
+  assert.equal(newer.notes, 'Sửa lỗi...');
+  // Đang dùng bản mới nhất: không báo có bản mới.
+  assert.equal(up.parseLatestRelease({ tag_name: 'v1.0.0', html_url: 'https://github.com/x/r' }, '1.0.0').updateAvailable, false);
+  // Release không có file .exe: link tải rơi xuống trang release.
+  const noExe = up.parseLatestRelease({ tag_name: 'v1.2.0', html_url: 'https://github.com/x/r2', assets: [] }, '1.0.0');
+  assert.equal(noExe.downloadUrl, 'https://github.com/x/r2');
+  // Dữ liệu lạ: không bịa phiên bản, trả lỗi rõ ràng.
+  assert.equal(up.parseLatestRelease(null, '1.0.0').ok, false);
+  assert.equal(up.parseLatestRelease({}, '1.0.0').ok, false);
+  // checkForUpdate với fetch giả: bản mới về thì báo; mạng lỗi thì trả lỗi, không ném.
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ tag_name: 'v1.3.0', html_url: 'https://github.com/x/r3', assets: [] })
+  });
+  const checked = await up.checkForUpdate(fakeFetch, '1.0.0');
+  assert.equal(checked.ok, true);
+  assert.equal(checked.updateAvailable, true);
+  const failingFetch = async () => {
+    throw new Error('mạng lỗi');
+  };
+  const failed = await up.checkForUpdate(failingFetch, '1.0.0');
+  assert.equal(failed.ok, false);
+  assert.ok(failed.error.includes('GitHub'));
+  // GitHub 404 (repo chưa có release, hoặc repo riêng tư): báo rõ, không bịa bản mới.
+  const notFoundFetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
+  const notFound = await up.checkForUpdate(notFoundFetch, '1.0.0');
+  assert.equal(notFound.ok, false);
+  assert.ok(notFound.error.includes('bản phát hành'));
+});
+
+test('46. Wizard nối đúng luồng có sẵn: kiểm tra server giọng, đăng nhập Muse video/agent, kiểm tra cập nhật', async () => {
+  // Probe server giọng với fetch giả: CIT /health ok; VieNeu không có /health
+  // (404) nhưng / trả mã → vẫn tính đang chạy; server đóng hẳn thì báo chưa mở.
+  const { outFile } = compileTsToTemp('src/shared/onboarding.ts', 'onboardingProbe');
+  const ob = require(outFile);
+  const defs = ob.voiceServerDefs('http://127.0.0.1:8000/tts', 'http://127.0.0.1:8001/api/tts/generate', 'win32');
+  assert.equal(defs.length, 3);
+  const fakeFetch = async (url) => {
+    if (url === 'http://127.0.0.1:8001/health') return { status: 200 };
+    if (url === 'http://127.0.0.1:8000/health') return { status: 404 };
+    if (url === 'http://127.0.0.1:8000/') return { status: 200 };
+    throw new Error('connect ECONNREFUSED');
+  };
+  const statuses = await ob.probeVoiceServers(fakeFetch, defs, 1000, 'win32');
+  const byId = Object.fromEntries(statuses.map((s) => [s.id, s]));
+  assert.equal(byId.cit.running, true, 'CIT /health 200 thì đang chạy');
+  assert.equal(byId.vieneu.running, true, 'VieNeu /health 404 nhưng / trả mã thì vẫn tính đang chạy');
+  assert.equal(byId.sapi.running, true, 'SAPI trên Windows là có sẵn');
+  const closedFetch = async () => {
+    throw new Error('connect ECONNREFUSED');
+  };
+  const closed = await ob.probeVoiceServers(closedFetch, defs, 100, 'linux');
+  assert.equal(closed.find((s) => s.id === 'vieneu').running, false, 'Server đóng thì báo chưa mở');
+  assert.equal(closed.find((s) => s.id === 'sapi').running, false, 'SAPI trên Linux báo không dùng được');
+  // Cấu trúc giao diện: wizard gọi đúng IPC đã có, không tự mở đường mới.
+  const wiz = fs.readFileSync('src/renderer/components/OnboardingWizard.tsx', 'utf8');
+  assert.ok(wiz.includes('voiceServers?.check'), 'Bước giọng phải kiểm tra qua api.voiceServers.check (TtsModule)');
+  assert.ok(wiz.includes('museAccounts?.add'), 'Bước Muse video phải thêm tài khoản qua api.museAccounts.add có sẵn');
+  assert.ok(wiz.includes('museEnsure?.'), 'Bước Muse video phải mở cửa sổ đăng nhập qua api.museEnsure');
+  assert.ok(wiz.includes('museAccounts?.check'), 'Bước Muse video phải kiểm tra lại qua api.museAccounts.check');
+  assert.ok(wiz.includes('museAgent?.setAccount'), 'Bước Muse agent phải chỉ định tài khoản qua api.museAgent.setAccount');
+  assert.ok(wiz.includes('museAgent?.ensure'), 'Bước Muse agent phải mở cửa sổ đăng nhập qua api.museAgent.ensure');
+  assert.ok(wiz.includes('Bỏ qua bước này'), 'Mỗi bước phải cho bỏ qua');
+  assert.ok(wiz.includes('Vào app'), 'Bước cuối phải có nút Vào app để ghi nhớ hoàn thành');
+  assert.ok(wiz.includes('ONBOARDING_STORE_KEY'), 'Trạng thái wizard phải lưu qua ConfigStore (store:get/set)');
+  assert.ok(!wiz.includes('localStorage'), 'Không lưu trạng thái wizard vào localStorage');
+  // App.tsx: hiện wizard khi mở app lần đầu + nút mở lại hướng dẫn + nút kiểm tra cập nhật.
+  const app = fs.readFileSync('src/renderer/App.tsx', 'utf8');
+  assert.ok(app.includes('OnboardingWizard'), 'App phải gắn OnboardingWizard');
+  assert.ok(app.includes('shouldShowOnboarding'), 'App phải hiện wizard khi chưa hoàn thành');
+  assert.ok(app.includes('Hướng dẫn'), 'Thanh công cụ phải có nút mở lại hướng dẫn');
+  assert.ok(app.includes('UpdateCheckModal'), 'Thanh công cụ phải có hộp kiểm tra bản mới');
+  // Preload + main: IPC mới đã nối hai đầu.
+  const preload = fs.readFileSync('src/preload/preload-app.ts', 'utf8');
+  assert.ok(preload.includes("'tts:checkServers'"), 'Preload phải có api.voiceServers.check');
+  assert.ok(preload.includes("'update:check'"), 'Preload phải có api.update.check');
+  assert.ok(preload.includes("'update:openDownload'"), 'Preload phải có api.update.openDownload');
+  const main = fs.readFileSync('src/main/main.ts', 'utf8');
+  assert.ok(main.includes('AppUpdateModule'), 'Main phải đăng ký AppUpdateModule');
+  const tts = fs.readFileSync('src/main/modules/tts/TtsModule.ts', 'utf8');
+  assert.ok(tts.includes("'tts:checkServers'"), 'TtsModule phải có handler tts:checkServers');
+  const upd = fs.readFileSync('src/main/modules/update/AppUpdateModule.ts', 'utf8');
+  assert.ok(upd.includes('update:check'), 'AppUpdateModule phải có handler update:check');
+  assert.ok(upd.includes('UPDATE_RELEASES_URL'), 'Mở link tải phải giới hạn trong releases của repo này (UPDATE_RELEASES_URL)');
+  assert.ok(!upd.includes("from 'electron-updater'") && !upd.includes('autoUpdater'), 'Đợt này chưa nối electron-updater — chỉ báo + dẫn link, không tự cài');
+});

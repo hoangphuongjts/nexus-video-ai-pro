@@ -80,6 +80,36 @@ const KIND_LABEL: Record<string, string> = {
   analytics: 'Báo cáo KPI'
 };
 
+// --- Thanh chia kéo được giữa 3 khung (lưu localStorage) ---
+const LAYOUT_LEFT_KEY = 'nexus:agent-layout:leftWidth';
+const LAYOUT_RIGHT_KEY = 'nexus:agent-layout:rightWidth';
+const LAYOUT_WARN_KEY = 'nexus:agent-layout:warnOpen';
+const LAYOUT_LEFT_DEFAULT = 340;
+const LAYOUT_RIGHT_DEFAULT = 380;
+const LAYOUT_LEFT_MIN = 260;
+const LAYOUT_LEFT_MAX = 560;
+const LAYOUT_RIGHT_MIN = 260;
+const LAYOUT_RIGHT_MAX = 560;
+const LAYOUT_ROOM_MIN = 420;
+
+function clampNum(v: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, v));
+}
+function readStoredWidth(key: string, fallback: number) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw == null) return fallback;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : fallback;
+  } catch { return fallback; }
+}
+function readStoredFlag(key: string, fallback: boolean) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw == null ? fallback : raw !== 'false';
+  } catch { return fallback; }
+}
+
 export default function AgentWorkspace() {
   const {
     activeProject: project, projects, characters, navigateToStep, setActiveProjectId,
@@ -94,6 +124,86 @@ export default function AgentWorkspace() {
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
   const [roomOpen, setRoomOpen] = useState(true);
   const [zoom, setZoom] = useState(1);
+  // --- Bố cục 3 khung: thanh chia kéo được, ghi nhớ kích thước ---
+  // Rộng khung trái/phải lưu theo pixel trong localStorage để lần sau mở
+  // lại vẫn giữ. Giới hạn: trái/phải 260–560px, khung giữa tối thiểu
+  // 420px (đủ cho 2 cột thẻ agent không cắt chữ). Kéo chuột, phím mũi
+  // tên khi focus vào thanh chia, bấm đúp để về mặc định.
+  const [leftW, setLeftW] = useState(() => clampNum(readStoredWidth(LAYOUT_LEFT_KEY, LAYOUT_LEFT_DEFAULT), LAYOUT_LEFT_MIN, LAYOUT_LEFT_MAX));
+  const [rightW, setRightW] = useState(() => clampNum(readStoredWidth(LAYOUT_RIGHT_KEY, LAYOUT_RIGHT_DEFAULT), LAYOUT_RIGHT_MIN, LAYOUT_RIGHT_MAX));
+  const [warnOpen, setWarnOpen] = useState(() => readStoredFlag(LAYOUT_WARN_KEY, true));
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const leftWRef = useRef(leftW);
+  leftWRef.current = leftW;
+  const rightWRef = useRef(rightW);
+  rightWRef.current = rightW;
+  const roomOpenRef = useRef(roomOpen);
+  roomOpenRef.current = roomOpen;
+
+  // Tổng rộng còn lại cho 3 khung sau khi trừ padding (24), khoảng cách
+  // giữa các khung con (12 mỗi khoảng) và thanh chia (8 mỗi thanh).
+  function panesTotalWidth() {
+    const el = workspaceRef.current;
+    if (!el) return 1600;
+    const kids = roomOpenRef.current ? 5 : 3;
+    return el.clientWidth - 24 - (kids - 1) * 12 - (roomOpenRef.current ? 2 : 1) * 8;
+  }
+  function clampLeft(v: number, right: number) {
+    const total = panesTotalWidth();
+    const maxByRoom = roomOpenRef.current ? total - right - LAYOUT_ROOM_MIN : total - LAYOUT_RIGHT_MIN;
+    return clampNum(v, LAYOUT_LEFT_MIN, Math.max(LAYOUT_LEFT_MIN, Math.min(LAYOUT_LEFT_MAX, maxByRoom)));
+  }
+  function clampRight(v: number, left: number) {
+    const total = panesTotalWidth();
+    const maxByRoom = total - left - LAYOUT_ROOM_MIN;
+    return clampNum(v, LAYOUT_RIGHT_MIN, Math.max(LAYOUT_RIGHT_MIN, Math.min(LAYOUT_RIGHT_MAX, maxByRoom)));
+  }
+  function resetLayoutWidths() {
+    setLeftW(LAYOUT_LEFT_DEFAULT);
+    setRightW(LAYOUT_RIGHT_DEFAULT);
+  }
+  function startResize(target: 'left' | 'right', e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startLeft = leftWRef.current;
+    const startRight = rightWRef.current;
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (target === 'left') setLeftW(clampLeft(startLeft + dx, startRight));
+      else if (roomOpenRef.current) setRightW(clampRight(startRight - dx, startLeft));
+      else setLeftW(clampLeft(startLeft + dx, startRight));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+  function onSplitterKey(target: 'left' | 'right', e: React.KeyboardEvent<HTMLDivElement>) {
+    const step = e.shiftKey ? 50 : 10;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const dir = e.key === 'ArrowRight' ? 1 : -1;
+    if (target === 'left' || !roomOpenRef.current) setLeftW((v) => clampLeft(v + dir * step, rightWRef.current));
+    else setRightW((v) => clampRight(v - dir * step, leftWRef.current));
+  }
+  // Ghi nhớ kích thước đã kéo; co lại khi cửa sổ hẹp đi hoặc phòng đóng/mở.
+  useEffect(() => { try { window.localStorage.setItem(LAYOUT_LEFT_KEY, String(leftW)); } catch { /* bỏ qua */ } }, [leftW]);
+  useEffect(() => { try { window.localStorage.setItem(LAYOUT_RIGHT_KEY, String(rightW)); } catch { /* bỏ qua */ } }, [rightW]);
+  useEffect(() => { try { window.localStorage.setItem(LAYOUT_WARN_KEY, warnOpen ? 'true' : 'false'); } catch { /* bỏ qua */ } }, [warnOpen]);
+  useEffect(() => {
+    const apply = () => {
+      setLeftW((v) => clampLeft(v, rightWRef.current));
+      if (roomOpenRef.current) setRightW((v) => clampRight(v, leftWRef.current));
+    };
+    apply();
+    window.addEventListener('resize', apply);
+    return () => window.removeEventListener('resize', apply);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomOpen]);
   const [input, setInput] = useState('');
   const [model, setModel] = useState('gpt-4.1-mini');
   const [key, setKey] = useState('');
@@ -485,9 +595,9 @@ export default function AgentWorkspace() {
       : 'Chưa có nhà cung cấp chữ nào sẵn sàng — bấm ⚙ Cài đặt để xem.';
 
   return (
-    <div className="agent-workspace">
+    <div className="agent-workspace" ref={workspaceRef}>
       {/* ======================= TRÁI: Tiến độ + Bảng trực ======================= */}
-      <aside className="agent-pane mkt-left" aria-label="Tiến độ công việc">
+      <aside className="agent-pane mkt-left" aria-label="Tiến độ công việc" style={{ width: leftW, flex: '0 0 auto' }}>
         <div className="row agent-heading">
           <h2>Tiến độ</h2>
           <select className="input" style={{ width: 150 }} aria-label="Chọn dự án" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
@@ -514,9 +624,16 @@ export default function AgentWorkspace() {
 
         {missingCaps.length > 0 && (
           <div className="card" style={{ borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.08)' }}>
-            <strong>Chức năng chưa nối được:</strong>
-            {missingCaps.map((c) => <p key={c.key} style={{ margin: '4px 0 0' }}>• {c.label} — {c.reason}</p>)}
-            <p style={{ margin: '4px 0 0', color: 'var(--muted)' }}>Việc cần chức năng này sẽ ở lại Sẵn sàng kèm lý do, không giả vờ đã chạy.</p>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>Chức năng chưa nối được:</strong>
+              <button className="btn" aria-expanded={warnOpen} onClick={() => setWarnOpen((v) => !v)}>{warnOpen ? 'Thu gọn' : 'Mở ra'}</button>
+            </div>
+            {warnOpen && (
+              <>
+                {missingCaps.map((c) => <p key={c.key} style={{ margin: '4px 0 0' }}>• {c.label} — {c.reason}</p>)}
+                <p style={{ margin: '4px 0 0', color: 'var(--muted)' }}>Việc cần chức năng này sẽ ở lại Sẵn sàng kèm lý do, không giả vờ đã chạy.</p>
+              </>
+            )}
           </div>
         )}
         {capabilities.filter((c) => c.note).map((c) => (
@@ -661,9 +778,17 @@ export default function AgentWorkspace() {
         ))}
       </aside>
 
+      {/* Thanh chia trái–giữa: kéo để đổi rộng khung Tiến độ / Phòng Marketing */}
+      {roomOpen && (
+        <div className="agent-splitter agent-splitter-left" role="separator" aria-orientation="vertical"
+          aria-label="Kéo để đổi rộng khung Tiến độ và Phòng Marketing" title="Kéo để đổi rộng — bấm đúp để về mặc định"
+          tabIndex={0} onPointerDown={(e) => startResize('left', e)} onKeyDown={(e) => onSplitterKey('left', e)}
+          onDoubleClick={resetLayoutWidths} />
+      )}
+
       {/* ======================= GIỮA: Phòng làm việc 2.5D ======================= */}
       {roomOpen && (
-        <section className="agent-pane agent-room mkt-room" aria-label="Phòng làm việc">
+        <section className="agent-pane agent-room mkt-room" aria-label="Phòng làm việc" style={{ flex: '1 1 auto', minWidth: LAYOUT_ROOM_MIN }}>
           <div className="row agent-heading">
             <h2>Phòng Marketing</h2>
             <div className="row">
@@ -710,8 +835,17 @@ export default function AgentWorkspace() {
         </section>
       )}
 
+      {/* Thanh chia giữa–phải: kéo để đổi rộng khung Phòng Marketing / Chat
+          Trưởng phòng (khi phòng đóng thì đổi rộng khung Tiến độ / Chat). */}
+      <div className="agent-splitter" role="separator" aria-orientation="vertical"
+        aria-label={roomOpen ? 'Kéo để đổi rộng khung Phòng Marketing và Chat Trưởng phòng' : 'Kéo để đổi rộng khung Tiến độ và Chat Trưởng phòng'}
+        title="Kéo để đổi rộng — bấm đúp để về mặc định"
+        tabIndex={0} onPointerDown={(e) => startResize('right', e)} onKeyDown={(e) => onSplitterKey('right', e)}
+        onDoubleClick={resetLayoutWidths} />
+
       {/* ======================= PHẢI: Chat Trưởng phòng ======================= */}
-      <section className="agent-pane agent-chat" aria-label="Chat Trưởng phòng">
+      <section className="agent-pane agent-chat" aria-label="Chat Trưởng phòng"
+        style={roomOpen ? { width: rightW, flex: '0 0 auto' } : { flex: '1 1 auto', minWidth: LAYOUT_RIGHT_MIN }}>
         <div className="row agent-heading">
           <h2>Chat Trưởng phòng</h2>
           <span role="status" aria-label={providerDotLabel} title={providerDotLabel} style={{ color: providerDotReady ? '#4ade80' : '#f87171', fontSize: 12, lineHeight: 1 }}>●</span>

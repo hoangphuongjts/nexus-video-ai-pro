@@ -5,7 +5,8 @@ import type { Container } from '../../core/Container';
 import type { FfmpegModule } from '../media/FfmpegModule';
 import type { SecretStore } from '../../core/SecretStore';
 import type { ConfigStore } from '../../core/ConfigStore';
-import { CIT_DEFAULT_ENDPOINT, CIT_WRONG_ENDPOINT } from '../../../shared/voiceNameMap';
+import { CIT_DEFAULT_ENDPOINT, CIT_WRONG_ENDPOINT, VIENEU_DEFAULT_ENDPOINT } from '../../../shared/voiceNameMap';
+import { probeVoiceServers, voiceServerDefs } from '../../../shared/onboarding';
 
 export interface TtsRequest {
   provider?: string;
@@ -73,6 +74,10 @@ export class TtsModule implements AppModule {
   registerIpc(ipcMain: IpcMain): void {
     ipcMain.handle('tts:providers', () => this.listProviders());
     ipcMain.handle('tts:status', () => this.getStatus());
+    // Kiểm tra server giọng có đang mở không — dùng cho wizard lần đầu.
+    // Chỉ probe HTTP (trả mã nào cũng tính đang chạy); SAPI xét theo hệ điều
+    // hành. Xem src/shared/onboarding.ts.
+    ipcMain.handle('tts:checkServers', () => this.checkVoiceServers());
     ipcMain.handle('tts:voices', async () => {
       const win = this.providers.get('windows');
       return win?.listVoices ? win.listVoices() : [];
@@ -99,6 +104,14 @@ export class TtsModule implements AppModule {
     } catch {
       return { ...state, detail: 'Chưa kết nối được CIT Voice Studio. Mở ứng dụng CIT rồi kiểm tra lại.' };
     }
+  }
+
+  async checkVoiceServers() {
+    const vieneuEndpoint = (this.store?.get('tts.vieneu.endpoint') as string) || VIENEU_DEFAULT_ENDPOINT;
+    let citEndpoint = (this.store?.get('tts.cit.endpoint') as string) || CIT_DEFAULT_ENDPOINT;
+    if (citEndpoint === CIT_WRONG_ENDPOINT) citEndpoint = CIT_DEFAULT_ENDPOINT;
+    const defs = voiceServerDefs(vieneuEndpoint, citEndpoint, process.platform);
+    return probeVoiceServers(fetch, defs);
   }
 
   async getStatus(): Promise<Record<string, { configured: boolean; ready?: boolean; detail: string }>> {

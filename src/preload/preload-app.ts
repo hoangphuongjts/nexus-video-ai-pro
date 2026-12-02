@@ -121,6 +121,13 @@ contextBridge.exposeInMainWorld('api', {
   },
   ttsProviders: () => ipcRenderer.invoke('tts:providers'),
   ttsStatus: () => ipcRenderer.invoke('tts:status'),
+  voiceServers: {
+    check: () => ipcRenderer.invoke('tts:checkServers')
+  },
+  update: {
+    check: () => ipcRenderer.invoke('update:check'),
+    openDownload: (url: string) => ipcRenderer.invoke('update:openDownload', url)
+  },
   ttsVoices: () => ipcRenderer.invoke('tts:voices'),
   ttsVoicesDetailed: () => ipcRenderer.invoke('tts:voicesDetailed'),
   ttsSynthesize: (opts: unknown) => ipcRenderer.invoke('tts:synthesize', opts),
