@@ -1196,6 +1196,69 @@ test('13. Concurrent enqueueBatch with slow controllable ensure() loses zero job
   }
 });
 
+test('13c. Xóa cảnh và dự án hủy đúng việc Muse đang chờ hoặc đã gửi', async () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseRemovedTargets');
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  Module._load = function (request) {
+    if (request === 'electron') return { app: { getPath: () => os.tmpdir() } };
+    return originalLoad.apply(this, arguments);
+  };
+  try {
+    const { MuseLaneModule } = require(outFile);
+    const original = [{ id: 'A', scenes: [{ id: 'shared' }] }, { id: 'B', scenes: [{ id: 'shared' }, { id: 'extra' }] }];
+    const updated = [{ id: 'B', scenes: [{ id: 'shared' }] }];
+    const config = new Map([['projects:list', original]]);
+    const sent = [];
+    const statuses = [];
+    let failQueueWrite = false;
+    const mod = new MuseLaneModule();
+    mod.init({
+      resolve: (key) => ({
+        store: { get: (name) => config.get(name), set: (name, value) => {
+          if (failQueueWrite && name === 'muse:pendingQueue') return false;
+          config.set(name, value); return true;
+        } },
+        ffmpegModule: { write: () => ({ ok: true }) },
+        bus: { emit: (_event, msg) => statuses.push(msg) }
+      })[key],
+      register() {}
+    });
+    for (const id of ['lane-1', 'lane-2']) {
+      mod.lanes.set(id, { slots: new Set(), win: { isDestroyed: () => false,
+        webContents: { send: (_channel, p) => sent.push(p.jobId) } } });
+    }
+    await mod.enqueueBatch([{ jobId: 'live-a', runId: 'live-run', kind: 'video', sceneId: 'shared',
+      projectId: 'A', preferredAccountId: 'lane-1', prompt: 'A' }]);
+    let entered;
+    const preparing = new Promise((resolve) => { entered = resolve; });
+    let release;
+    const hold = new Promise((resolve) => { release = resolve; });
+    mod.ensure = async () => { entered(); await hold; return { ok: true }; };
+    const queued = mod.enqueueBatch([
+      { jobId: 'remove-scene', sceneId: 'extra', projectId: 'B', preferredAccountId: 'lane-2', prompt: 'B old' },
+      { jobId: 'keep-scene', sceneId: 'shared', projectId: 'B', preferredAccountId: 'lane-2', prompt: 'B keep' },
+      { jobId: 'remove-project', projectId: 'A', preferredAccountId: 'lane-1', prompt: 'A no scene' }
+    ]);
+    await preparing;
+    config.set('projects:list', updated);
+    failQueueWrite = true;
+    mod.reconcileRemovedTargets(original, updated);
+    assert.deepEqual(mod.batchQueue.map((job) => job.jobId), ['keep-scene']);
+    assert.deepEqual(sent, ['live-a']);
+    assert.equal(mod.handleCapturedVideo('lane-1', { jobId: 'live-a', runId: 'live-run', base64: 'AA==', width: 1, height: 1 }).unassigned, true);
+    failQueueWrite = false;
+    release();
+    await queued;
+    assert.deepEqual(sent, ['live-a', 'keep-scene']);
+    assert.deepEqual(statuses.filter(({ channel, payload }) => channel === 'muse:jobStatus' && payload.status === 'canceled')
+      .map(({ payload }) => payload.jobId).sort(), ['live-a', 'remove-project', 'remove-scene']);
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('13b. Nạp clip của lần chạy gián đoạn đúng cảnh mà không phát lệnh Muse', async () => {
   const Module = require('node:module');
   const originalLoad = Module._load;

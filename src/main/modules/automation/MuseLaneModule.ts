@@ -1209,6 +1209,12 @@ export class MuseLaneModule implements AppModule {
     if (pending && !this.replaceBatchQueue(this.batchQueue.filter((job) => job !== pending))) {
       return { ok: false, error: 'Không lưu được thao tác hủy. Việc còn trong hàng đợi.' };
     }
+    this.markJobCanceled(jobId, pending?.projectId);
+    void this._dispatchAvailableLanes();
+    return { ok: true };
+  }
+
+  private markJobCanceled(jobId: string, projectId?: string) {
     this.canceledJobIds.add(jobId);
     const activeRunId = this.activeRunIdByJobId.get(jobId);
     if (activeRunId) {
@@ -1216,7 +1222,6 @@ export class MuseLaneModule implements AppModule {
       this.clearImageWatch(activeRunId);
     }
     this.imageWatchAttempts.delete(jobId);
-    let projectId = pending?.projectId;
     for (const [laneId, task] of this.activeTaskByLane.entries()) {
       if (task.jobId === jobId) {
         projectId = task.projectId;
@@ -1232,8 +1237,34 @@ export class MuseLaneModule implements AppModule {
       status: 'canceled',
       stepText: 'Đã hủy'
     });
+  }
+
+  reconcileRemovedTargets(previous: unknown, next: unknown) {
+    if (!Array.isArray(previous) || !Array.isArray(next)) return;
+    if (!this.batchQueue.length && !this.activeTaskByLane.size) return;
+
+    const prior = new Map<string, SavedMuseProject>(previous.filter((item) => item?.id).map((item) => [item.id, item]));
+    const current = new Map<string, SavedMuseProject>(next.filter((item) => item?.id).map((item) => [item.id, item]));
+    const removed = (task: { projectId?: string; sceneId?: string }) => {
+      if (!task.projectId) return false;
+      const before = prior.get(task.projectId);
+      if (!before) return false;
+      const after = current.get(task.projectId);
+      if (!after) return true;
+      return !!task.sceneId && Array.isArray(before.scenes) && before.scenes.some((scene) => scene?.id === task.sceneId)
+        && Array.isArray(after.scenes) && !after.scenes.some((scene) => scene?.id === task.sceneId);
+    };
+
+    const pending = this.batchQueue.filter(removed);
+    const active = Array.from(this.activeTaskByLane.values()).filter(removed);
+    if (!pending.length && !active.length) return;
+    if (pending.length) {
+      const kept = this.batchQueue.filter((task) => !removed(task));
+      // The project snapshot is already saved. Startup also ignores queued jobs whose targets no longer exist.
+      if (!this.replaceBatchQueue(kept)) this.batchQueue = kept;
+    }
+    for (const task of [...pending, ...active]) this.markJobCanceled(task.jobId, task.projectId);
     void this._dispatchAvailableLanes();
-    return { ok: true };
   }
 
   cancelAll(projectId?: string): { ok: boolean; error?: string } {

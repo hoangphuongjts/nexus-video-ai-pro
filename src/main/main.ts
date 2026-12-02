@@ -82,7 +82,8 @@ function registerCoreIpc(
   secrets: SecretStore,
   mediaStore: SysUtils.MediaStore,
   license: LicenseService,
-  logger: SysUtils.Logger
+  logger: SysUtils.Logger,
+  muse: MuseLaneModule
 ) {
   secrets.registerIpc(ipcMain);
   ipcMain.handle('media:save', (_e, projectId: string, kind: string, fileName: string, data: any) =>
@@ -90,7 +91,12 @@ function registerCoreIpc(
   );
   ipcMain.handle('media:resolve', (_e, mediaId: string) => mediaStore.resolveMedia(mediaId));
   ipcMain.handle('store:get', (_e, key: string) => store.get(key));
-  ipcMain.handle('store:set', (_e, key: string, val: unknown) => store.set(key, val));
+  ipcMain.handle('store:set', (_e, key: string, val: unknown) => {
+    const previous = key === 'projects:list' ? store.get(key) : undefined;
+    const saved = store.set(key, val);
+    if (saved && key === 'projects:list') muse.reconcileRemovedTargets(previous, val);
+    return saved;
+  });
   ipcMain.handle('store:remove', (_e, key: string) => store.remove(key));
 
   ipcMain.handle('sys:machineTraits', () => SysUtils.getMachineTraits());
@@ -184,7 +190,7 @@ app.whenReady().then(async () => {
       return new Response('Bad Request', { status: 400 });
     }
   });
-  registerCoreIpc(store, secrets, mediaStore, license, logger);
+  registerCoreIpc(store, secrets, mediaStore, license, logger, container.resolve<MuseLaneModule>('museModule'));
   ipcMain.handle('media:pickSample', async (event, projectId: string) => {
     if (typeof projectId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(projectId)) {
       return { ok: false, error: 'Mã dự án không hợp lệ.' };
