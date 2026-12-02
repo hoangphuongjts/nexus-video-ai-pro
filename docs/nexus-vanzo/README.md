@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Ảnh bìa lưu theo dự án.** Đã thử mở lại, xem trước và xuất PNG cùng MP4 từ giao diện Ghép phim. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Lưu tệp Ghép phim theo dự án.** Đã kiểm chứng mở lại và xuất MP4 có logo, nhạc nền và giọng nạp tay. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Kiểm thử lại Clip chờ gán trên Electron dev.** Đã xem trước, từ chối lần chạy sai, gán vào đúng cảnh và xuất MP4. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md#kiểm-thử-lại-khay-clip-chờ-gán-trên-electron-dev--02122026).

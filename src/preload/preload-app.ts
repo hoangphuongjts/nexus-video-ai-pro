@@ -133,7 +133,7 @@ contextBridge.exposeInMainWorld('api', {
     probeDuration: (target: string) => ipcRenderer.invoke('ffmpeg:probeDuration', target),
     measureLoudness: (target: string, targetLufs?: number) =>
       ipcRenderer.invoke('ffmpeg:measureLoudness', target, targetLufs),
-    exportToFolder: (workName: string, folder: string, outName: string, extras?: { projectSubfolder?: string; caption?: string; coverBase64?: string }) =>
+    exportToFolder: (workName: string, folder: string, outName: string, extras?: { projectSubfolder?: string; caption?: string; coverBase64?: string; coverMediaId?: string }) =>
       ipcRenderer.invoke('ffmpeg:exportToFolder', workName, folder, outName, extras)
   },
   onFfmpegProgress: (cb: (p: any) => void) => subscribe('ffmpeg:progress', cb),

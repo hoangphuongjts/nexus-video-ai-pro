@@ -399,7 +399,12 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         const context = canvas.getContext('2d');
         if (!context) throw new Error('Không đọc được ảnh bìa.');
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        patchMerge({ coverImageUrl: canvas.toDataURL('image/png') });
+        const saved = await api.media.save(activeProject.id, 'cover', 'anh-bia.png', canvas.toDataURL('image/png'));
+        if (!saved?.ok || !saved.mediaUrl) {
+          setRenderError('Không lưu được ảnh bìa vào dự án. Hãy thử lại.');
+          return;
+        }
+        patchMerge({ coverImageUrl: saved.mediaUrl });
       } finally {
         image.close();
       }
@@ -590,10 +595,14 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
 
       const variantSuffix = variant ? '-bien-the-' + variant.variantIndex : '';
       const outName = `nexus${variantSuffix}-${scriptCfg.aspectRatio.replace(':', 'x')}-${Date.now()}-${jobId.slice(6, 14)}.mp4`;
+      const coverUrlPrefix = 'nexus-media://media/';
+      const coverMediaId = coverImageUrl?.startsWith(coverUrlPrefix)
+        ? decodeURIComponent(coverImageUrl.slice(coverUrlPrefix.length)) : undefined;
       const exportRes = await api.ffmpeg.exportToFolder(finalWork, outputFolder, outName, {
         projectSubfolder: useProjectSubfolder ? (productTitle || activeProject.name) : undefined,
         caption: exportCaption.trim() || undefined,
-        coverBase64: coverImageUrl || undefined
+        coverBase64: coverMediaId ? undefined : coverImageUrl || undefined,
+        coverMediaId
       });
       if (!exportRes?.ok) throw new Error(exportRes?.error || 'Lỗi ghi tệp MP4 ra thư mục đích');
       const savedPath = exportRes.path;

@@ -5,6 +5,14 @@ import { app, type IpcMain } from 'electron';
 import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
 import type { EventBus } from '../../core/EventBus';
+import type { MediaStore } from '../../core/SysUtils';
+
+interface ExportExtras {
+  projectSubfolder?: string;
+  caption?: string;
+  coverBase64?: string;
+  coverMediaId?: string;
+}
 
 export function getFfmpegPath(): string {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -27,9 +35,11 @@ export class FfmpegModule implements AppModule {
   version = '1.0.0';
   workDir!: string;
   private bus!: EventBus;
+  private mediaStore!: MediaStore;
 
   init(container: Container): void {
     this.bus = container.resolve<EventBus>('bus');
+    this.mediaStore = container.resolve<MediaStore>('mediaStore');
     this.workDir = path.join(app.getPath('temp'), 'nexus-video-ffmpeg');
     fs.mkdirSync(this.workDir, { recursive: true });
     container.register('ffmpegModule', this);
@@ -44,7 +54,7 @@ export class FfmpegModule implements AppModule {
     ipcMain.handle('ffmpeg:measureLoudness', (_e, target: string, targetLufs?: number) =>
       this.measureLoudness(target, targetLufs)
     );
-    ipcMain.handle('ffmpeg:exportToFolder', (_e, workName: string, folder: string, outName: string, extras?: { projectSubfolder?: string; caption?: string; coverBase64?: string }) =>
+    ipcMain.handle('ffmpeg:exportToFolder', (_e, workName: string, folder: string, outName: string, extras?: ExportExtras) =>
       this.exportToFolder(workName, folder, outName, extras)
     );
   }
@@ -262,13 +272,22 @@ export class FfmpegModule implements AppModule {
     workName: string,
     folder: string,
     outName: string,
-    extras?: { projectSubfolder?: string; caption?: string; coverBase64?: string }
+    extras?: ExportExtras
   ): { ok: boolean; path?: string; captionPath?: string; coverPath?: string; error?: string } {
     try {
       const src = this.resolveSafe(workName);
       if (!fs.existsSync(src)) return { ok: false, error: `Không tìm thấy file nguồn: ${workName}` };
-      const cover = extras?.coverBase64?.trim();
-      const coverBytes = cover ? Buffer.from(cover.replace(/^data:image\/png;base64,/i, ''), 'base64') : undefined;
+      let coverBytes: Buffer | undefined;
+      if (extras?.coverMediaId) {
+        if (!/^[\w-]+\/cover-\d+-[\w.-]+\.png$/i.test(extras.coverMediaId)) {
+          return { ok: false, error: 'Mã ảnh bìa không hợp lệ.' };
+        }
+        const cover = this.mediaStore.resolveMedia(extras.coverMediaId);
+        if (!cover.exists) return { ok: false, error: 'Không tìm thấy ảnh bìa đã lưu. Hãy nạp lại ảnh.' };
+        coverBytes = fs.readFileSync(cover.path);
+      } else if (extras?.coverBase64?.trim()) {
+        coverBytes = Buffer.from(extras.coverBase64.trim().replace(/^data:image\/png;base64,/i, ''), 'base64');
+      }
       if (coverBytes && !coverBytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
         return { ok: false, error: 'Ảnh bìa phải là tệp PNG hợp lệ.' };
       }

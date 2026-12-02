@@ -3427,6 +3427,22 @@ test('31. Kiểm tra đầu vào Ghép phim và xuất MP4, caption, ảnh bìa 
     assert.deepEqual(fs.readFileSync(grouped.path), fs.readFileSync(path.join(ffmpeg.workDir, source)));
     assert.equal(fs.readFileSync(grouped.captionPath, 'utf8'), caption);
     assert.deepEqual(fs.readFileSync(grouped.coverPath), Buffer.from(pngBase64, 'base64'));
+    const mediaDir = path.join(tmpDir, 'media', 'project-A');
+    fs.mkdirSync(mediaDir, { recursive: true });
+    const coverMediaId = 'project-A/cover-123-anh-bia.png';
+    fs.writeFileSync(path.join(mediaDir, 'cover-123-anh-bia.png'), Buffer.from(pngBase64, 'base64'));
+    ffmpeg.mediaStore = { resolveMedia(id) {
+      const filePath = path.join(tmpDir, 'media', id);
+      return { path: filePath, exists: fs.existsSync(filePath) };
+    } };
+    const storedCover = ffmpeg.exportToFolder(source, root, 'anh-da-luu.mp4', { coverMediaId });
+    assert.equal(storedCover.ok, true, storedCover.error);
+    assert.deepEqual(fs.readFileSync(storedCover.coverPath), Buffer.from(pngBase64, 'base64'));
+    for (const invalidId of ['project-B/cover-123-anh-bia.png', '../project-A/cover-123-anh-bia.png']) {
+      const rejected = ffmpeg.exportToFolder(source, root, 'khong-co-anh.mp4', { coverMediaId: invalidId });
+      assert.equal(rejected.ok, false, invalidId);
+      assert.equal(fs.existsSync(path.join(root, 'khong-co-anh.mp4')), false);
+    }
     const flat = ffmpeg.exportToFolder(source, root, 'khong-thu-muc.mp4');
     assert.equal(flat.path, path.join(root, 'khong-thu-muc.mp4'));
     assert.equal(flat.coverPath, undefined);
