@@ -22,7 +22,7 @@ import { queueMuseScenes } from './museSceneJobs';
 import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
-import { validateCreateScenesPayload } from '../../../shared/projectState';
+import { dialogueReviewInstruction, validateCreateScenesPayload } from '../../../shared/projectState';
 import { resolvePresetForVoiceName, isKnownBrokenVoiceId, DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
 import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
 
@@ -309,19 +309,22 @@ export default function DetailStudioView() {
       ? `Bối cảnh: ${activeProject.bgName} (${activeProject.bgDescription || ''})`
       : 'Bối cảnh: AI tự chọn phù hợp nội dung';
 
+    const dialogueFields = scriptCfg.hasDialogue ? '"dialogue":"...","dialogueLines":[{"speakerId":"...","text":"..."}]' : '"dialogue":"","dialogueLines":[]';
     return [
       `Lập kịch bản video ${scriptCfg.aspectRatio} gồm đúng ${scriptCfg.sceneCount} cảnh (~10 giây/cảnh).`,
       `Sản phẩm: ${product.title || 'Chưa đặt tên'} ${product.price ? `(${product.price})` : ''}.`,
       `Mẫu kịch bản: ${scriptCfg.template} | Kiểu quay: ${scriptCfg.cameraMode}${scriptCfg.animalSpeaking ? ' | Nhân vật là động vật biết nói' : ''}.`,
       `Phong cách hình ảnh: ${scriptCfg.visualStyle} | Biểu cảm: ${scriptCfg.mood}.`,
       `Thoại: ${scriptCfg.hasDialogue ? `Có thoại (${scriptCfg.language}, vùng ${scriptCfg.region}, cách nói ${scriptCfg.speechStyle}, tốc độ ${scriptCfg.speed})` : 'Không thoại (dialogue rỗng)'}.`,
+      dialogueReviewInstruction(scriptCfg),
       `Hook cảnh 1: ${scriptCfg.hookType} | CTA cuối: ${scriptCfg.ctaType}.`,
       bgLine,
       castList.length > 0 ? `Dàn nhân vật:\n${castList.join('\n')}` : 'Nhân vật: tự chọn phù hợp.',
       `Ý tưởng video:\n${scriptCfg.generalIdea || 'Review trải nghiệm thực tế sản phẩm.'}`,
+      'Chỉ dùng mã nhân vật từ dàn đã gửi. Nếu tự chọn nhân vật, dùng characterIds rỗng và bỏ speakerId của nhân vật đó.',
       `Trả về DUY NHẤT 1 khối mã JSON hợp lệ theo schema sau:`,
-      `{"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...","dialogue":"...","durationSec":10,"characterIds":["..."],"dialogueLines":[{"speakerId":"...","text":"..."}],"hasProduct":true}]}`
-    ].join('\n');
+      `{"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...",${dialogueFields},"durationSec":10,"characterIds":["..."],"hasProduct":true}]}`
+    ].filter(Boolean).join('\n');
   };
 
   const handleSendIdeaToAi = async () => {
@@ -1022,7 +1025,7 @@ export default function DetailStudioView() {
               </select>
               <label className="row" style={{ fontSize: 11.5, cursor: 'pointer' }}>
                 <input type="checkbox" checked={scriptCfg.reviewDialogueNatural} onChange={(e) => updateCfg({ reviewDialogueNatural: e.target.checked })} />
-                <span>Rà soát lời thoại cho tự nhiên</span>
+                <span>Yêu cầu AI rà lại lời thoại khi lập kịch bản</span>
               </label>
             </div>
           )}

@@ -26,6 +26,7 @@ import {
   type MarketingRoomState,
   type MarketingTask
 } from '../../../shared/marketingRoom';
+import { dialogueReviewInstruction } from '../../../shared/projectState';
 import type { CharacterRef, ProjectData } from '../../core/AppContext';
 import { queueMuseScenes } from '../workflow/museSceneJobs';
 
@@ -140,6 +141,15 @@ export async function runAgentTextTask(
   if (!provider.ready) return { ok: false, missing: provider.reason };
   const isScript = task.kind === 'script';
   let prompt = buildAgentTextPrompt(task, projectContextText(project, ctx.characters));
+  if (isScript) {
+    const instructions = project.scriptCfg?.hasDialogue === false
+      ? 'Dự án không có thoại. Mọi cảnh phải trả dialogue rỗng và dialogueLines là mảng rỗng.'
+      : dialogueReviewInstruction(project.scriptCfg || {});
+    if (instructions) prompt += `\n\n${instructions}`;
+    const castIds = project.castCharacterIds || [];
+    prompt += castIds.length ? `\nMã nhân vật được dùng: ${JSON.stringify(castIds)}.`
+      : '\nChưa có nhân vật trong thư viện được chọn. Dùng characterIds rỗng và bỏ speakerId.';
+  }
   if (task.kind === 'analytics') {
     const metrics = await metricsContext(ctx.api);
     prompt += `\n\nSố liệu hiện có:\n${metrics}\nNếu thiếu dữ liệu, báo cáo phải ghi rõ nguồn hoặc chỉ số còn thiếu, không bịa số.`;

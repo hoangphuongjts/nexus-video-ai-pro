@@ -319,6 +319,14 @@ export function resolveStepNavigation<T extends ProjectRecordLike>(
   };
 }
 
+export function dialogueReviewInstruction(config: { hasDialogue?: boolean; reviewDialogueNatural?: boolean; speechStyle?: string }): string {
+  if (!config.hasDialogue || !config.reviewDialogueNatural) return '';
+  if (config.speechStyle === 'Nguyên văn') {
+    return 'Rà soát lời thoại trước khi trả JSON. Giữ nguyên từng câu đã được cung cấp để đọc nguyên văn. Kiểm tra đúng người nói và thời lượng cảnh.';
+  }
+  return 'Sau khi viết nháp, rà lại từng lời thoại trước khi trả JSON: sửa câu cứng, lặp hoặc khó đọc thành câu nói tự nhiên, đúng ngôn ngữ, vùng miền và cách nói đã chọn. Giữ đúng người nói, ý chính và dữ kiện sản phẩm. Đọc thử theo tốc độ đã chọn để thoại không vượt thời lượng cảnh. Chỉ trả bản đã rà.';
+}
+
 export interface CreateScenesValidationOpts {
   expectedAspectRatio?: '9:16' | '16:9';
   hasDialogue?: boolean;
@@ -333,8 +341,10 @@ export function validateCreateScenesPayload(
   if (!cmd || cmd.action !== 'create_scenes') {
     return { ok: false, errors: ['Thiếu action="create_scenes".'] };
   }
-  if (cmd.aspectRatio && cmd.aspectRatio !== '9:16' && cmd.aspectRatio !== '16:9') {
-    errors.push(`Tỷ lệ "${cmd.aspectRatio}" không hợp lệ (chỉ nhận 9:16 hoặc 16:9).`);
+  if (cmd.aspectRatio !== undefined && cmd.aspectRatio !== '9:16' && cmd.aspectRatio !== '16:9') {
+    errors.push('Tỷ lệ không hợp lệ. Chỉ nhận 9:16 hoặc 16:9.');
+  } else if (opts?.expectedAspectRatio && cmd.aspectRatio && cmd.aspectRatio !== opts.expectedAspectRatio) {
+    errors.push(`Tỷ lệ phải khớp với dự án (${opts.expectedAspectRatio}).`);
   }
   if (!Array.isArray(cmd.scenes) || cmd.scenes.length === 0) {
     errors.push('Danh sách scenes đang trống.');
@@ -345,8 +355,9 @@ export function validateCreateScenesPayload(
   }
   const validCharSet = opts?.validCharacterIds ? new Set(opts.validCharacterIds) : null;
   const limited = cmd.scenes.slice(0, 20);
+  const sceneIds = new Set<string>();
   const normalizedScenes: ProjectSceneLike[] = limited.map((sc: any, i: number) => {
-    const vp = String(sc?.visualPrompt || '').trim();
+    const vp = typeof sc?.visualPrompt === 'string' ? sc.visualPrompt.trim() : '';
     if (!vp) errors.push(`Cảnh #${i + 1}: thiếu mô tả hình ảnh (visualPrompt).`);
 
     const charIds = Array.isArray(sc?.characterIds)
@@ -388,8 +399,11 @@ export function validateCreateScenesPayload(
 
     const dur = typeof sc?.durationSec === 'number' && sc.durationSec > 0 ? Math.min(60, Math.max(2, sc.durationSec)) : 10;
 
+    const id = String(sc?.id || `scene-ai-${Date.now()}-${i + 1}`);
+    if (sceneIds.has(id)) errors.push(`Cảnh #${i + 1}: mã cảnh bị trùng.`);
+    sceneIds.add(id);
     return {
-      id: String(sc?.id || `scene-ai-${Date.now()}-${i + 1}`),
+      id,
       index: i + 1,
       visualPrompt: vp.slice(0, 1000),
       dialogue: opts?.hasDialogue === false ? '' : joinedDialogue,
@@ -409,20 +423,22 @@ export function validateCreateScenesPayload(
 export function applyAiActionToProjects<T extends ProjectRecordLike>(
   projects: T[],
   fallbackActiveProjectId: string,
-  cmd: any
+  cmd: any,
+  validCharacterIds?: string[]
 ): AiActionApplyResult<T> {
   const targetProjectId = cmd?.lockedProjectId || cmd?.targetProjectId || cmd?.projectId || fallbackActiveProjectId;
   if (!cmd || typeof cmd.action !== 'string') {
     return { applied: false, reason: 'Thiếu trường action hợp lệ', targetProjectId, nextProjects: projects };
   }
 
-  if (!projects.some((project) => project.id === targetProjectId)) {
+  const targetProject = projects.find((project) => project.id === targetProjectId);
+  if (!targetProject) {
     return { applied: false, reason: 'Không tìm thấy dự án đích', targetProjectId, nextProjects: projects };
   }
 
   if (cmd.action === 'create_scenes') {
-    const check = validateCreateScenesPayload(cmd);
-    if (!check.normalizedScenes || check.normalizedScenes.length === 0) {
+    const check = validateCreateScenesPayload(cmd, { hasDialogue: targetProject.scriptCfg?.hasDialogue, validCharacterIds });
+    if (!check.ok || !check.normalizedScenes) {
       return { applied: false, reason: check.errors[0] || 'Danh sách cảnh trống', targetProjectId, nextProjects: projects };
     }
     const mapped = check.normalizedScenes;

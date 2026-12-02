@@ -861,7 +861,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       discardProposal();
       return;
     }
-    const res = applyAiActionToProjects<ProjectData>(projectsRef.current, fallbackId, { ...cmd, lockedProjectId: target.id }) as ReturnType<
+    const res = applyAiActionToProjects<ProjectData>(
+      projectsRef.current, fallbackId, { ...cmd, lockedProjectId: target.id }, characters.map(({ id }) => id)
+    ) as ReturnType<
       typeof applyAiActionToProjects<ProjectData>
     > & { studioView?: 'scenes' | 'merge'; studioStep?: 'step1' | 'step2' | 'step3' | 'step4' };
 

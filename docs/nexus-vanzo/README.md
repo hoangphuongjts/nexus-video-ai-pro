@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Rà lời thoại và kiểm tra kịch bản AI.** Tùy chọn rà thoại đi vào prompt. Kịch bản sai cấu hình hoặc chứa dữ liệu cảnh lỗi không thay thế cảnh và clip đang có. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Hàng đợi Làm nhanh.** Xác nhận theo mã việc, báo thiếu để thử lại và hiển thị đúng việc Làm nhanh. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Hàng duyệt AI theo dự án.** Phản hồi đối chiếu mã yêu cầu gốc, đề xuất được lưu riêng theo dự án và có chỉ báo trên tab. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

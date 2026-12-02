@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Sparkles, Mic, Sliders, ArrowRight, Bot } from 'lucide-react';
 import { useApp, type SceneItem } from '../../core/AppContext';
+import { dialogueReviewInstruction } from '../../../shared/projectState';
 import {
   resolvePresetForVoiceName,
   unmappedVoiceReason,
@@ -68,6 +69,7 @@ const CTAS = ['Tự chọn (góc trái/ở dưới)', 'Xem ở góc trái', 'Xem
 
 export default function Step2ScriptConfigTab() {
   const {
+    activeProject,
     product,
     characters,
     castCharacterIds,
@@ -147,11 +149,17 @@ export default function Step2ScriptConfigTab() {
       `- Bối cảnh: ${bgMode === 'reference' ? 'Ảnh bối cảnh tham chiếu cố định' : 'AI tự chọn'}`,
       `- Cấu hình: ${scriptCfg.template} | ${scriptCfg.cameraMode} | ${scriptCfg.visualStyle} | ${scriptCfg.mood} | ${scriptCfg.sceneCount} cảnh`,
       `- Ý tưởng chung: ${scriptCfg.generalIdea || '(Chưa nhập)'}`,
+      scriptCfg.hasDialogue ? dialogueReviewInstruction(scriptCfg) : 'Dự án không có thoại. Trả dialogue rỗng và dialogueLines là mảng rỗng.',
       `\nHãy kiểm tra sự đồng nhất nhân vật/sản phẩm/bối cảnh, sửa lỗi xung đột khung hình và trả về JSON {"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...","dialogue":"...","hasProduct":true}]} để nạp thẳng vào Bước 3.`
     ].join('\n');
 
-    await api.ai.sendTask({ provider: reviewAi, prompt: reviewPrompt, includeSkills: true });
-    addLog(`[AI Review] Đã gửi toàn bộ kịch bản, nhân vật & bối cảnh sang ${reviewAi.toUpperCase()} để đánh giá.`);
+    try {
+      const result = await api.ai.sendTask({ provider: reviewAi, prompt: reviewPrompt, includeSkills: true, projectId: activeProject.id });
+      if (!result?.ok) throw new Error(result?.error || 'Không mở được cửa sổ AI.');
+      addLog(`[Rà kịch bản] Đã chuyển yêu cầu sang ${reviewAi.toUpperCase()}. Kiểm tra và bấm gửi trong cửa sổ AI.`);
+    } catch {
+      addLog('[Rà kịch bản] Không chuyển được yêu cầu sang cửa sổ AI.', 'error');
+    }
   };
 
   const handleGenerateScript = () => {
@@ -369,7 +377,7 @@ export default function Step2ScriptConfigTab() {
               <div className="row" style={{ alignItems: 'flex-end', paddingBottom: 6 }}>
                 <label className="row" style={{ cursor: 'pointer' }}>
                   <input type="checkbox" checked={scriptCfg.reviewDialogueNatural} onChange={(e) => update({ reviewDialogueNatural: e.target.checked })} />
-                  <span>Rà soát lời thoại cho tự nhiên</span>
+                  <span>Yêu cầu AI rà lại lời thoại khi lập kịch bản</span>
                 </label>
               </div>
             </div>

@@ -527,6 +527,20 @@ test('9. AiHub contract executes all 4 actions & rejects unsupported; ConfigStor
     projs = a3.nextProjects;
     assert.equal(projs[0].scenes.length, 1);
     projs[0].scenes[0].videoWorkName = 'sample.mp4';
+    const silentProject = [{ ...projs[0], scriptCfg: { ...projs[0].scriptCfg, hasDialogue: false } }];
+    for (const scenes of [
+      [{ visualPrompt: 'Ảnh B', dialogueLines: [{ text: 'Thoại không được phép' }] }],
+      [{ visualPrompt: { invalid: true } }],
+      [{ id: 'duplicate', visualPrompt: 'B' }, { id: 'duplicate', visualPrompt: 'C' }],
+      [{ visualPrompt: 'Ảnh B', characterIds: ['unknown'] }]
+    ]) {
+      const rejected = applyAiActionToProjects(silentProject, 'p1', { action: 'create_scenes', scenes }, ['known']);
+      assert.equal(rejected.applied, false);
+      assert.strictEqual(rejected.nextProjects, silentProject);
+      assert.equal(rejected.nextProjects[0].scenes[0].videoWorkName, 'sample.mp4');
+    }
+    const validSilent = applyAiActionToProjects(silentProject, 'p1', { action: 'create_scenes', scenes: [{ visualPrompt: 'Ảnh mới', dialogue: '', dialogueLines: [] }] });
+    assert.equal(validSilent.applied, true);
 
     const a4 = applyAiActionToProjects(projs, 'p1', { action: 'goto_step', step: 'step4' });
     assert.equal(a4.applied, true);
@@ -1153,7 +1167,11 @@ test('8b. Vanzo 1.4.29 parity: multi-speaker FFmpeg voiceSegments, schema valida
   const { outFile: museOut, tmpDir: museTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseAccTest');
 
   try {
-    const { validateCreateScenesPayload, restoreProjectsState } = require(psOut);
+    const { dialogueReviewInstruction, validateCreateScenesPayload, restoreProjectsState } = require(psOut);
+    assert.equal(dialogueReviewInstruction({ hasDialogue: false, reviewDialogueNatural: true }), '');
+    assert.equal(dialogueReviewInstruction({ hasDialogue: true, reviewDialogueNatural: false }), '');
+    assert.match(dialogueReviewInstruction({ hasDialogue: true, reviewDialogueNatural: true }), /Sau khi viết nháp.*thời lượng cảnh/);
+    assert.match(dialogueReviewInstruction({ hasDialogue: true, reviewDialogueNatural: true, speechStyle: 'Nguyên văn' }), /Giữ nguyên từng câu/);
     const badCheck = validateCreateScenesPayload(
       {
         action: 'create_scenes',
@@ -1184,6 +1202,7 @@ test('8b. Vanzo 1.4.29 parity: multi-speaker FFmpeg voiceSegments, schema valida
       { hasDialogue: true, validCharacterIds: ['c1', 'c2', 'c3'] }
     );
     assert.equal(goodCheck.ok, true);
+    assert.equal(validateCreateScenesPayload({ action: 'create_scenes', aspectRatio: '16:9', scenes: [{ visualPrompt: 'Cảnh A' }] }, { expectedAspectRatio: '9:16' }).ok, false);
     assert.deepEqual(goodCheck.normalizedScenes[0].characterIds, ['c1', 'c2', 'c3']);
     assert.equal(goodCheck.normalizedScenes[0].dialogueLines.length, 2);
 
@@ -2343,10 +2362,13 @@ test('22. Phòng Marketing (ranh giới tách riêng): việc chữ của agent 
       ai: { skillsList: async () => [] },
       agentChat: async (req) => {
         assert.equal(req.role, 'script');
+        assert.match(req.messages[0].text, /Sau khi viết nháp.*thời lượng cảnh/);
+        assert.match(req.messages[0].text, /Mã nhân vật được dùng: \["nhan-vat-1"\]/);
         return { ok: true, text: JSON.stringify({ action: 'create_scenes', aspectRatio: '9:16', scenes: [{ visualPrompt: 'Cận cảnh bộ nỉ', dialogue: 'Bộ nỉ này mặc lên nhẹ mà ấm.', hasProduct: true }] }) };
       }
     };
-    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    const reviewProject = { ...project, castCharacterIds: ['nhan-vat-1'], scriptCfg: { ...project.scriptCfg, hasDialogue: true, reviewDialogueNatural: true } };
+    const res = await ex.runAgentTextTask(mkCtx(room, api), reviewProject, room.get().tasks[0]);
     assert.equal(res.ok, true);
     const t = room.get().tasks[0];
     assert.equal(t.status, 'waiting_approval', 'Kịch bản về phải chờ duyệt, không tự hoàn tất');

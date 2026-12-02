@@ -153,7 +153,7 @@ export class AiHubModule implements AppModule {
           return;
         }
         actionObj.scenes = actionObj.scenes.slice(0, 20).map((s: any) => ({
-          visualPrompt: String(s?.visualPrompt || '').slice(0, 1000),
+          visualPrompt: typeof s?.visualPrompt === 'string' ? s.visualPrompt.slice(0, 1000) : '',
           dialogue: String(s?.dialogue || '').slice(0, 1000),
           durationSec: typeof s?.durationSec === 'number' ? s.durationSec : undefined,
           characterIds: Array.isArray(s?.characterIds) ? s.characterIds.map((x: any) => String(x || '')).filter(Boolean) : undefined,
