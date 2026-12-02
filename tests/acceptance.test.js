@@ -3127,7 +3127,14 @@ test('35. Thống kê dùng ngày địa phương và chỉ đo lượt Muse ho�
 test('36. Giọng nhân vật đã khóa dùng đúng nhà cung cấp và mã ở mọi lượt thoại', () => {
   const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/studioDialogueVoice.ts', 'StudioDialogueVoice');
   try {
-    const { resolveStudioDialogue } = require(outFile);
+    const { getStudioSceneDialogue, resolveStudioDialogue } = require(outFile);
+    assert.deepEqual(getStudioSceneDialogue({ dialogue: 'Nội dung cũ', dialogueLines: [
+      { id: 'a', speakerId: 'an', text: 'Câu thứ nhất' },
+      { id: 'blank', speakerId: 'binh', text: ' ' },
+      { id: 'c', speakerId: 'binh', text: 'Câu thứ hai' }
+    ] }).map(({ speakerId, text }) => [speakerId, text]), [['an', 'Câu thứ nhất'], ['binh', 'Câu thứ hai']]);
+    assert.equal(getStudioSceneDialogue({ dialogue: 'Cảnh dùng ô thoại cũ' })[0].text, 'Cảnh dùng ô thoại cũ');
+    assert.deepEqual(getStudioSceneDialogue({ dialogue: ' ' }), []);
     const cfg = { ttsProvider: 'vieneu', voiceName: 'Nữ Hà Nội (Chuẩn)', voiceId: 'Trúc Ly', language: 'Tiếng Việt' };
     const voices = [
       { provider: 'vieneu', voiceId: 'Hải Đăng', name: 'Hải Đăng' },

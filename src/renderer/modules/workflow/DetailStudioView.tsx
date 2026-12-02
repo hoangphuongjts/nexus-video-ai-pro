@@ -25,7 +25,7 @@ import MuseJobActions from './MuseJobActions';
 import { dialogueReviewInstruction, validateCreateScenesPayload } from '../../../shared/projectState';
 import { DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
 import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
-import { resolveStudioDialogue } from './studioDialogueVoice';
+import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
 
 const TEMPLATES = [
   'Review sản phẩm',
@@ -136,7 +136,24 @@ export default function DetailStudioView() {
   const [previewSrc, setPreviewSrc] = useState('');
   const [previewDuration, setPreviewDuration] = useState<number | null>(null);
   const [previewError, setPreviewError] = useState('');
-  const [sceneTtsState, setSceneTtsState] = useState<Record<string, { status: string; url?: string; error?: string; lineId?: string }>>({});
+  const [sceneTtsState, setSceneTtsState] = useState<Record<string, {
+    status: string; requestId?: string; takes?: Array<{ url: string; label: string }>;
+    takeIndex?: number; replay?: number; error?: string;
+  }>>({});
+  const voicePreviewRef = useRef<{ id: string; files: Set<string> } | null>(null);
+  const clearSceneVoice = () => {
+    const request = voicePreviewRef.current;
+    voicePreviewRef.current = null;
+    for (const file of request?.files || []) void api.ffmpeg.remove(file).catch(() => {});
+  };
+  const stopSceneVoice = () => {
+    clearSceneVoice();
+    setSceneTtsState({});
+  };
+  useEffect(() => {
+    setSceneTtsState({});
+    return clearSceneVoice;
+  }, [activeProject.id, studioView, studioStep]);
 
   // AI Scripting from Studio & Muse accounts
   const [aiProvider, setAiProvider] = useState<'chatgpt' | 'gemini' | 'muse'>('chatgpt');
@@ -222,46 +239,57 @@ export default function DetailStudioView() {
     return () => { cancelled = true; };
   }, [activeProject.id, selectedSceneId, scenes]);
 
-  const handlePlaySceneTts = async (scene: SceneItem, customText?: string, speakerId?: string, lineId?: string) => {
-    const textToSpeak = (customText ?? scene.dialogue).trim();
-    if (!textToSpeak) {
-      setSceneTtsState((prev) => ({ ...prev, [scene.id]: { status: 'Lỗi', error: 'Cảnh chưa có lời thoại.', lineId } }));
+  const handlePlaySceneTts = async (scene: SceneItem, customText?: string, speakerId?: string) => {
+    stopSceneVoice();
+    const lines = customText === undefined ? getStudioSceneDialogue(scene)
+      : customText.trim() ? [{ id: '', text: customText, speakerId }] : [];
+    if (!lines.length) {
+      setSceneTtsState({ [scene.id]: { status: 'Lỗi', error: 'Cảnh chưa có lời thoại.' } });
       return;
     }
-    setSceneTtsState({ [scene.id]: { status: 'Đang tạo âm thanh...', lineId } });
+
+    const request = { id: crypto.randomUUID(), files: new Set<string>() };
+    voicePreviewRef.current = request;
+    setSceneTtsState({ [scene.id]: { status: 'Đang tạo âm thanh...', requestId: request.id } });
     try {
       const ttsCfg = (await api?.store?.get?.('ttsCfg')) || {};
       const voiceLib = (await api?.store?.get?.('voiceLibrary')) || [];
-      const voice = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, characters.find((character) => character.id === speakerId), textToSpeak);
-      if (voice.note) addLog('[Giọng thoại] ' + voice.note);
-      if (voice.warning) addLog('[Giọng thoại] ' + voice.warning, 'warning');
-      const res = await api.ttsSynthesize({
-        provider: voice.provider,
-        voiceId: voice.voiceId,
-        text: textToSpeak,
-        language: voice.languageCode,
-        fallbackVoiceId: voice.fallbackVoiceId || undefined,
-        endpoint: voice.endpoint,
-        fileName: `scene-tts-${activeProject.id}-${scene.id}-${Date.now()}`
-      });
-      if (res?.note) addLog(`[Giọng thoại] ${res.note}`, 'warning');
-      if (!res?.ok) {
-        setSceneTtsState({
-          [scene.id]: { status: 'Lỗi', error: res?.error || 'Không tạo được âm thanh.', lineId }
+      const takes: Array<{ url: string; label: string }> = [];
+      for (const [index, line] of lines.entries()) {
+        if (voicePreviewRef.current !== request) return;
+        const text = line.text.trim();
+        const voice = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, characters.find((character) => character.id === line.speakerId), text);
+        if (voice.note) addLog('[Giọng thoại] ' + voice.note);
+        if (voice.warning) addLog('[Giọng thoại] ' + voice.warning, 'warning');
+        const res = await api.ttsSynthesize({
+          provider: voice.provider,
+          voiceId: voice.voiceId,
+          text,
+          language: voice.languageCode,
+          fallbackVoiceId: voice.fallbackVoiceId || undefined,
+          endpoint: voice.endpoint,
+          fileName: `scene-tts-${request.id}-${index + 1}`
         });
-        return;
+        const fileName = typeof res?.fileName === 'string' && res.fileName.startsWith(`scene-tts-${request.id}-`) ? res.fileName : undefined;
+        if (voicePreviewRef.current !== request) {
+          if (fileName) void api.ffmpeg.remove(fileName).catch(() => {});
+          return;
+        }
+        if (fileName) request.files.add(fileName);
+        if (res?.note) addLog('[Giọng thoại] ' + res.note, 'warning');
+        if (!res?.ok) throw new Error(`Lượt ${index + 1} (${voice.label}): ${res?.error || 'Không tạo được âm thanh.'}`);
+        const url = res.mediaUrl || res.dataUrl;
+        if (!url) throw new Error(`Lượt ${index + 1}: Không nhận được dữ liệu âm thanh.`);
+        takes.push({ url, label: voice.label });
       }
-      const audioSrc = res.dataUrl || res.mediaUrl || '';
-      if (!audioSrc) {
-        setSceneTtsState({
-          [scene.id]: { status: 'Lỗi phát', error: 'Không nhận được dữ liệu âm thanh.', lineId }
-        });
-        return;
-      }
-      setSceneTtsState({ [scene.id]: { status: 'Đang phát', url: audioSrc, lineId } });
-    } catch (err: any) {
+      setSceneTtsState({ [scene.id]: {
+        status: `Đang phát 1/${takes.length} · ${takes[0].label}`, requestId: request.id, takes, takeIndex: 0
+      } });
+    } catch (error) {
+      if (voicePreviewRef.current !== request) return;
+      clearSceneVoice();
       setSceneTtsState({
-        [scene.id]: { status: 'Lỗi phát', error: err?.message || 'Lỗi không xác định.', lineId }
+        [scene.id]: { status: 'Lỗi phát', error: error instanceof Error ? error.message : 'Lỗi không xác định.' }
       });
     }
   };
@@ -1440,7 +1468,7 @@ export default function DetailStudioView() {
                             const next = (scene.dialogueLines || []).map((x) =>
                               x.id === ln.id ? { ...x, speakerId: e.target.value } : x
                             );
-                            updateScene(scene.id, { dialogueLines: next });
+                            updateScene(scene.id, { dialogueLines: next, dialogue: next.map((line) => line.text).filter(Boolean).join(' ') });
                           }}
                         >
                           <option value="">Giọng mặc định</option>
@@ -1456,13 +1484,13 @@ export default function DetailStudioView() {
                               x.id === ln.id ? { ...x, text: e.target.value } : x
                             );
                             const joined = next.map((x) => x.text).filter(Boolean).join(' ');
-                            updateScene(scene.id, { dialogueLines: next, dialogue: joined || scene.dialogue });
+                            updateScene(scene.id, { dialogueLines: next, dialogue: joined });
                           }}
                         />
                         <button
                           className="btn btn-yellow"
                           style={{ padding: '4px 7px', fontSize: 11 }}
-                          onClick={() => handlePlaySceneTts(scene, ln.text, ln.speakerId, ln.id)}
+                          onClick={() => handlePlaySceneTts(scene, ln.text, ln.speakerId)}
                           title="Nghe đúng giọng người nói này"
                         >
                           Nghe
@@ -1472,7 +1500,7 @@ export default function DetailStudioView() {
                           style={{ padding: '4px 6px', fontSize: 11, color: '#fca5a5' }}
                           onClick={() => {
                             const next = (scene.dialogueLines || []).filter((x) => x.id !== ln.id);
-                            updateScene(scene.id, { dialogueLines: next });
+                            updateScene(scene.id, { dialogueLines: next, dialogue: next.map((line) => line.text).filter(Boolean).join(' ') });
                           }}
                         >
                           ×
@@ -1488,15 +1516,15 @@ export default function DetailStudioView() {
                       className="btn btn-yellow"
                       style={{ fontSize: 11.5, padding: '6px 9px', whiteSpace: 'nowrap' }}
                       onClick={() => handlePlaySceneTts(scene)}
-                      title="Nghe lời thoại trong ô này bằng giọng mặc định của dự án"
+                      title="Có lượt thoại thì phát theo thứ tự và giọng từng người"
                     >
                       Nghe thoại cảnh
                     </button>
-                    {sceneTtsState[scene.id]?.url && (
+                    {sceneTtsState[scene.id]?.requestId && (
                       <button
                         className="btn"
                         style={{ fontSize: 11.5, padding: '6px 9px' }}
-                        onClick={() => setSceneTtsState({})}
+                        onClick={stopSceneVoice}
                       >
                         Dừng
                       </button>
@@ -1508,21 +1536,35 @@ export default function DetailStudioView() {
                         {sceneTtsState[scene.id].status}
                         {sceneTtsState[scene.id].error ? `: ${sceneTtsState[scene.id].error}` : ''}
                       </div>
-                      {sceneTtsState[scene.id].url && (
-                        <audio
-                          controls
-                          autoPlay
-                          src={sceneTtsState[scene.id].url}
-                          onEnded={() => setSceneTtsState((p) => ({ ...p, [scene.id]: { ...p[scene.id], status: 'Đã phát xong' } }))}
-                          onError={() =>
-                            setSceneTtsState((p) => ({
-                              ...p,
-                              [scene.id]: { status: 'Lỗi phát', error: 'Không thể giải mã âm thanh.' }
-                            }))
-                          }
-                          style={{ width: '100%', height: 30 }}
-                        />
-                      )}
+                      {sceneTtsState[scene.id].takes?.length ? (() => {
+                        const playing = sceneTtsState[scene.id];
+                        const index = playing.takeIndex ?? 0;
+                        const takes = playing.takes!;
+                        return <>
+                          <audio
+                            key={`${playing.requestId}:${index}:${playing.replay ?? 0}`}
+                            controls autoPlay src={takes[index].url}
+                            onEnded={() => setSceneTtsState((previous) => {
+                              const current = previous[scene.id];
+                              if (current?.requestId !== playing.requestId) return previous;
+                              const next = index + 1;
+                              return { ...previous, [scene.id]: next < takes.length
+                                ? { ...current, takeIndex: next, status: `Đang phát ${next + 1}/${takes.length} · ${takes[next].label}` }
+                                : { ...current, status: 'Đã phát xong' } };
+                            })}
+                            onError={() => {
+                              if (voicePreviewRef.current?.id !== playing.requestId) return;
+                              clearSceneVoice();
+                              setSceneTtsState({ [scene.id]: { status: 'Lỗi phát', error: 'Không thể giải mã âm thanh.' } });
+                            }}
+                            style={{ width: '100%', height: 30 }}
+                          />
+                          {takes.length > 1 && <button className="btn" onClick={() => setSceneTtsState((previous) => ({
+                            ...previous, [scene.id]: { ...playing, takeIndex: 0, replay: (playing.replay ?? 0) + 1,
+                              status: `Đang phát 1/${takes.length} · ${takes[0].label}` }
+                          }))}>Nghe lại từ đầu</button>}
+                        </>;
+                      })() : null}
                     </div>
                   )}
 

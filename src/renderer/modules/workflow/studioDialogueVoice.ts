@@ -1,7 +1,12 @@
-import type { CharacterRef, ScriptConfig } from '../../core/AppContext';
+import type { CharacterRef, SceneDialogueLine, SceneItem, ScriptConfig } from '../../core/AppContext';
 import type { VoicePreset } from '../../components/VoiceLibraryModal';
 import { DEFAULT_VOICE_ID, isKnownBrokenVoiceId, resolvePresetForVoiceName } from '../../../shared/voiceNameMap';
 import { kokoroVoiceLanguage, languageLabelOf, resolveDialogueVoice } from '../../../shared/kokoroVoices';
+
+export function getStudioSceneDialogue(scene: Pick<SceneItem, 'dialogue' | 'dialogueLines'>): SceneDialogueLine[] {
+  const lines = (scene.dialogueLines || []).filter((line) => line.text.trim());
+  return lines.length ? lines : scene.dialogue?.trim() ? [{ id: '', text: scene.dialogue }] : [];
+}
 
 export function resolveStudioDialogue(
   script: ScriptConfig,

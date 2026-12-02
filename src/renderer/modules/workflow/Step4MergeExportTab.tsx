@@ -5,7 +5,7 @@ import { getMergeClipSelection, getQuickMergeVariants } from './mergeClipSelecti
 import { fitVoiceToScene, probeMergeInput } from './mergeMedia';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { buildMergeFfmpegArgs, buildSrtContent, buildVoicePreparationArgs, mergeClipDuration, type ClipInputSpec, type SubtitleCue, type VoiceSegmentSpec } from '../../../shared/ffmpegPipeline';
-import { resolveStudioDialogue } from './studioDialogueVoice';
+import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
 
 type MergeVariant = ReturnType<typeof getQuickMergeVariants>[number];
 type BatchResult = { key: string; label: string; status: 'queued' | 'exporting' | 'saved' | 'failed' | 'skipped'; detail?: string };
@@ -325,37 +325,17 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         let segCounter = 0;
         for (const entry of clipTimeline) {
           const { startSec, effDur, item } = entry;
-          const lines = (item.dialogueLines || []).filter((l) => l.text.trim().length > 0);
-          if (lines.length > 0) {
-            let lineCursor = startSec;
-            for (let li = 0; li < lines.length; li++) {
-              const ln = lines[li];
-              const speaker = characters.find((character) => character.id === ln.speakerId);
-              const dlg = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, speaker, ln.text);
-              logDialogueVoiceOnce(dlg);
-              setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'} (${dlg.label})...`);
-              const ttsRes = await api.ttsSynthesize({
-                provider: dlg.provider,
-                text: ln.text,
-                voiceId: dlg.voiceId,
-                language: dlg.languageCode,
-                fallbackVoiceId: dlg.fallbackVoiceId || undefined,
-                endpoint: dlg.endpoint,
-                fileName: `voice-${jobId}-${++segCounter}`
-              });
-              if (ttsRes?.note) addLog(`[Giọng thoại] ${ttsRes.note}`, 'warning');
-              if (!ttsRes?.ok || !ttsRes.fileName) {
-                throw new Error(`Lỗi tạo giọng ở Cảnh #${item.sceneIndex || '?'} lượt #${li + 1} (${dlg.label}): ${ttsRes?.error || 'Không tạo được âm thanh'}`);
-              }
-              lineCursor = await addVoiceLine(ttsRes.fileName, ln.text, lineCursor, startSec + effDur, `${item.label} · lượt thoại ${li + 1}`);
-            }
-          } else if (item.dialogue?.trim()) {
-            setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'}...`);
-            const dlg = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, undefined, item.dialogue);
+          const lines = getStudioSceneDialogue({ dialogue: item.dialogue || '', dialogueLines: item.dialogueLines });
+          let lineCursor = startSec;
+          for (let li = 0; li < lines.length; li++) {
+            const ln = lines[li];
+            const speaker = characters.find((character) => character.id === ln.speakerId);
+            const dlg = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, speaker, ln.text);
             logDialogueVoiceOnce(dlg);
+            setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'} (${dlg.label})...`);
             const ttsRes = await api.ttsSynthesize({
               provider: dlg.provider,
-              text: item.dialogue,
+              text: ln.text,
               voiceId: dlg.voiceId,
               language: dlg.languageCode,
               fallbackVoiceId: dlg.fallbackVoiceId || undefined,
@@ -364,9 +344,9 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
             });
             if (ttsRes?.note) addLog(`[Giọng thoại] ${ttsRes.note}`, 'warning');
             if (!ttsRes?.ok || !ttsRes.fileName) {
-              throw new Error(`Lỗi tạo giọng Cảnh #${item.sceneIndex || '?'}: ${ttsRes?.error || 'Không tạo được âm thanh'}`);
+              throw new Error(`Lỗi tạo giọng ở Cảnh #${item.sceneIndex || '?'} lượt #${li + 1} (${dlg.label}): ${ttsRes?.error || 'Không tạo được âm thanh'}`);
             }
-            await addVoiceLine(ttsRes.fileName, item.dialogue, startSec, startSec + effDur, `${item.label} · giọng thoại`);
+            lineCursor = await addVoiceLine(ttsRes.fileName, ln.text, lineCursor, startSec + effDur, `${item.label} · lượt thoại ${li + 1}`);
           }
         }
       } else {
