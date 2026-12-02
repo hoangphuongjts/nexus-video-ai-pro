@@ -134,6 +134,7 @@ export class MuseLaneModule implements AppModule {
   private activeRunIdByJobId = new Map<string, string>();
   private runCountByJobId = new Map<string, number>();
   private batchQueue: BatchJobInput[] = [];
+  private waitingForProjectRestore = false;
   private completedJobIds = new Set<string>();
   private completedRunIds = new Set<string>();
   private canceledJobIds = new Set<string>();
@@ -201,6 +202,22 @@ export class MuseLaneModule implements AppModule {
         if (media?.exists && media.mediaUrl) this.unassignedImages.set(image.workName, { ...image, imageUrl: media.mediaUrl });
       }
     }
+    const pendingQueue = this.store?.get?.<BatchJobInput[]>('muse:pendingQueue');
+    const projects = this.store?.get?.<{ id: string; scenes?: { id: string }[]; quickJobs?: { id: string; runId?: string; status: string }[] }[]>('projects:list');
+    if (Array.isArray(pendingQueue) && Array.isArray(projects)) {
+      const seen = new Set<string>();
+      this.batchQueue = pendingQueue.filter((entry) => {
+        if (!entry?.jobId || !entry.projectId || !entry.runId || seen.has(entry.jobId)) return false;
+        if (entry.kind && entry.kind !== 'image' && entry.kind !== 'video') return false;
+        const project = projects.find((item) => item?.id === entry.projectId);
+        const job = Array.isArray(project?.quickJobs) ? project.quickJobs.find((item) => item?.id === entry.jobId) : undefined;
+        if (job?.status !== 'queued' || (job.runId && job.runId !== entry.runId)) return false;
+        if (entry.sceneId && (!Array.isArray(project?.scenes) || !project.scenes.some((scene) => scene?.id === entry.sceneId))) return false;
+        seen.add(entry.jobId);
+        return true;
+      });
+      this.waitingForProjectRestore = this.batchQueue.length > 0;
+    }
     container.register('museModule', this);
   }
 
@@ -216,6 +233,8 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:reload', (_e, laneId: string) => this.reload(laneId));
     ipcMain.handle('muse:kill', (_e, laneId: string) => this.kill(laneId));
     ipcMain.handle('muse:focus', (_e, laneId: string) => this.focus(laneId));
+    ipcMain.handle('muse:restoredQueue', () => this.restoredQueue());
+    ipcMain.handle('muse:resumeRestoredQueue', () => this.resumeRestoredQueue());
     ipcMain.handle('muse:enqueueBatch', (_e, jobs: BatchJobInput[]) => this.enqueueBatch(jobs));
     ipcMain.handle('muse:cancelJob', (_e, jobId: string) => this.cancelJob(jobId));
     ipcMain.handle('muse:importResult', (_e, jobId: string, runId: string) => this.importResult(jobId, runId));
@@ -851,10 +870,29 @@ export class MuseLaneModule implements AppModule {
     void this._dispatchAvailableLanes();
   }
 
+  restoredQueue() {
+    return this.waitingForProjectRestore
+      ? this.batchQueue.map(({ projectId, jobId, runId }) => ({ projectId, jobId, runId }))
+      : [];
+  }
+
+  async resumeRestoredQueue() {
+    if (!this.waitingForProjectRestore) return { ok: true };
+    this.waitingForProjectRestore = false;
+    await this._dispatchAvailableLanes();
+    return { ok: true };
+  }
+
+  private replaceBatchQueue(next: BatchJobInput[]): boolean {
+    if (typeof this.store?.set === 'function' && this.store.set('muse:pendingQueue', next) === false) return false;
+    this.batchQueue = next;
+    return true;
+  }
+
   async enqueueBatch(jobs: BatchJobInput[]): Promise<{ ok: boolean; queuedCount: number; acknowledgedJobIds: string[] }> {
     const list = Array.isArray(jobs) ? jobs : [];
     const acknowledgedJobIds = new Set<string>();
-    let added = 0;
+    const incoming: BatchJobInput[] = [];
     for (const job of list) {
       if (!job?.jobId || !job?.projectId) continue;
       // RANH GIỚI (đính chính 30/11/2026): hàng đợi/lane Muse chỉ làm
@@ -863,6 +901,7 @@ export class MuseLaneModule implements AppModule {
       if (job?.kind && job.kind !== 'image' && job.kind !== 'video') continue;
       if (this.completedJobIds.has(job.jobId)) continue;
       const existing = this.batchQueue.find((q) => q.jobId === job.jobId)
+        ?? incoming.find((q) => q.jobId === job.jobId)
         ?? Array.from(this.activeTaskByLane.values()).find((t) => t.jobId === job.jobId);
       if (existing) {
         if (existing.projectId === job.projectId) acknowledgedJobIds.add(job.jobId);
@@ -870,11 +909,15 @@ export class MuseLaneModule implements AppModule {
       }
 
       const runId = job.runId || `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const entry: BatchJobInput = { ...job, runId };
-      this.canceledJobIds.delete(job.jobId);
-      this.batchQueue.push(entry);
+      incoming.push({ ...job, runId });
+    }
+    if (incoming.length && !this.replaceBatchQueue([...this.batchQueue, ...incoming])) {
+      const unsaved = new Set(incoming.map(({ jobId }) => jobId));
+      return { ok: false, queuedCount: 0, acknowledgedJobIds: [...acknowledgedJobIds].filter((id) => !unsaved.has(id)) };
+    }
+    for (const entry of incoming) {
+      this.canceledJobIds.delete(entry.jobId);
       acknowledgedJobIds.add(entry.jobId);
-      added++;
       this.emitToRenderer('muse:jobStatus', {
         jobId: entry.jobId,
         runId: entry.runId,
@@ -887,10 +930,11 @@ export class MuseLaneModule implements AppModule {
       });
     }
     await this._dispatchAvailableLanes();
-    return { ok: true, queuedCount: added, acknowledgedJobIds: [...acknowledgedJobIds] };
+    return { ok: true, queuedCount: incoming.length, acknowledgedJobIds: [...acknowledgedJobIds] };
   }
 
   private async _dispatchAvailableLanes(): Promise<void> {
+    if (this.waitingForProjectRestore) return;
     if (this.isDispatching) {
       this.dispatchRequested = true;
       return;
@@ -910,8 +954,6 @@ export class MuseLaneModule implements AppModule {
 
           if (acc?.maxConcurrent != null && this.runningTaskCount(accountId) >= acc.maxConcurrent) continue;
 
-          // Prune canceled jobs
-          this.batchQueue = this.batchQueue.filter((q) => !this.canceledJobIds.has(q.jobId));
           if (this.batchQueue.length === 0) break;
 
           const matchIdx = this.batchQueue.findIndex(
@@ -925,21 +967,23 @@ export class MuseLaneModule implements AppModule {
             const prepared = await this.ensure(laneId);
             if (prepared.canceled) continue;
             if (!prepared.ok) throw new Error('Không mở được phiên Muse.');
-            // Re-check cancellation after await ensure(laneId)
-            if (this.canceledJobIds.has(headJob.jobId)) {
-              const idx = this.batchQueue.findIndex((q) => q.jobId === headJob.jobId);
-              if (idx >= 0) this.batchQueue.splice(idx, 1);
-              continue;
-            }
+            if (!this.batchQueue.includes(headJob) || this.activeTaskByLane.has(laneId)) continue;
 
             const refreshed = this.accounts.find((item) => item.id === accountId);
             if (this.runningTaskCount() >= (this.globalConcurrency ?? Infinity) ||
                 (refreshed && (!refreshed.enabled || ['paused', 'quota', 'need_login', 'error'].includes(refreshed.status) ||
                   this.runningTaskCount(accountId) >= (refreshed.maxConcurrent ?? Infinity)))) continue;
+            // Commit the handoff before sending so a crash cannot replay an uncertain job.
+            if (!this.replaceBatchQueue(this.batchQueue.filter((job) => job !== headJob))) {
+              this.emitToRenderer('muse:jobStatus', {
+                jobId: headJob.jobId, runId: headJob.runId, projectId: headJob.projectId,
+                status: 'queued', error: 'Chưa lưu được hàng đợi. Tác vụ chưa gửi sang Muse.',
+                stepText: 'Chờ lưu hàng đợi'
+              });
+              return;
+            }
             const sent = this.send(laneId, headJob);
             if (sent.ok) {
-              const idx = this.batchQueue.findIndex((q) => q.jobId === headJob.jobId);
-              if (idx >= 0) this.batchQueue.splice(idx, 1);
               this.emitToRenderer('muse:jobStatus', {
                 jobId: headJob.jobId,
                 runId: sent.runId,
@@ -949,9 +993,7 @@ export class MuseLaneModule implements AppModule {
                 progress: 15,
                 stepText: `Đang chạy (${laneId})`
               });
-            } else if (!sent.busy) {
-              const idx = this.batchQueue.findIndex((q) => q.jobId === headJob.jobId);
-              if (idx >= 0) this.batchQueue.splice(idx, 1);
+            } else {
               this.emitToRenderer('muse:jobStatus', {
                 jobId: headJob.jobId,
                 runId: headJob.runId,
@@ -962,9 +1004,19 @@ export class MuseLaneModule implements AppModule {
                 stepText: 'Lỗi gửi tác vụ'
               });
             }
-            // If sent.busy === true: keep headJob in batchQueue (status remains 'queued' / Chờ lane)
           } catch (err: any) {
-            const error = err?.message || 'Lỗi mở phiên Muse';
+            const error = this.redactText(err?.message || 'Lỗi mở phiên Muse');
+            if (!this.batchQueue.includes(headJob)) {
+              if (this.activeTaskByLane.get(laneId)?.runId === headJob.runId) {
+                this.flagWorkerUnavailable(laneId, error);
+              } else if (!this.canceledJobIds.has(headJob.jobId)) {
+                this.emitToRenderer('muse:jobStatus', {
+                  jobId: headJob.jobId, runId: headJob.runId, projectId: headJob.projectId,
+                  status: 'failed', error, stepText: 'Không xác nhận được việc gửi Muse'
+                });
+              }
+              continue;
+            }
             this.updateAccount(accountId, { status: 'error', lastError: error });
             this.emitToRenderer('muse:jobStatus', {
               jobId: headJob.jobId,
@@ -1071,7 +1123,11 @@ export class MuseLaneModule implements AppModule {
     }
   }
 
-  cancelJob(jobId: string): { ok: boolean } {
+  cancelJob(jobId: string): { ok: boolean; error?: string } {
+    const pending = this.batchQueue.find((job) => job.jobId === jobId);
+    if (pending && !this.replaceBatchQueue(this.batchQueue.filter((job) => job !== pending))) {
+      return { ok: false, error: 'Không lưu được thao tác hủy. Việc còn trong hàng đợi.' };
+    }
     this.canceledJobIds.add(jobId);
     const activeRunId = this.activeRunIdByJobId.get(jobId);
     if (activeRunId) {
@@ -1079,12 +1135,7 @@ export class MuseLaneModule implements AppModule {
       this.clearImageWatch(activeRunId);
     }
     this.imageWatchAttempts.delete(jobId);
-    const idx = this.batchQueue.findIndex((j) => j.jobId === jobId);
-    let projectId: string | undefined;
-    if (idx >= 0) {
-      projectId = this.batchQueue[idx].projectId;
-      this.batchQueue.splice(idx, 1);
-    }
+    let projectId = pending?.projectId;
     for (const [laneId, task] of this.activeTaskByLane.entries()) {
       if (task.jobId === jobId) {
         projectId = task.projectId;
@@ -1104,7 +1155,7 @@ export class MuseLaneModule implements AppModule {
     return { ok: true };
   }
 
-  cancelAll(projectId?: string): { ok: boolean } {
+  cancelAll(projectId?: string): { ok: boolean; error?: string } {
     const toCancel: string[] = [];
     for (const q of this.batchQueue) {
       if (!projectId || q.projectId === projectId) toCancel.push(q.jobId);
@@ -1112,7 +1163,10 @@ export class MuseLaneModule implements AppModule {
     for (const task of this.activeTaskByLane.values()) {
       if (!projectId || task.projectId === projectId) toCancel.push(task.jobId);
     }
-    for (const jid of toCancel) this.cancelJob(jid);
+    for (const jid of toCancel) {
+      const result = this.cancelJob(jid);
+      if (!result.ok) return result;
+    }
     return { ok: true };
   }
 

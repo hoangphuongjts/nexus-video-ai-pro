@@ -456,6 +456,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [outputFolder, setOutputFolder] = useState('');
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
+  const [readyForRestoredMuseQueue, setReadyForRestoredMuseQueue] = useState(false);
   const [projects, setProjects] = useState<ProjectData[]>([createEmptyProject('proj-1', 'Dự án 1', 'detail')]);
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
@@ -721,9 +722,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     api.store.get('presets:list').then((saved: PresetTemplate[]) => {
       if (Array.isArray(saved) && saved.length) setPresetsState(saved);
     });
-    Promise.all([api.store.get('projects:list'), api.store.get('projects:activeId'), api.store.get('marketing:room')]).then(
-      ([savedList, savedActiveId, savedRoom]) => {
-        const restored = restoreProjectsState<ProjectData>(savedList, savedActiveId);
+    Promise.all([api.store.get('projects:list'), api.store.get('projects:activeId'), api.store.get('marketing:room'), api.museRestoredQueue?.()]).then(
+      ([savedList, savedActiveId, savedRoom, restoredQueue]) => {
+        const restored = restoreProjectsState<ProjectData>(savedList, savedActiveId, restoredQueue);
         if (restored) {
           // Phòng Marketing chung: ưu tiên bản đã lưu; chưa có thì gộp các
           // phòng riêng từng dự án của bản cũ (rồi bỏ phòng riêng để khỏi
@@ -754,6 +755,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (hadPerProjectRoom) void persistProjects(cleanedProjects);
           setActiveProjectIdState(restored.activeProjectId);
         }
+        setReadyForRestoredMuseQueue(true);
       }
     );
   }, []);
@@ -1003,6 +1005,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setBgImage = (bgImage: string) => updateActiveProject((p) => ({ ...p, bgImage }));
   const setScriptCfg: React.Dispatch<React.SetStateAction<ScriptConfig>> = (val) =>
     updateActiveProject((p) => ({ ...p, scriptCfg: typeof val === 'function' ? val(p.scriptCfg) : val }));
+  useEffect(() => {
+    if (readyForRestoredMuseQueue) {
+      (window as any).api?.museResumeRestoredQueue?.().catch(() =>
+        addLog('Không tiếp tục được hàng đợi Muse đã lưu.', 'warning'));
+    }
+  }, [readyForRestoredMuseQueue, addLog]);
+
   const setScenes: React.Dispatch<React.SetStateAction<SceneItem[]>> = (val) =>
     updateActiveProject((p) => ({ ...p, scenes: typeof val === 'function' ? val(p.scenes) : val }));
 

@@ -36,7 +36,10 @@ export default function MuseJobActions({ job, imageMediaId }: { job: QuickJob; i
       })}>{job.kind === 'image' ? 'Nạp ảnh kết quả Muse' : 'Nạp kết quả Muse'}</button>
     </>}
     {(job.status === 'queued' || job.status === 'running') && <button disabled={loading} className="btn" onClick={() =>
-      perform(async () => { await api.museCancelJob(job.id); })
+      perform(async () => {
+        const result = await api.museCancelJob(job.id);
+        if (!result.ok) throw new Error(result.error || 'Không hủy được việc.');
+      })
     }>Hủy việc</button>}
     {error && <span role="alert">{error}</span>}
   </div>;

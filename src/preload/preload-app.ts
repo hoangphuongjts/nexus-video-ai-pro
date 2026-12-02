@@ -69,6 +69,8 @@ contextBridge.exposeInMainWorld('api', {
   museReload: (laneId: string) => ipcRenderer.invoke('muse:reload', laneId),
   museKill: (laneId: string) => ipcRenderer.invoke('muse:kill', laneId),
   museFocus: (laneId: string) => ipcRenderer.invoke('muse:focus', laneId),
+  museRestoredQueue: () => ipcRenderer.invoke('muse:restoredQueue'),
+  museResumeRestoredQueue: () => ipcRenderer.invoke('muse:resumeRestoredQueue'),
   museEnqueueBatch: (jobs: unknown[]) => ipcRenderer.invoke('muse:enqueueBatch', jobs),
   museCancelJob: (jobId: string) => ipcRenderer.invoke('muse:cancelJob', jobId),
   museImportResult: (jobId: string, runId: string) => ipcRenderer.invoke('muse:importResult', jobId, runId),

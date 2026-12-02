@@ -187,16 +187,20 @@ export function applyCapturedImageToProjects<T extends ProjectRecordLike>(
 
 export function restoreProjectsState<T extends ProjectRecordLike>(
   savedList: unknown,
-  savedActiveId: unknown
+  savedActiveId: unknown,
+  restoredQueue: { projectId: string; jobId: string; runId?: string }[] = []
 ): { projects: T[]; activeProjectId: string } | null {
   if (!Array.isArray(savedList) || savedList.length === 0) return null;
   const list = (savedList as T[]).map((p) => {
     const quickJobsRaw = Array.isArray(p.quickJobs) ? p.quickJobs : [];
-    const recoveredJobs = quickJobsRaw.map((j: any) =>
-      (j?.status === 'running' || j?.status === 'queued')
-        ? { ...j, status: 'interrupted', stepText: 'Bị gián đoạn khi tắt app — cần xử lý / Thử lại' }
-        : j
-    );
+    const recoveredJobs = quickJobsRaw.map((j: any) => {
+      if (j?.status !== 'queued' && j?.status !== 'running') return j;
+      const pending = j.status === 'queued' && restoredQueue.find((item) =>
+        item.projectId === p.id && item.jobId === j.id && (!j.runId || item.runId === j.runId));
+      return pending
+        ? { ...j, runId: pending.runId, stepText: 'Đã khôi phục · Chờ tài khoản Muse' }
+        : { ...j, status: 'interrupted', stepText: 'Bị gián đoạn khi tắt app — cần xử lý / Thử lại' };
+    });
     const castCharacterIds = resolveCastIds(p);
     const marketingRoom = (p as any).marketingRoom
       ? reconcileRoomOnRestart(

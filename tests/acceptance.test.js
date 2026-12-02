@@ -1104,13 +1104,16 @@ test('13. Concurrent enqueueBatch with slow controllable ensure() loses zero job
     await new Promise((r) => setTimeout(r, 15));
     mod.cancelJob('c-1');
 
+    const replacement = mod.enqueueBatch([{ jobId: 'c-1', runId: 'after-cancel', projectId: 'p1', prompt: 'Lần chạy mới' }]);
+
     // Release gate
     openGate();
-    await Promise.all([p1, p2]);
+    await Promise.all([p1, p2, replacement]);
     await new Promise((r) => setTimeout(r, 20));
 
     // c-1 was canceled during ensure -> never sent; c-2, c-3, c-4 are either running or queued, zero lost, zero duplicates
-    assert.equal(sentRuns.some((x) => x.jobId === 'c-1'), false, 'Canceled job must not be sent after slow ensure');
+    assert.equal(sentRuns.some((x) => x.jobId === 'c-1' && x.runId !== 'after-cancel'), false, 'Canceled run must not be sent after slow ensure');
+    assert.equal(mod.batchQueue.some((x) => x.jobId === 'c-1' && x.runId === 'after-cancel'), true);
     const activeIds = Array.from(mod.activeTaskByLane.values()).map((t) => t.jobId);
     const queuedIds = mod.batchQueue.map((q) => q.jobId);
     const allTracked = new Set([...activeIds, ...queuedIds]);
@@ -1136,6 +1139,57 @@ test('13. Concurrent enqueueBatch with slow controllable ensure() loses zero job
     // Late result carrying ONLY jobId: 'c-2' (missing runId) when c-2 has >1 runs must ALSO go to Chờ gán!
     const ambiguousJobIdOnly = mod.handleCapturedVideo(laneOfC2, { base64: 'DD==', width: 1080, height: 1920, jobId: 'c-2' });
     assert.equal(ambiguousJobIdOnly.unassigned, true, 'Missing runId on multi-run jobId must go to Chờ gán');
+
+    // A second module may restart from the durable queue, which excludes already handed-off jobs.
+    const savedState = new Map();
+    const persistedJobs = [
+      { id: 'delivered', status: 'queued' },
+      { id: 'pending', status: 'queued' },
+      { id: 'cancel-me', status: 'queued' },
+      { id: 'old', status: 'running', runId: 'old-run' },
+      { id: 'deleted-scene', status: 'queued' }
+    ];
+    const projects = [{ id: 'proj-restart', quickJobs: persistedJobs, scenes: [{ id: 'kept' }] }];
+    savedState.set('projects:list', projects);
+    let failQueueWrite = false;
+    const handedOff = [];
+    const init = () => {
+      const instance = new MuseLaneModule();
+      instance.init({
+        resolve: (key) => key === 'store' ? {
+          get: (name) => savedState.get(name),
+          set: (name, value) => { if (failQueueWrite && name === 'muse:pendingQueue') return false; savedState.set(name, value); return true; }
+        } : key === 'bus' ? { emit() {} } : {},
+        register() {}
+      });
+      instance.lanes.set('lane-1', { slots: new Set(), win: { isDestroyed: () => false, webContents: { send: (_channel, payload) => {
+        assert.equal(savedState.get('muse:pendingQueue').some((job) => job.jobId === payload.jobId), false);
+        handedOff.push(payload.jobId);
+      } } } });
+      return instance;
+    };
+    const initial = init();
+    assert.equal(initial.setGlobalConcurrency(1).ok, true);
+    await initial.enqueueBatch(['delivered', 'pending', 'cancel-me', 'deleted-scene'].map((jobId) =>
+      ({ jobId, runId: jobId + '-run', sceneId: jobId === 'deleted-scene' ? 'gone' : 'kept',
+        projectId: 'proj-restart', preferredAccountId: 'lane-1', prompt: 'Prompt ' + jobId })));
+    assert.deepEqual(handedOff, ['delivered']);
+    failQueueWrite = true;
+    assert.equal(initial.cancelJob('cancel-me').ok, false);
+    assert.equal(savedState.get('muse:pendingQueue').some((job) => job.jobId === 'cancel-me'), true);
+    failQueueWrite = false;
+    assert.equal(initial.cancelJob('cancel-me').ok, true);
+    const restarted = init();
+    assert.deepEqual(restarted.restoredQueue(), [{ projectId: 'proj-restart', jobId: 'pending', runId: 'pending-run' }]);
+    assert.deepEqual(handedOff, ['delivered']);
+    failQueueWrite = true;
+    await restarted.resumeRestoredQueue();
+    assert.deepEqual(handedOff, ['delivered']);
+    failQueueWrite = false;
+    restarted.setGlobalConcurrency(1);
+    await new Promise((done) => setImmediate(done));
+    assert.deepEqual(handedOff, ['delivered', 'pending']);
+    assert.deepEqual(init().restoredQueue(), []);
   } finally {
     Module._load = origLoad;
     fs.rmSync(mlTmp, { recursive: true, force: true });
