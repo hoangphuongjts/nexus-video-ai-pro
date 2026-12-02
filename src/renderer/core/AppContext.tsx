@@ -224,7 +224,14 @@ export interface ProjectData {
   capturedClips: CapturedProjectClip[];
   quickProducts: QuickProduct[];
   quickJobs: QuickJob[];
-  cloneSampleVideo: { name: string; mediaId?: string; url?: string };
+  cloneSampleVideo: {
+    name: string;
+    mediaId?: string;
+    url?: string;
+    inspection?: { durationSec: number; hasAudio: boolean; cutsSec: number[]; scannedSec: number };
+  };
+  cloneNotes?: string;
+  cloneDraftProduct?: string;
   cloneProducts: CloneProduct[];
   updatedAt: string;
 }

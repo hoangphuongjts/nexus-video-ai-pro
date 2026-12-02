@@ -99,12 +99,30 @@ export default function DetailStudioView() {
   const [quickProductsText, setQuickProductsText] = useState('Áo thun Cotton\nKem chống nắng SPF50');
   const [quickVariants, setQuickVariants] = useState(2);
   const [quickSelectedItem, setQuickSelectedItem] = useState('');
-  const [cloneSampleName, setCloneSampleName] = useState('');
-  const [cloneSampleUrl, setCloneSampleUrl] = useState('');
-  const [cloneNewProduct, setCloneNewProduct] = useState('');
-  const [cloneAnalysis, setCloneAnalysis] = useState('Hook 3s mở đầu mạnh • Cảnh 2 cận cảnh tính năng • Cảnh 3 chốt CTA');
+  const sampleVideo = activeProject.cloneSampleVideo;
+  const sampleMediaId = sampleVideo?.mediaId;
+  const sampleInspection = sampleVideo?.inspection;
+  const cloneNewProduct = activeProject.cloneDraftProduct || '';
+  const cloneNotes = activeProject.cloneNotes || '';
+  const [sampleJobs, setSampleJobs] = useState<Record<string, 'loading' | 'inspecting' | undefined>>({});
+  const [samplePreview, setSamplePreview] = useState<{ mediaId: string; url: string }>();
+  const [sampleErrors, setSampleErrors] = useState<Record<string, string | undefined>>({});
+  const sampleJob = sampleJobs[activeProject.id];
   const cloneProducts = activeProject.cloneProducts || [];
   const [cloneSending, setCloneSending] = useState(false);
+
+  useEffect(() => {
+    if (!sampleMediaId) return;
+    let current = true;
+    api.media.resolve(sampleMediaId)
+      .then((result: { exists?: boolean; mediaUrl?: string }) => {
+        if (current) setSamplePreview({ mediaId: sampleMediaId, url: result.exists ? result.mediaUrl || '' : '' });
+      })
+      .catch(() => {
+        if (current) setSamplePreview({ mediaId: sampleMediaId, url: '' });
+      });
+    return () => { current = false; };
+  }, [api, sampleMediaId]);
 
   // Preview video & inline TTS states
   const [previewSrc, setPreviewSrc] = useState('');
@@ -438,28 +456,71 @@ export default function DetailStudioView() {
     }
   };
 
+  const loadCloneSample = async (file: File) => {
+    const projectId = activeProject.id;
+    if (sampleJob) return;
+    if (!/\.(mp4|webm|mov|m4v|mkv|avi)$/i.test(file.name) || file.size === 0 || file.size > 40 * 1024 * 1024) {
+      setSampleErrors((errors) => ({ ...errors, [projectId]: 'Chọn video hợp lệ, dung lượng tối đa 40 MB.' }));
+      return;
+    }
+    setSampleJobs((jobs) => ({ ...jobs, [projectId]: 'loading' }));
+    setSampleErrors((errors) => ({ ...errors, [projectId]: undefined }));
+    try {
+      const data = new Uint8Array(await file.arrayBuffer());
+      const saved = await api.media.save(projectId, 'sample', file.name, data);
+      if (!saved?.ok || !saved.mediaId) throw new Error();
+      updateProjectById(projectId, (project) => ({
+        ...project, cloneSampleVideo: { name: file.name, mediaId: saved.mediaId }
+      }));
+      addLog('[Sao chép ý tưởng] Đã lưu video mẫu vào dự án.');
+    } catch {
+      setSampleErrors((errors) => ({ ...errors, [projectId]: 'Không lưu được video mẫu. Hãy thử lại.' }));
+    } finally {
+      setSampleJobs((jobs) => ({ ...jobs, [projectId]: undefined }));
+    }
+  };
+
+  const inspectCloneSample = async () => {
+    if (!sampleMediaId || sampleJob) return;
+    const projectId = activeProject.id;
+    setSampleJobs((jobs) => ({ ...jobs, [projectId]: 'inspecting' }));
+    setSampleErrors((errors) => ({ ...errors, [projectId]: undefined }));
+    try {
+      const { ok, durationSec, hasAudio, cutsSec, scannedSec, error } = await api.media.inspectSample(projectId, sampleMediaId);
+      if (!ok) throw new Error(error);
+      updateProjectById(projectId, (project) => project.cloneSampleVideo?.mediaId === sampleMediaId ? {
+        ...project, cloneSampleVideo: { ...project.cloneSampleVideo, inspection: { durationSec, hasAudio, cutsSec, scannedSec } }
+      } : project);
+    } catch (error) {
+      setSampleErrors((errors) => ({ ...errors, [projectId]: error instanceof Error && error.message
+        ? error.message : 'Không dò được điểm cắt của video mẫu.' }));
+    } finally {
+      setSampleJobs((jobs) => ({ ...jobs, [projectId]: undefined }));
+    }
+  };
+
   const handleClonePushDraft = () => {
+    const parts = cloneNotes.split(/[•\n]/).map((line) => line.trim()).filter(Boolean).slice(0, 20);
+    const bounds = sampleInspection ? [0, ...sampleInspection.cutsSec.slice(0, 19), sampleInspection.scannedSec] : [];
+    const count = parts.length || bounds.length - 1;
+    if (count <= 0 || (scenes.length && !window.confirm('Thay toàn bộ cảnh hiện tại bằng bản nháp mới?'))) return;
     const prod = cloneNewProduct.trim() || product.title.trim() || 'Sản phẩm mới';
-    setProduct((p) => ({ ...p, title: prod }));
-    const parts = cloneAnalysis
-      .split('•')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const count = Math.max(2, parts.length || 3);
-    const list: SceneItem[] = Array.from({ length: count }).map((_, i) => ({
-      id: `clone-${Date.now()}-${i + 1}`,
+    const list: SceneItem[] = Array.from({ length: count }, (_, i) => ({
+      id: crypto.randomUUID(),
       index: i + 1,
-      visualPrompt: `Sao chép ý tưởng (${cloneSampleName || 'Video mẫu'}): ${parts[i] || `Cảnh ${i + 1}`} — áp dụng cho ${prod}.`,
-      dialogue: scriptCfg.hasDialogue ? `${prod}: ${parts[i] || 'Trải nghiệm thực tế cực ấn tượng!'}` : '',
+      visualPrompt: parts[i] || `Dựng cảnh cho ${prod}, tham khảo đoạn ${bounds[i].toFixed(1)}–${bounds[i + 1].toFixed(1)} giây trong video mẫu. Bổ sung mô tả hình ảnh trước khi tạo.`,
+      dialogue: '',
+      durationSec: bounds[i + 1] === undefined ? 10 : Math.max(0.2, Number((bounds[i + 1] - bounds[i]).toFixed(2))),
       hasProduct: true,
       muteOnMerge: false,
       imageApproved: false,
       status: 'pending'
     }));
-    setScenes(list);
-    setStudioView('scenes');
-    setStudioStep('step1');
-    addLog(`[Sao chép ý tưởng] Đã đưa ${list.length} cảnh vào Studio cho "${prod}".`);
+    updateProjectById(activeProject.id, (project) => ({
+      ...project, product: { ...project.product, title: prod }, scenes: list, studioView: 'scenes', studioStep: 'step1'
+    }));
+    setSelectedSceneId(list[0].id);
+    addLog(`[Sao chép ý tưởng] Đã đưa ${list.length} cảnh nháp vào Studio.`);
   };
 
   const updateCfg = (patch: Partial<typeof scriptCfg>) => setScriptCfg((p) => ({ ...p, ...patch }));
@@ -684,56 +745,67 @@ export default function DetailStudioView() {
             <div className="card" style={{ padding: 10, marginBottom: 10, borderColor: '#a855f7' }}>
               <div style={{ fontSize: 11.5, fontWeight: 800, color: '#c084fc', marginBottom: 6 }}>SAO CHÉP Ý TƯỞNG</div>
               <label className="btn" style={{ width: '100%', justifyContent: 'center', fontSize: 11.5, marginBottom: 6, cursor: 'pointer' }}>
-                <Upload size={12} /> {cloneSampleName ? `Mẫu: ${cloneSampleName}` : 'Nạp video mẫu (MP4/WebM)'}
+                <Upload size={12} /> {sampleJob === 'loading' ? 'Đang lưu video mẫu...' : sampleVideo?.name ? 'Đổi video mẫu' : 'Nạp video mẫu (tối đa 40 MB)'}
                 <input
                   type="file"
-                  accept="video/*"
+                  accept=".mp4,.webm,.mov,.m4v,.mkv,.avi"
+                  disabled={Boolean(sampleJob)}
                   hidden
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    const r = new FileReader();
-                    r.onload = async () => {
-                      const dataUrl = String(r.result || '');
-                      const saved = await api?.media?.save?.(activeProject.id, 'sample', f.name, dataUrl);
-                      setCloneSampleName(f.name);
-                      setCloneSampleUrl(saved?.ok ? (saved.mediaUrl || dataUrl) : dataUrl);
-                      addLog(`[Sao chép ý tưởng] Đã nạp video mẫu: ${f.name}`);
-                    };
-                    r.readAsDataURL(f);
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    if (file) void loadCloneSample(file);
                   }}
                 />
               </label>
-              {cloneSampleUrl && (
-                <video
-                  key={cloneSampleUrl}
-                  src={cloneSampleUrl}
+              {sampleVideo?.name && <div className="label">{sampleVideo.name}</div>}
+              {sampleMediaId && samplePreview?.mediaId === sampleMediaId && (
+                samplePreview.url ? <video
+                  key={sampleMediaId}
+                  src={samplePreview.url}
                   controls
                   style={{ width: '100%', maxHeight: 120, borderRadius: 6, marginBottom: 6, background: '#000' }}
-                />
+                /> : <p role="alert">Tệp video mẫu đã mất. Hãy nạp lại video.</p>
               )}
+              <button className="btn" style={{ marginBottom: 6 }} disabled={!sampleMediaId || Boolean(sampleJob)} onClick={() => void inspectCloneSample()}>
+                {sampleJob === 'inspecting' ? 'Đang dò điểm cắt...' : 'Dò điểm cắt video mẫu'}
+              </button>
+              {sampleErrors[activeProject.id] && <p role="alert">{sampleErrors[activeProject.id]}</p>}
+              {sampleInspection && <div style={{ fontSize: 11.5, marginBottom: 6 }}>
+                {sampleInspection.durationSec.toFixed(1)} giây · {sampleInspection.hasAudio ? 'Có luồng âm thanh' : 'Không có luồng âm thanh'}
+                <div>{sampleInspection.cutsSec.length ? `Điểm cắt ước tính: ${sampleInspection.cutsSec.slice(0, 19).map((sec) => sec.toFixed(1) + ' giây').join(', ')}` : 'Chưa phát hiện điểm cắt rõ.'}</div>
+                {sampleInspection.scannedSec < sampleInspection.durationSec && <div>Đã dò {sampleInspection.scannedSec} giây đầu.</div>}
+              </div>}
               <input
                 className="input"
                 style={{ fontSize: 12, marginBottom: 6 }}
                 placeholder="Sản phẩm mới áp dụng..."
                 value={cloneNewProduct}
-                onChange={(e) => setCloneNewProduct(e.target.value)}
+                onChange={(event) => {
+                  const cloneDraftProduct = event.target.value;
+                  updateProjectById(activeProject.id, (current) => ({ ...current, cloneDraftProduct }));
+                }}
               />
               <textarea
                 className="textarea"
                 style={{ minHeight: 50, fontSize: 11.5, marginBottom: 6 }}
-                value={cloneAnalysis}
-                onChange={(e) => setCloneAnalysis(e.target.value)}
+                aria-label="Ghi chú hình ảnh video mẫu"
+                placeholder="Ghi chú hình ảnh muốn áp dụng, mỗi dòng là một cảnh"
+                value={cloneNotes}
+                onChange={(event) => {
+                  const cloneNotes = event.target.value;
+                  updateProjectById(activeProject.id, (current) => ({ ...current, cloneNotes }));
+                }}
               />
-              <button className="btn btn-yellow" style={{ width: '100%', fontSize: 11.5 }} onClick={handleClonePushDraft}>
+              <button className="btn btn-yellow" style={{ width: '100%', fontSize: 11.5 }} disabled={Boolean(sampleJob) || (!cloneNotes.trim() && !sampleInspection)} onClick={handleClonePushDraft}>
                 Đưa bản nháp vào Studio
               </button>
+
               <button className="btn" style={{ marginTop: 6 }} disabled={!cloneNewProduct.trim()} onClick={() => {
                 const title = cloneNewProduct.trim();
-                updateProjectById(activeProject.id, (current) => ({ ...current, cloneProducts: [...current.cloneProducts, {
+                updateProjectById(activeProject.id, (current) => ({ ...current, cloneDraftProduct: '', cloneProducts: [...current.cloneProducts, {
                   id: crypto.randomUUID(), title, price: '', images: [], selectedImages: [], scriptText: ''
                 }] }));
-                setCloneNewProduct('');
               }}>Thêm sản phẩm vào lô</button>
               {cloneProducts.map((item) => <div key={item.id} className="card" style={{ marginTop: 6 }}>
                 <div className="row" style={{ justifyContent: 'space-between' }}>

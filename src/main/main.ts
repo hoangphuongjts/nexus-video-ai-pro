@@ -181,6 +181,19 @@ app.whenReady().then(async () => {
     }
   });
   registerCoreIpc(store, secrets, mediaStore, license, logger);
+  ipcMain.handle('media:inspectSample', (_e, projectId: string, mediaId: string) => {
+    if (typeof projectId !== 'string' || !projectId || typeof mediaId !== 'string') {
+      return { ok: false, error: 'Thiếu mã dự án hoặc tệp video mẫu.' };
+    }
+    const [folder, name, extra] = mediaId.split('/');
+    if (extra !== undefined || folder !== projectId.replace(/[^a-zA-Z0-9_-]/g, '_') ||
+      !/^sample-[A-Za-z0-9_.-]+\.(mp4|webm|mov|m4v|mkv|avi)$/i.test(name || '')) {
+      return { ok: false, error: 'Tệp video mẫu không hợp lệ hoặc thuộc dự án khác.' };
+    }
+    const media = mediaStore.resolveMedia(mediaId);
+    return media.exists ? ffmpegMod.inspectSampleVideo(media.path)
+      : { ok: false, error: 'Tệp video mẫu đã mất. Hãy nạp lại video.' };
+  });
   registry.registerAllIpc(ipcMain, container);
 
   createMainWindow();

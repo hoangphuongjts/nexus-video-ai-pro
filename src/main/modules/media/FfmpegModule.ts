@@ -110,7 +110,7 @@ export class FfmpegModule implements AppModule {
     });
   }
 
-  probeDuration(target: string): Promise<{ ok: boolean; durationSec?: number; hasAudio?: boolean; hasVideo?: boolean; error?: string }> {
+  probeDuration(target: string, localOnly = false): Promise<{ ok: boolean; durationSec?: number; hasAudio?: boolean; hasVideo?: boolean; error?: string }> {
     const ffmpegBin = getFfmpegPath();
     if (!ffmpegBin || !fs.existsSync(ffmpegBin)) {
       return Promise.resolve({ ok: false, error: 'Không tìm thấy ffmpeg.exe' });
@@ -121,7 +121,8 @@ export class FfmpegModule implements AppModule {
     }
 
     return new Promise((resolve) => {
-      const proc = spawn(ffmpegBin, ['-i', resolved], { cwd: this.workDir });
+      const args = localOnly ? ['-nostdin', '-protocol_whitelist', 'file', '-i', resolved] : ['-i', resolved];
+      const proc = spawn(ffmpegBin, args, { cwd: this.workDir, timeout: 10000, windowsHide: true });
       let stderr = '';
       proc.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
       proc.on('close', () => {
@@ -139,6 +140,41 @@ export class FfmpegModule implements AppModule {
         resolve({ ok: true, durationSec, hasAudio, hasVideo });
       });
       proc.on('error', (err) => resolve({ ok: false, error: err.message }));
+    });
+  }
+
+  async inspectSampleVideo(target: string): Promise<{ ok: boolean; durationSec?: number; hasAudio?: boolean; cutsSec?: number[]; scannedSec?: number; error?: string }> {
+    const probe = await this.probeDuration(target, true);
+    if (!probe.ok || !probe.hasVideo || !probe.durationSec) {
+      return { ok: false, error: 'Tệp mẫu không có luồng video đọc được.' };
+    }
+
+    const scannedSec = Math.min(probe.durationSec, 120);
+    return new Promise((resolve) => {
+      const proc = spawn(getFfmpegPath(), [
+        '-hide_banner', '-loglevel', 'info', '-nostdin', '-protocol_whitelist', 'file',
+        '-threads', '1', '-t', String(scannedSec), '-i', target, '-map', '0:v:0', '-an', '-sn', '-dn',
+        '-vf', "scale=320:-2,select='gt(scene,0.30)',showinfo", '-f', 'null', '-'
+      ], { cwd: this.workDir, timeout: 30000, windowsHide: true });
+      let tail = '';
+      const cutsSec: number[] = [];
+      const readLine = (line: string) => {
+        const match = line.match(/showinfo.*\bpts_time:(\d+(?:\.\d+)?)/);
+        if (!match || cutsSec.length >= 100) return;
+        const sec = Number(match[1]);
+        if (sec > 0.1 && sec < scannedSec - 0.1) cutsSec.push(sec);
+      };
+      proc.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+        const lines = (tail + chunk).split(/\r?\n/);
+        tail = lines.pop() || '';
+        lines.forEach(readLine);
+      });
+      proc.on('error', () => resolve({ ok: false, error: 'Không chạy được FFmpeg để dò điểm cắt.' }));
+      proc.on('close', (code) => {
+        readLine(tail);
+        resolve(code === 0 ? { ok: true, durationSec: probe.durationSec, hasAudio: probe.hasAudio, cutsSec, scannedSec }
+          : { ok: false, error: 'FFmpeg không dò được điểm cắt của video mẫu.' });
+      });
     });
   }
 

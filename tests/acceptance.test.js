@@ -2947,3 +2947,67 @@ test('33. Phản hồi AI A đến muộn khi đã gửi B giữ đúng dự án
     fs.rmSync(state.tmpDir, { recursive: true, force: true });
   }
 });
+
+test('34. Sao chép ý tưởng giữ video mẫu và kết quả dò điểm cắt riêng cho hai dự án', async () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const ff = compileTsToTemp('src/main/modules/media/FfmpegModule.ts', 'FfmpegCloneSample');
+  const utils = compileTsToTemp('src/main/core/SysUtils.ts', 'CloneSampleMediaStore');
+  const state = compileTsToTemp('src/shared/projectState.ts', 'CloneSampleProjectState');
+  const config = compileTsToTemp('src/main/core/ConfigStore.ts', 'CloneSampleConfigStore');
+  Module._load = function (request, ...args) {
+    if (request === 'electron') return { app: { getPath: () => ff.tmpDir } };
+    if (request === 'ffmpeg-static') return ffmpegPath;
+    return originalLoad.call(this, request, ...args);
+  };
+  try {
+    const { FfmpegModule } = require(ff.outFile);
+    const { MediaStore } = require(utils.outFile);
+    const { restoreProjectsState } = require(state.outFile);
+    const { ConfigStore } = require(config.outFile);
+    const ffmpeg = new FfmpegModule();
+    ffmpeg.init({ resolve: () => ({}), register: () => {} });
+    const media = new MediaStore(ff.tmpDir);
+    const argsA = [
+      '-f', 'lavfi', '-i', 'color=black:s=64x96:r=25:d=1',
+      '-f', 'lavfi', '-i', 'color=white:s=64x96:r=25:d=1',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+      '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]', '-map', '[v]', '-map', '2:a',
+      '-c:v', 'libx264', '-c:a', 'aac', 'cut.mp4'
+    ];
+    const argsB = ['-f', 'lavfi', '-i', 'color=black:s=64x96:r=25:d=1.4', '-c:v', 'libx264', 'still.mp4'];
+    for (const args of [argsA, argsB]) {
+      const result = runFfmpeg(args, ffmpeg.workDir);
+      assert.equal(result.code, 0, result.stderr);
+    }
+    const project = async (id, source, name, note) => {
+      const saved = media.saveMedia(id, 'sample', name, new Uint8Array(fs.readFileSync(path.join(ffmpeg.workDir, source))));
+      assert.equal(saved.ok, true, saved.error);
+      const file = media.resolveMedia(saved.mediaId);
+      const inspection = await ffmpeg.inspectSampleVideo(file.path);
+      assert.equal(inspection.ok, true, inspection.error);
+      return {
+        id, name: id, mode: 'clone', scenes: [], cloneNotes: note,
+        cloneSampleVideo: { name, mediaId: saved.mediaId, inspection }
+      };
+    };
+    const a = await project('cloneA', 'cut.mp4', 'Mẫu có cắt.mp4', 'Cận cảnh A');
+    const b = await project('cloneB', 'still.mp4', 'Mẫu đứng.mp4', 'Toàn cảnh B');
+    assert.deepEqual(a.cloneSampleVideo.inspection.cutsSec, [1]);
+    assert.equal(a.cloneSampleVideo.inspection.hasAudio, true);
+    assert.deepEqual(b.cloneSampleVideo.inspection.cutsSec, []);
+    assert.equal(b.cloneSampleVideo.inspection.hasAudio, false);
+    assert.equal((await ffmpeg.inspectSampleVideo(path.join(ffmpeg.workDir, 'missing.mp4'))).ok, false);
+    const cfg = new ConfigStore(ff.tmpDir);
+    cfg.set('clone-projects', [a, b]);
+    const restored = restoreProjectsState(new ConfigStore(ff.tmpDir).get('clone-projects'), 'cloneB');
+    assert.equal(restored.activeProjectId, 'cloneB');
+    assert.deepEqual(restored.projects.map((item) => item.cloneNotes), ['Cận cảnh A', 'Toàn cảnh B']);
+    assert.deepEqual(restored.projects.map((item) => item.cloneSampleVideo), [a.cloneSampleVideo, b.cloneSampleVideo]);
+    assert.equal(media.resolveMedia(restored.projects[0].cloneSampleVideo.mediaId).exists, true);
+    assert.equal(media.resolveMedia(restored.projects[1].cloneSampleVideo.mediaId).exists, true);
+  } finally {
+    Module._load = originalLoad;
+    for (const item of [ff, utils, state, config]) fs.rmSync(item.tmpDir, { recursive: true, force: true });
+  }
+});

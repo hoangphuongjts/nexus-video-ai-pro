@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Video mẫu trong Sao chép ý tưởng.** Studio lưu tệp mẫu, ghi chú và mốc cắt ước tính riêng theo dự án. Kiểm thử FFmpeg với hai MP4 cho kết quả khác nhau và dữ liệu còn sau nạp lại. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Rà lời thoại và kiểm tra kịch bản AI.** Tùy chọn rà thoại đi vào prompt. Kịch bản sai cấu hình hoặc chứa dữ liệu cảnh lỗi không thay thế cảnh và clip đang có. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Hàng đợi Làm nhanh.** Xác nhận theo mã việc, báo thiếu để thử lại và hiển thị đúng việc Làm nhanh. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
