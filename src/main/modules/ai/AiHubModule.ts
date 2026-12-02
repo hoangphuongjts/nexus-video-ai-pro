@@ -128,7 +128,7 @@ export class AiHubModule implements AppModule {
     // "1 tab = 1 chỗ làm việc" 2/12/2026): chạy qua đường việc chữ đã nối
     // (tài khoản Muse cho agent trước, OpenAI dự phòng), đọc JSON trả về
     // và phát 'ai:action' như luồng cửa sổ AI vẫn làm.
-    ipcMain.handle('ai:generateScript', (_e, opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string }) =>
+    ipcMain.handle('ai:generateScript', (_e, opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean }) =>
       this.generateScript(opts)
     );
     ipcMain.handle('ai:cancelTask', (_e, requestId: string) => this.cancelTask(requestId));
@@ -434,7 +434,7 @@ export class AiHubModule implements AppModule {
   private tryScriptResult(
     text: string,
     requestId: string,
-    opts: { projectId?: string; jobId?: string },
+    opts: { projectId?: string; jobId?: string; previewInStudio?: boolean },
     startedAt: number
   ): { ok: boolean; text?: string; error?: string } {
     // Lưu ý: repo để strict:false nên narrowing trên union phân biệt
@@ -466,6 +466,7 @@ export class AiHubModule implements AppModule {
         lockedProjectId: opts.projectId,
         projectId: opts.projectId,
         jobId: opts.jobId,
+        previewInStudio: opts.previewInStudio === true,
         responseDurationMs: Math.max(0, Date.now() - startedAt)
       }
     });
@@ -482,7 +483,7 @@ export class AiHubModule implements AppModule {
    * được; ưu tiên 'muse' thì không chuyển sang OpenAI, ưu tiên 'openai'
    * thì đi thẳng OpenAI. Trả về JSON kịch bản để hiện ngay trong ô
    * Kịch bản; đồng thời phát 'ai:action' để mở khung xem trước. */
-  async generateScript(opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string }) {
+  async generateScript(opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean }) {
     const requestId = opts.requestId || `aireq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const startedAt = Date.now();
     const pref = this.store.get<string>('agent:providerPreference') || 'auto';

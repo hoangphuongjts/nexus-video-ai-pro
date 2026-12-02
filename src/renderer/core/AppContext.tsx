@@ -436,7 +436,7 @@ interface AppContextValue {
   setMarketingMergeTaskId: (id: string | null) => void;
 
   pendingAiAction: any;
-  setPendingAiAction: (cmd: any) => void;
+  setPendingAiAction: (cmd: any, expectedSceneRevision?: string) => void;
   confirmAiAction: (marketingTaskId?: string) => void;
   discardMarketingAiAction: (projectId: string, taskId: string) => void;
 
@@ -675,7 +675,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0];
   const pendingAiAction = activeProject.pendingAiProposals?.[0]?.command || null;
-  const setPendingAiAction = useCallback((cmd: any) => {
+  const setPendingAiAction = useCallback((cmd: any, expectedSceneRevision?: string) => {
     const projectId = cmd?.lockedProjectId || cmd?.targetProjectId || cmd?.projectId || activeProjectIdRef.current;
     const target = projectsRef.current.find((project) => project.id === projectId);
     if (!target || (cmd && typeof cmd.action !== 'string')) return;
@@ -683,7 +683,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!cmd && !dismissed) return;
     const proposal = cmd && {
       id: crypto.randomUUID(),
-      sceneRevision: cmd.action === 'create_scenes' ? sceneProposalRevision(target.scenes) : undefined,
+      sceneRevision: cmd.action === 'create_scenes' ? (expectedSceneRevision ?? sceneProposalRevision(target.scenes)) : undefined,
       command: { ...cmd, lockedProjectId: projectId, targetProjectId: projectId, projectId }
     };
     updateProjectById(projectId, (project) => ({
@@ -835,7 +835,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!cmd || typeof cmd.action !== 'string') return;
       const lockedTarget = cmd.lockedProjectId;
       if (!lockedTarget || !projectsRef.current.some((project) => project.id === lockedTarget)) return;
-      setPendingAiAction({ ...cmd, lockedProjectId: lockedTarget, targetProjectId: lockedTarget });
+      if (cmd.previewInStudio !== true || cmd.action !== 'create_scenes') {
+        setPendingAiAction({ ...cmd, lockedProjectId: lockedTarget, targetProjectId: lockedTarget });
+      }
       if (cmd.action === 'create_scenes' && typeof cmd.requestId === 'string' && Number.isFinite(cmd.responseDurationMs) && cmd.responseDurationMs >= 0) {
         updateProjectById(lockedTarget, (project) => {
           const previous = project.scriptResponseTimings || [];
@@ -966,7 +968,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (cmd.marketingTaskId) updateMarketingRoom((room) => failTask(room, cmd.marketingTaskId, 'Đề xuất kịch bản không áp dụng được.'));
     };
     if (proposal.sceneRevision && proposal.sceneRevision !== sceneProposalRevision(target.scenes)) {
-      addLog('Các cảnh đã thay đổi sau khi nhận đề xuất AI. Hãy tạo đề xuất mới.', 'warning');
+      addLog('Các cảnh đã thay đổi sau khi gửi yêu cầu lập kịch bản. Hãy tạo đề xuất mới.', 'warning');
       discardProposal();
       return;
     }

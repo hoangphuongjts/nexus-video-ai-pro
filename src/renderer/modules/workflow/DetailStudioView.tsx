@@ -23,7 +23,7 @@ import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
 import UnassignedClipTray from './UnassignedClipTray';
-import { dialogueReviewInstruction, reviewSceneImage, reviewSceneVideo, stageSceneImage, stageSceneVideo, validateCreateScenesPayload } from '../../../shared/projectState';
+import { dialogueReviewInstruction, reviewSceneImage, reviewSceneVideo, stageSceneImage, stageSceneVideo, sceneProposalRevision, validateCreateScenesPayload } from '../../../shared/projectState';
 import { DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
 import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
@@ -62,6 +62,14 @@ export function evaluateSceneDialogueWordCount(dialogue: string, durationSec = 1
   };
 }
 
+interface ScriptDraft {
+  text?: string;
+  errors?: string[];
+  prompt?: string;
+  command?: string;
+  status?: { ok: boolean; requestId: string; projectId: string; provider: string; message: string };
+}
+
 export default function DetailStudioView() {
   const {
     activeProject,
@@ -74,8 +82,7 @@ export default function DetailStudioView() {
     addCharacterToCast,
     removeCharacterFromCast,
     setShowMuseAccountDrawer,
-    aiPromptStatus,
-    setAiPromptStatus,
+    aiPromptStatus: externalAiPromptStatus,
     bgMode,
     setBgMode,
     setBgImage,
@@ -116,7 +123,6 @@ export default function DetailStudioView() {
   const [missingMediaScenes, setMissingMediaScenes] = useState<string[]>([]);
   const [museOpenCount, setMuseOpenCount] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<'preview' | 'ai'>('preview');
-  const [studioAiJson, setStudioAiJson] = useState('');
   const [isNarrow, setIsNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1240);
 
   // Unified mode inputs (Quick & Clone)
@@ -141,7 +147,9 @@ export default function DetailStudioView() {
   const sampleJob = sampleJobs[activeProject.id];
   const cloneProducts = activeProject.cloneProducts || [];
   const [cloneSending, setCloneSending] = useState(false);
-  const [isGeneratingScript, setIsGeneratingScript] = useState(false);
+  const scriptRequests = useRef(new Set<string>());
+  const [generatingProjects, setGeneratingProjects] = useState<string[]>([]);
+  const isGeneratingScript = generatingProjects.includes(activeProject.id);
 
   useEffect(() => {
     if (!sampleMediaId) return;
@@ -187,10 +195,16 @@ export default function DetailStudioView() {
   // (tài khoản Muse cho agent / OpenAI) — không mở cửa sổ AI riêng, không
   // mở trang đăng nhập riêng (nguyên tắc "1 tab = 1 chỗ làm việc"
   // 2/12/2026). Cửa sổ web ChatGPT/Gemini/Muse vẫn mở được từ tab AI Hub.
-  const [aiRequestId, setAiRequestId] = useState('');
-  const [pastedAiJson, setPastedAiJson] = useState('');
-  const [aiValidationErrors, setAiValidationErrors] = useState<string[]>([]);
-  const [lastAiPromptText, setLastAiPromptText] = useState('');
+  const [scriptDrafts, setScriptDrafts] = useState<Record<string, ScriptDraft>>({});
+  const { text: pastedAiJson = '', errors: aiValidationErrors = [], prompt: lastAiPromptText = '', command: studioAiJson = '', status } = scriptDrafts[activeProject.id] || {};
+  const aiPromptStatus = status || externalAiPromptStatus;
+  const updateScriptDraft = (patch: ScriptDraft) => {
+    const projectId = activeProject.id;
+    setScriptDrafts((drafts) => ({ ...drafts, [projectId]: { ...drafts[projectId], ...patch } }));
+  };
+  const setAiPromptStatus = (status: ScriptDraft['status']) => updateScriptDraft({ status });
+  const activeScriptProjectId = useRef(activeProject.id);
+  activeScriptProjectId.current = activeProject.id;
   const autoRun = activeProject.studioAutoRun;
   const [museAccountsList, setMuseAccountsList] = useState<any[]>([]);
   const [castPickerId, setCastPickerId] = useState('');
@@ -376,46 +390,51 @@ export default function DetailStudioView() {
   };
 
   const handleSendIdeaToAi = async () => {
-    if (isGeneratingScript) return false;
+    const projectId = activeProject.id;
+    if (scriptRequests.current.has(projectId)) return false;
+    scriptRequests.current.add(projectId);
+    setGeneratingProjects((ids) => [...ids, projectId]);
+    const expectedSceneRevision = sceneProposalRevision(scenes);
     const prompt = buildAiScriptPrompt();
-    setLastAiPromptText(prompt);
-    setAiValidationErrors([]);
-    const reqId = `aireq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setAiRequestId(reqId);
-    setIsGeneratingScript(true);
+    updateScriptDraft({ prompt, errors: [] });
+    const reqId = `aireq-${crypto.randomUUID()}`;
     setAiPromptStatus({ ok: true, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: 'Đang lập kịch bản trong tab (Muse agent trước, OpenAI dự phòng)…' });
     try {
       const res = await api?.ai?.generateScript?.({
         prompt,
         includeSkills: true,
         projectId: activeProject.id,
-        requestId: reqId
+        requestId: reqId,
+        previewInStudio: true
       });
       if (!res?.ok || !res?.text) {
         setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: res?.error || 'Không lập được kịch bản.' });
         return false;
       }
-      // Kết quả hiện ngay trong ô Kịch bản (cùng tab) + tự kiểm tra để mở
-      // khung xem trước; main cũng đã phát 'ai:action' như luồng cũ.
-      setPastedAiJson(res.text);
+      updateScriptDraft({ text: res.text });
+      const valid = previewAiJsonText(res.text, { requestId: reqId, expectedSceneRevision });
+      if (!valid) {
+        setAiPromptStatus({ ok: false, requestId: reqId, projectId, provider: 'agent-text', message: 'Kịch bản AI chưa phù hợp với cấu hình dự án. Xem lỗi trong ô kịch bản.' });
+        return false;
+      }
       setAiPromptStatus({
         ok: true, requestId: reqId, projectId: activeProject.id, provider: 'agent-text',
         message: res.via === 'muse-agent'
           ? 'Đã lập kịch bản qua tài khoản Muse cho agent — xem trước ở khung bên phải.'
           : 'Tài khoản Muse cho agent không dùng được — đã lập kịch bản qua OpenAI, xem trước ở khung bên phải.'
       });
-      previewAiJsonText(res.text);
       return true;
     } catch (err: any) {
       setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: err?.message || 'Lỗi kết nối AI.' });
       return false;
     } finally {
-      setIsGeneratingScript(false);
+      scriptRequests.current.delete(projectId);
+      setGeneratingProjects((ids) => ids.filter((id) => id !== projectId));
     }
   };
 
-  const previewAiJsonText = (text: string) => {
-    setAiValidationErrors([]);
+  const previewAiJsonText = (text: string, request?: { requestId: string; expectedSceneRevision: string }) => {
+    updateScriptDraft({ errors: [] });
     try {
       const parsed = JSON.parse(text.trim());
       const check = validateCreateScenesPayload(parsed, {
@@ -424,21 +443,24 @@ export default function DetailStudioView() {
         validCharacterIds: characters.map((c) => c.id)
       });
       if (!check.ok) {
-        setAiValidationErrors(check.errors);
-        return;
+        updateScriptDraft({ errors: check.errors });
+        return false;
       }
       setPendingAiAction({
         ...parsed,
+        requestId: request?.requestId,
         marketingTaskId: undefined,
         agentWorkId: undefined,
         lockedProjectId: activeProject.id,
         projectId: activeProject.id,
         targetProjectId: activeProject.id
-      });
-      setInspectorTab('ai');
+      }, request?.expectedSceneRevision);
+      if (activeScriptProjectId.current === activeProject.id) setInspectorTab('ai');
       addLog(`[AI Studio] Đã kiểm tra JSON hợp lệ (${check.normalizedScenes?.length || 0} cảnh) — sẵn sàng xem trước & áp dụng.`);
+      return true;
     } catch (err: any) {
-      setAiValidationErrors([`JSON không hợp lệ: ${err?.message || 'Lỗi cú pháp'}`]);
+      updateScriptDraft({ errors: [`JSON không hợp lệ: ${err?.message || 'Lỗi cú pháp'}`] });
+      return false;
     }
   };
 
@@ -641,6 +663,7 @@ export default function DetailStudioView() {
       setStudioStep('step1');
       return;
     }
+    if (scriptRequests.current.has(activeProject.id)) return;
     if (typeof api?.ai?.generateScript === 'function') {
       setInspectorTab('ai');
       if (await handleSendIdeaToAi()) return;
@@ -659,9 +682,7 @@ export default function DetailStudioView() {
         : '';
 
     const count = Math.max(1, Math.min(20, scriptCfg.sceneCount || 6));
-    setCommonStylePrompt(
-      `${scriptCfg.aspectRatio}, ${count * 10} giây gồm ${count} cảnh (~10s/cảnh). ${scriptCfg.visualStyle}, ${scriptCfg.mood}.${bgAnchor} Giữ đúng sản phẩm "${product.title || 'Sản phẩm'}" theo ảnh tham chiếu.`
-    );
+    const draftStylePrompt = `${scriptCfg.aspectRatio}, ${count * 10} giây gồm ${count} cảnh (~10s/cảnh). ${scriptCfg.visualStyle}, ${scriptCfg.mood}.${bgAnchor} Giữ đúng sản phẩm "${product.title || 'Sản phẩm'}" theo ảnh tham chiếu.`;
 
     const generated: SceneItem[] = Array.from({ length: count }).map((_, i) => ({
       id: `scene-${Date.now()}-${i + 1}`,
@@ -680,10 +701,10 @@ export default function DetailStudioView() {
       imageApproved: false,
       status: 'pending'
     }));
-    setScenes(generated);
-    setStudioView('scenes');
-    setStudioStep('step1');
-    addLog(`[Tạo bản nháp] AI chưa sẵn sàng — đã sinh ${count} cảnh nháp cục bộ cho dự án ${activeProject.name}.`);
+    updateProjectById(activeProject.id, (project) => project.scenes.length > 0 ? project : {
+      ...project, scenes: generated, commonStylePrompt: draftStylePrompt, studioView: 'scenes', studioStep: 'step1'
+    });
+    addLog(`[Tạo bản nháp] AI chưa sẵn sàng. Bản nháp cục bộ chỉ dùng khi dự án ${activeProject.name} vẫn chưa có cảnh.`);
   };
 
   const updateScene = (id: string, patch: Partial<SceneItem>) => {
@@ -1138,7 +1159,7 @@ export default function DetailStudioView() {
               style={{ minHeight: 120, fontSize: 11, marginBottom: 4 }}
               placeholder='Kịch bản AI sẽ hiện ở đây sau khi bấm "Lập kịch bản bằng AI" — hoặc dán JSON từ AI vào đây ({"action":"create_scenes",...}).'
               value={pastedAiJson}
-              onChange={(e) => setPastedAiJson(e.target.value)}
+              onChange={(e) => updateScriptDraft({ text: e.target.value })}
             />
             <button className="btn" style={{ width: '100%', fontSize: 11 }} disabled={!pastedAiJson.trim()} onClick={handlePreviewPastedAi}>
               Kiểm tra & Xem trước kết quả AI
@@ -1264,7 +1285,7 @@ export default function DetailStudioView() {
           <button
             className="btn btn-auto-create"
             style={{ width: '100%', justifyContent: 'center', marginBottom: 8, padding: '10px 14px' }}
-            disabled={!canStep2 && autoRun?.status !== 'running'}
+            disabled={(!canStep2 || isGeneratingScript) && autoRun?.status !== 'running'}
             onClick={handleAutoCreate}
           >
             <Zap size={15} /> {autoRun?.status === 'running' ? 'TẠM DỪNG TỰ ĐỘNG' : autoRun?.status === 'paused' ? 'TIẾP TỤC TỰ ĐỘNG' : 'TỰ ĐỘNG TẠO'}
@@ -1831,7 +1852,7 @@ export default function DetailStudioView() {
                   style={{ minHeight: 80, fontSize: 11.5, marginBottom: 6 }}
                   placeholder='{"action":"goto_step","step":"step4"}'
                   value={studioAiJson}
-                  onChange={(e) => setStudioAiJson(e.target.value)}
+                  onChange={(e) => updateScriptDraft({ command: e.target.value })}
                 />
                 <button
                   className="btn btn-primary"

@@ -4396,6 +4396,12 @@ test('41. Lập kịch bản trong tab qua đường việc chữ đã nối —
       assert.equal(action.payload.payload.scenes.length, 2);
       assert.equal(action.payload.payload.requestId, 'req-1');
       assert.equal(action.payload.payload.lockedProjectId, 'proj-1');
+      assert.equal(action.payload.payload.previewInStudio, false);
+      const studio = await hub.generateScript({ prompt: PROMPT, projectId: 'proj-2', requestId: 'req-studio', previewInStudio: true });
+      assert.equal(studio.ok, true);
+      const studioAction = events.find((e) => e.payload.channel === 'ai:action' && e.payload.payload.requestId === 'req-studio');
+      assert.equal(studioAction.payload.payload.previewInStudio, true);
+      assert.equal(studioAction.payload.payload.lockedProjectId, 'proj-2');
       const parsed = JSON.parse(res.text);
       assert.equal(parsed.scenes[0].visualPrompt, 'Cảnh 1: mở hộp ốp lưng', 'JSON hiện trong ô Kịch bản phải đúng nội dung AI trả');
     }

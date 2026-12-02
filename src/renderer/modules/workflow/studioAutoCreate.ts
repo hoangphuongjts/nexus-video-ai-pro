@@ -55,7 +55,7 @@ export function studioAutoStatus(project: Pick<ProjectData, 'scenes' | 'quickJob
   if (run.status === 'ready') return 'Đã có đủ clip. Sẵn sàng ghép và xuất.';
   const next = nextStudioAutoStep(project, run);
   switch (next.type) {
-    case 'script': return 'Chờ kịch bản AI. Hãy gửi trong cửa sổ AI và xác nhận kịch bản trong Nexus.';
+    case 'script': return 'Chờ kịch bản AI. Xem trước và xác nhận kịch bản trong Studio.';
     case 'approve': return 'Chờ duyệt ảnh từng cảnh. Duyệt xong sẽ tự xếp hàng tạo clip.';
     case 'waiting':
     case 'queue': return next.kind === 'image' ? 'Đang chuẩn bị ảnh cảnh qua Muse.' : 'Đang chuẩn bị clip qua Muse.';
