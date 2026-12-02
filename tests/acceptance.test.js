@@ -3972,11 +3972,17 @@ test('38. MuseAgentModule: chat chữ qua tài khoản agent riêng; lane video 
       assert.equal(fakeWins.length, 0, 'Chưa có tài khoản thì không được mở cửa sổ');
     }
     // 2. Chỉ định tài khoản không tồn tại thì từ chối; chỉ định lane-2 thì nhận.
+    // HỢP ĐỒNG MỚI (patch phiên agent 2/12/2026): tài khoản 'unchecked' (chưa
+    // bao giờ xác minh phiên) KHÔNG được báo sẵn sàng — trước đây getState()
+    // trả ready: true cho unchecked, đó là lỗi 1 của patch. Chat ở bước 3
+    // vẫn gửi được vì cửa sổ chưa dò được phiên (probe không có
+    // executeJavaScript trong FakeWC) thì gọi tiếp như cũ.
     assert.equal(agent.setAccount('lane-9').ok, false);
     const setRes = agent.setAccount('lane-2');
     assert.equal(setRes.ok, true);
     assert.equal(setRes.state.designatedAccountId, 'lane-2');
-    assert.equal(agent.getState().ready, true);
+    assert.equal(agent.getState().ready, false, "Tài khoản 'unchecked' chưa được xác minh phiên nên không sẵn sàng");
+    assert.match(agent.getState().reason || '', /chưa được xác minh phiên/);
     assert.equal(agent.getState().account.name, 'Tài khoản agent');
 
     // 3. Đường chat thật (giả lập preload trả lời): gửi lệnh vào đúng cửa sổ
@@ -4776,4 +4782,207 @@ test('46. Wizard nối đúng luồng có sẵn: kiểm tra server giọng, đă
   assert.ok(upd.includes('update:check'), 'AppUpdateModule phải có handler update:check');
   assert.ok(upd.includes('UPDATE_RELEASES_URL'), 'Mở link tải phải giới hạn trong releases của repo này (UPDATE_RELEASES_URL)');
   assert.ok(!upd.includes("from 'electron-updater'") && !upd.includes('autoUpdater'), 'Đợt này chưa nối electron-updater — chỉ báo + dẫn link, không tự cài');
+});
+test('47. Muse agent: tài khoản unchecked không được báo sẵn sàng; chat dò phiên thật trước khi gửi; hết phiên ghi need_login', async () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  const fakeWins = [];
+  let probeResult = { login: false, composer: true };
+  class FakeWC {
+    constructor() { this.sent = []; this.url = 'https://muse.ai/'; this.loading = false; }
+    send(ch, payload) { this.sent.push({ ch, payload }); }
+    getURL() { return this.url; }
+    isLoadingMainFrame() { return this.loading; }
+    async executeJavaScript() { return probeResult; }
+    on() {}
+  }
+  class FakeWin {
+    constructor(opts) {
+      this.opts = opts;
+      this.webContents = new FakeWC();
+      this.destroyed = false;
+      this.shown = false;
+      fakeWins.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    show() { this.shown = true; }
+    hide() { this.shown = false; }
+    focus() {}
+    destroy() { this.destroyed = true; }
+    on() {}
+    loadURL() { return Promise.resolve(); }
+  }
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: FakeWin, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/automation/MuseAgentModule.ts', 'MuseAgentSession47');
+  try {
+    const { MuseAgentModule } = require(outFile);
+    const storeData = new Map();
+    const fakeStore = {
+      get: (k) => storeData.get(k),
+      set: (k, v) => { storeData.set(k, v); return true; },
+      remove: (k) => { storeData.delete(k); return true; }
+    };
+    storeData.set('muse:accounts', [
+      { id: 'lane-1', name: 'Tài khoản 1', partition: 'persist:muse-lane-lane-1', enabled: true, maxConcurrent: 1, status: 'unchecked', todayCount: 0 },
+      { id: 'lane-2', name: 'Tài khoản agent', partition: 'persist:muse-lane-lane-2', enabled: true, maxConcurrent: 1, status: 'unchecked', todayCount: 0 }
+    ]);
+    const events = [];
+    const agent = new MuseAgentModule();
+    agent.init({
+      resolve: (k) => {
+        if (k === 'bus') return { emit: (_e, msg) => events.push(msg) };
+        if (k === 'store') return fakeStore;
+        return {};
+      },
+      register: () => {}
+    });
+    const ipcHandlers = new Map();
+    agent.registerIpc({
+      handle: (name, fn) => ipcHandlers.set(name, fn),
+      on: (name, fn) => ipcHandlers.set(`on:${name}`, fn)
+    });
+    const fire = (ev) => ipcHandlers.get('on:muse-agent:event')(null, ev);
+
+    // 47a. Tài khoản agent còn 'unchecked': KHÔNG được báo sẵn sàng.
+    assert.equal(agent.setAccount('lane-2').ok, true);
+    assert.equal(agent.getState().ready, false);
+    assert.match(agent.getState().reason || '', /chưa được xác minh phiên/);
+    assert.equal(agent.getState().lastCheckedAt, undefined, 'Chưa kiểm tra lần nào thì không có giờ kiểm tra');
+
+    // 47b. Kiểm tra phiên bằng tay: dò thấy ô soạn -> sẵn sàng + ghi giờ.
+    probeResult = { login: false, composer: true };
+    const checked = await agent.checkSession();
+    assert.equal(checked.ok, true);
+    assert.equal(checked.status, 'ready');
+    assert.equal(storeData.get('muse:accounts').find((a) => a.id === 'lane-2').status, 'ready');
+    assert.equal(agent.getState().ready, true);
+    assert.ok(agent.getState().lastCheckedAt, 'Phải ghi giờ kiểm tra lần cuối');
+
+    // 47c. Kiểm tra phiên: dò thấy ô mật khẩu -> need_login, ghi trạng thái.
+    probeResult = { login: true, composer: false };
+    const needLoginCheck = await agent.checkSession();
+    assert.equal(needLoginCheck.ok, false);
+    assert.equal(needLoginCheck.status, 'need_login');
+    assert.equal(storeData.get('muse:accounts').find((a) => a.id === 'lane-2').status, 'need_login');
+    assert.equal(agent.getState().ready, false);
+    assert.match(agent.getState().reason || '', /chưa đăng nhập/);
+
+    // 47d. Chat khi trạng thái lưu là 'ready' nhưng dò thấy trang đăng nhập:
+    // phải báo needLogin NGAY (không chờ hết timeout 5 phút) + ghi need_login.
+    storeData.get('muse:accounts').find((a) => a.id === 'lane-2').status = 'ready';
+    fakeWins[0].webContents.url = 'https://muse.ai/';
+    probeResult = { login: true, composer: false };
+    const t0 = Date.now();
+    const dead = await agent.chat('Nghiên cứu đối thủ.', { timeoutMs: 60_000 });
+    assert.ok(Date.now() - t0 < 10_000, 'Phiên chết phải báo lỗi nhanh, không chờ hết timeout');
+    assert.equal(dead.ok, false);
+    assert.equal(dead.needLogin, true);
+    assert.equal(storeData.get('muse:accounts').find((a) => a.id === 'lane-2').status, 'need_login');
+
+    // 47e. Chat khi trang đã tải xong mà không có ô soạn: báo rõ, không treo.
+    storeData.get('muse:accounts').find((a) => a.id === 'lane-2').status = 'ready';
+    probeResult = { login: false, composer: false };
+    const noComposer = await agent.chat('Nghiên cứu đối thủ.', { timeoutMs: 1000 });
+    assert.equal(noComposer.ok, false);
+    assert.equal(noComposer.timeout, undefined, 'Không được rơi vào timeout 5 phút khi đã biết không có ô soạn');
+    assert.match(noComposer.error || '', /Không thấy ô soạn/);
+
+    // 47f. Sự kiện session_lost từ preload: ghi need_login + báo changed.
+    storeData.get('muse:accounts').find((a) => a.id === 'lane-2').status = 'ready';
+    const before = events.filter((e) => e.channel === 'muse-agent:changed').length;
+    fire({ type: 'session_lost' });
+    assert.equal(storeData.get('muse:accounts').find((a) => a.id === 'lane-2').status, 'need_login');
+    assert.ok(events.filter((e) => e.channel === 'muse-agent:changed').length > before);
+    assert.equal(agent.getState().ready, false);
+
+    // 47g. IPC muse-agent:check đã đăng ký; sự kiện login_unknown báo cho giao diện.
+    assert.equal(typeof ipcHandlers.get('muse-agent:check'), 'function', 'Phải có IPC muse-agent:check cho nút "Kiểm tra phiên"');
+    const unknownBefore = events.filter((e) => e.channel === 'muse-agent:unknown').length;
+    fire({ type: 'login_unknown', detail: 'Không nhận ra màn hình.' });
+    assert.equal(events.filter((e) => e.channel === 'muse-agent:unknown').length, unknownBefore + 1);
+
+    agent.dispose();
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('48. museAgentLogin: nhận ra chữ chọn tên tiếng Việt, nút đăng nhập kiểu OAuth, và ô soạn được ưu tiên trước nút', async () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/preload/museAgentLogin.ts', 'museAgentLogin48');
+  try {
+    const lg = require(outFile);
+    const mkBtn = (label, opts = {}) => ({
+      label, ariaLabel: opts.ariaLabel || '', disabled: Boolean(opts.disabled),
+      selected: Boolean(opts.selected), clicks: 0, click() { this.clicks++; }
+    });
+    const mkDom = (over = {}) => ({
+      href: over.href || 'https://muse.ai/',
+      bodyText: over.bodyText || '',
+      hasPasswordInput: Boolean(over.hasPasswordInput),
+      buttons: over.buttons || [],
+      hasComposer: Boolean(over.hasComposer),
+      refresh() { return mkDom(over); }
+    });
+    const noSleep = async () => {};
+
+    // Chữ chọn tên tiếng Việt "Bạn muốn được gọi là gì?" phải nhận ra.
+    const vnText = 'Chào mừng! Bạn muốn được gọi là gì?';
+    assert.equal(lg.isOnboarding(mkDom({ bodyText: vnText, buttons: [mkBtn('Muse')] })), true);
+    assert.equal(lg.detectLoginScreen(mkDom({ bodyText: vnText, buttons: [mkBtn('Muse')] })), 'onboarding');
+
+    // Nút OAuth "Sign in with Google" / "Đăng nhập bằng Google" là trang đăng nhập.
+    assert.equal(lg.detectLoginScreen(mkDom({ buttons: [mkBtn('Sign in with Google')] })), 'login');
+    assert.equal(lg.detectLoginScreen(mkDom({ buttons: [mkBtn('Đăng nhập bằng Google')] })), 'login');
+    assert.equal(lg.detectLoginScreen(mkDom({ buttons: [mkBtn('Continue with Google')] })), 'login');
+
+    // Trang chính đã đăng nhập có nút "Sign up" ở chân trang nhưng CÓ ô soạn
+    // thì vẫn là 'ready', không được nhận nhầm thành trang đăng nhập.
+    assert.equal(lg.detectLoginScreen(mkDom({ hasComposer: true, buttons: [mkBtn('Sign up')] })), 'ready');
+
+    // Qua bước chọn tên với chữ tiếng Việt: chọn mặc định 'Muse' rồi Tiếp tục.
+    const muse = mkBtn('Muse');
+    const cont = mkBtn('Tiếp tục');
+    const dom = mkDom({ bodyText: vnText, buttons: [muse, cont] });
+    const res = await lg.advanceOnboarding(dom, noSleep);
+    assert.equal(res.advanced, true);
+    assert.equal(res.pickedName, 'Muse');
+    assert.equal(muse.clicks, 1);
+    assert.equal(cont.clicks, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('49. Phòng Marketing: unblockReadyTextTasks chỉ mở lại việc chữ đang Sẵn sàng + bị hoãn', () => {
+  const { outFile } = compileTsToTemp('src/shared/marketingRoom.ts', 'marketingRoom49');
+  const m = require(outFile);
+  const room = m.createEmptyRoom();
+  const now = new Date().toISOString();
+  const mkTask = (id, kind, status, blockedUntil) => ({
+    id, projectId: 'pA', projectName: 'Dự án A', roleId: 'research', kind,
+    title: `Việc ${id}`, detail: '', priority: 1, dependsOn: [], criteria: '',
+    status, source: 'system', createdAt: now, updatedAt: now, history: [],
+    blockedUntil, waitReason: blockedUntil ? 'Thiếu nhà cung cấp chữ.' : undefined
+  });
+  room.tasks = [
+    mkTask('t-text-blocked', 'manager-reply', 'ready', new Date(Date.now() + 60_000).toISOString()),
+    mkTask('t-text-free', 'research', 'ready', undefined),
+    mkTask('t-img-blocked', 'image', 'ready', new Date(Date.now() + 60_000).toISOString()),
+    mkTask('t-text-running', 'brief', 'running', new Date(Date.now() + 60_000).toISOString())
+  ];
+  const opened = m.unblockReadyTextTasks(room);
+  const blocked = opened.tasks.find((t) => t.id === 't-text-blocked');
+  assert.equal(blocked.blockedUntil, undefined, 'Việc chữ bị hoãn phải được mở lại');
+  assert.equal(blocked.waitReason, undefined);
+  assert.ok(blocked.history.some((h) => h.note.includes('sẵn sàng trở lại')));
+  assert.equal(opened.tasks.find((t) => t.id === 't-img-blocked').blockedUntil !== undefined, true, 'Việc media không bị chạm tới');
+  assert.equal(opened.tasks.find((t) => t.id === 't-text-running').blockedUntil !== undefined, true, 'Việc đang chạy không bị chạm tới');
+  assert.equal(opened.tasks.find((t) => t.id === 't-text-free').blockedUntil, undefined);
+  assert.equal(m.unblockReadyTextTasks(opened), opened, 'Gọi lần hai khi không còn việc hoãn thì trả đúng room cũ');
 });

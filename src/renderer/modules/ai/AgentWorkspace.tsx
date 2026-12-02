@@ -42,7 +42,8 @@ import {
   setTaskWaitingApproval,
   taskGroups,
   type CampaignPlanInput,
-  type MarketingTask
+  type MarketingTask,
+  unblockReadyTextTasks
 } from '../../../shared/marketingRoom';
 import {
   applyManualText,
@@ -213,13 +214,14 @@ export default function AgentWorkspace() {
   const [returnReason, setReturnReason] = useState('');
   const [museReady, setMuseReady] = useState<{ ready: boolean; reason?: string }>({ ready: false });
   const [agentProvider, setAgentProvider] = useState<{ ready: boolean; reason?: string }>({ ready: false });
-  const [agentMuse, setAgentMuse] = useState<{ ready: boolean; reason?: string; accountName?: string; designatedAccountId?: string }>({ ready: false });
+  const [agentMuse, setAgentMuse] = useState<{ ready: boolean; reason?: string; accountName?: string; designatedAccountId?: string; lastCheckedAt?: string }>({ ready: false });
   const [providerPref, setProviderPref] = useState<AgentProviderPreference>('auto');
   const [museAccounts, setMuseAccounts] = useState<Array<{ id: string; name: string; status: string; enabled: boolean; isAgentAccount?: boolean }>>([]);
   const [hasMetrics, setHasMetrics] = useState(false);
   // Hộp thoại mở từ ngoài khung chat (khung chat chỉ giữ hội thoại + ô nhập).
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [campaignOpen, setCampaignOpen] = useState(false);
+  const [dispatchTick, setDispatchTick] = useState(0);
   const [lines, setLines] = useState<Array<{ id: string; x1: number; y1: number; x2: number; y2: number; label: string; taskId: string }>>([]);
 
   // Form giao chiến dịch
@@ -336,7 +338,7 @@ export default function AgentWorkspace() {
     void run();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projects, marketingRoom]);
+  }, [projects, marketingRoom, dispatchTick]);
 
   // --- Trạng thái năng lực: 2 nhà cung cấp chữ (Muse agent + OpenAI) + tài khoản Muse video + số liệu ---
   const refreshCapabilities = useCallback(async () => {
@@ -372,6 +374,10 @@ export default function AgentWorkspace() {
     const unsubLoginReady = api?.museAgent?.onLoginReady?.(() => {
       if (live.current) setNotice('Đã đăng nhập tài khoản Muse cho agent — cửa sổ đã tự ẩn như Vanzo.');
       void refreshCapabilities();
+      // Phiên agent vừa xác minh sống: mở lại các việc chữ đang bị hoãn
+      // vì thiếu nhà cung cấp, rồi giao lại ngay thay vì đợi anh nhắn tiếp.
+      updateMarketingRoom((r) => unblockReadyTextTasks(r));
+      setDispatchTick((t) => t + 1);
     });
     const unsubOnboarding = api?.museAgent?.onOnboarding?.((p: any) => {
       if (!live.current) return;
@@ -379,7 +385,10 @@ export default function AgentWorkspace() {
         ? 'Muse hiện bước chọn tên lần đầu — đã tự chọn tên để tiếp tục; cửa sổ sẽ tự ẩn khi vào màn hình chính.'
         : 'Muse hiện bước chọn tên lần đầu nhưng chưa tự qua được — chọn một tên trong cửa sổ agent, cửa sổ sẽ tự ẩn sau khi đăng nhập xong.');
     });
-    return () => { stop = true; unsub?.(); unsubAgent?.(); unsubManual?.(); unsubLoginReady?.(); unsubOnboarding?.(); };
+    const unsubUnknown = api?.museAgent?.onUnknown?.(() => {
+      if (live.current) setNotice('Muse hiện màn hình không nhận ra sau khi đăng nhập — mở cửa sổ agent kiểm tra tay, hoặc bấm "Kiểm tra phiên" trong Cài đặt.');
+    });
+    return () => { stop = true; unsub?.(); unsubAgent?.(); unsubManual?.(); unsubLoginReady?.(); unsubOnboarding?.(); unsubUnknown?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
@@ -528,6 +537,22 @@ export default function AgentWorkspace() {
     void refreshCapabilities();
   }
 
+  async function checkAgentSession() {
+    const res = await api?.museAgent?.check?.();
+    if (!res) {
+      setNotice('Phiên bản app chưa có kiểm tra phiên cho agent — cập nhật app rồi thử lại.');
+      return;
+    }
+    if (res.ok) {
+      setNotice('Đã xác minh phiên Muse cho agent — sẵn sàng nhận việc chữ.');
+      updateMarketingRoom((r) => unblockReadyTextTasks(r));
+      setDispatchTick((t) => t + 1);
+    } else {
+      setNotice(res.error || 'Chưa xác minh được phiên Muse cho agent.');
+    }
+    void refreshCapabilities();
+  }
+
   async function changeDesignation(id: string) {
     const res = id
       ? await api?.museAgent?.setAccount?.(id)
@@ -587,7 +612,7 @@ export default function AgentWorkspace() {
 
   // Chấm trạng thái nhỏ trong khung chat: chỉ báo nhanh nhà cung cấp chữ,
   // chi tiết nằm trong hộp thoại Cài đặt (nút ⚙ ở đầu khung chat).
-  const providerDotReady = agentProvider.ready;
+  const providerDotReady = agentMuse.ready || agentProvider.ready;
   const providerDotLabel = agentMuse.ready
     ? 'Việc chữ sẵn sàng — tài khoản Muse cho agent đã đăng nhập.'
     : agentProvider.ready
@@ -892,6 +917,10 @@ export default function AgentWorkspace() {
             <div className="row" style={{ flexWrap: 'wrap' }}>
               <button className="btn" onClick={() => { void addAgentAccount(); }}>Thêm tài khoản Muse cho agent</button>
               <button className="btn" disabled={!agentMuse.designatedAccountId} onClick={() => { void openAgentLogin(); }}>Mở cửa sổ đăng nhập</button>
+            </div>
+            <p>{agentMuse.lastCheckedAt ? `Kiểm tra phiên lần cuối: ${new Date(agentMuse.lastCheckedAt).toLocaleString('vi-VN')}.` : 'Chưa kiểm tra phiên lần nào — bấm "Kiểm tra phiên" để xác minh.'}</p>
+            <div className="row" style={{ flexWrap: 'wrap' }}>
+              <button className="btn" disabled={!agentMuse.designatedAccountId} onClick={() => { void checkAgentSession(); }}>Kiểm tra phiên</button>
             </div>
             <label>Đổi tài khoản cho agent
               <select className="input" aria-label="Tài khoản Muse cho agent" value={agentMuse.designatedAccountId || ''} onChange={(e) => { void changeDesignation(e.target.value); }}>

@@ -24,10 +24,14 @@
 // - TỰ ẨN SAU KHI ĐĂNG NHẬP (chuẩn Vanzo, yêu cầu cứng của anh 2/12/2026):
 //   cửa sổ đăng nhập tự ẩn ngay khi đăng nhập thành công, không để người
 //   dùng phải đóng tay. Preload canh trang: thấy màn hình chính của Muse
-//   (ô soạn) sau khi đã thấy trang đăng nhập/onboarding thì báo
-//   'login_ready'; main ẩn cửa sổ, đánh dấu tài khoản sẵn sàng và báo cho
-//   giao diện. Nếu Muse hiện bước onboarding lần đầu (chọn tên Arlo /
-//   Pepper / Muse), preload tự qua bằng `advanceOnboarding`
+//   (ô soạn) thì báo 'login_ready' — kể cả khi cửa sổ mở thẳng vào trang
+//   chính mà không qua trang đăng nhập (đã đăng nhập từ trước); main ẩn
+//   cửa sổ, đánh dấu tài khoản sẵn sàng và báo cho giao diện. Nếu cửa sổ
+//   hiện lại trang đăng nhập sau khi đã vào màn hình chính thì preload báo
+//   'session_lost' để main ghi phiên đã hết; màn hình không nhận ra thì
+//   báo 'login_unknown' để giao diện nhắc anh kiểm tra tay.
+//   Nếu Muse hiện bước onboarding lần đầu (chọn tên Arlo / Pepper / Muse),
+//   preload tự qua bằng `advanceOnboarding`
 //   (museAgentLogin.ts): chưa chọn tên thì chọn tên mặc định 'Muse' rồi
 //   bấm Tiếp tục; ĐÃ chọn tên nhưng màn hình vẫn kẹt (anh gặp 2/12/2026
 //   13:55 — bấm chọn tên rồi mà màn hình không biến mất) thì KHÔNG chọn
@@ -84,6 +88,9 @@ export interface AgentMuseState {
   busy: boolean;
   ready: boolean;
   reason?: string;
+  /** Lần cuối phiên được xác minh thật (đăng nhập xong / kiểm tra phiên /
+   * dò trước khi gửi). undefined = chưa kiểm tra lần nào. */
+  lastCheckedAt?: string;
 }
 
 interface PendingChat {
@@ -119,6 +126,7 @@ export class MuseAgentModule implements AppModule {
 
   registerIpc(ipcMain: IpcMain): void {
     ipcMain.handle('muse-agent:state', () => this.getState());
+    ipcMain.handle('muse-agent:check', () => this.checkSession());
     ipcMain.handle('muse-agent:setAccount', (_e, id: string) => this.setAccount(id));
     ipcMain.handle('muse-agent:clearAccount', () => this.clearAccount());
     ipcMain.handle('muse-agent:ensure', () => this.ensureAndShow());
@@ -154,11 +162,13 @@ export class MuseAgentModule implements AppModule {
   getState(): AgentMuseState {
     const account = this.designatedAccount();
     const windowOpen = Boolean(this.win && !this.win.isDestroyed());
+    const lastCheckedAt = this.lastCheckedAt();
     if (!account) {
       return {
         designatedAccountId: undefined, account: null, windowOpen,
         busy: Boolean(this.pending), ready: false,
-        reason: 'Chưa chọn tài khoản Muse cho agent — mở mục "Tài khoản Muse chạy agent" để chọn và đăng nhập.'
+        reason: 'Chưa chọn tài khoản Muse cho agent — mở mục "Tài khoản Muse chạy agent" để chọn và đăng nhập.',
+        lastCheckedAt
       };
     }
     if (!account.enabled || BLOCKED_STATUSES.has(account.status)) {
@@ -168,13 +178,24 @@ export class MuseAgentModule implements AppModule {
         windowOpen, busy: Boolean(this.pending), ready: false,
         reason: account.status === 'need_login'
           ? `Tài khoản Muse cho agent (${account.name}) chưa đăng nhập — mở cửa sổ agent và đăng nhập.`
-          : `Tài khoản Muse cho agent (${account.name}) chưa sẵn sàng (${account.status}) — kiểm tra trong ngăn Muse.`
+          : `Tài khoản Muse cho agent (${account.name}) chưa sẵn sàng (${account.status}) — kiểm tra trong ngăn Muse.`,
+        lastCheckedAt
+      };
+    }
+    if (account.status === 'unchecked') {
+      return {
+        designatedAccountId: account.id,
+        account: { id: account.id, name: account.name, status: account.status, enabled: account.enabled },
+        windowOpen, busy: Boolean(this.pending), ready: false,
+        reason: `Tài khoản Muse cho agent (${account.name}) chưa được xác minh phiên đăng nhập — mở cửa sổ agent để đăng nhập rồi bấm "Kiểm tra phiên" trong Cài đặt.`,
+        lastCheckedAt
       };
     }
     return {
       designatedAccountId: account.id,
       account: { id: account.id, name: account.name, status: account.status, enabled: account.enabled },
-      windowOpen, busy: Boolean(this.pending), ready: true
+      windowOpen, busy: Boolean(this.pending), ready: true,
+      lastCheckedAt
     };
   }
 
@@ -280,6 +301,7 @@ export class MuseAgentModule implements AppModule {
    * (bộ nhớ lane + ConfigStore + sự kiện đổi tài khoản) để trạng thái sẵn
    * sàng hiện đúng ở mọi nơi; không có lane thì ghi thẳng ConfigStore. */
   private markAccountReady() {
+    this.touchChecked();
     const account = this.designatedAccount();
     if (!account) return;
     try {
@@ -290,6 +312,118 @@ export class MuseAgentModule implements AppModule {
       const list = this.readAccounts().map((a) => (a.id === account.id ? { ...a, status: 'ready' as const, lastError: '' } : a));
       if (typeof this.store?.set === 'function') this.store.set('muse:accounts', list);
     } catch { /* bỏ qua */ }
+  }
+
+  /** Giờ xác minh phiên lần cuối (lưu ConfigStore để dialog hiện "kiểm tra
+   * lúc nào", kể cả sau khi mở lại app). */
+  private lastCheckedAt(): string | undefined {
+    try {
+      const v = this.store?.get<string>('muse:agentLastCheckedAt');
+      return typeof v === 'string' && v ? v : undefined;
+    } catch { return undefined; }
+  }
+
+  private touchChecked(): void {
+    try { this.store?.set('muse:agentLastCheckedAt', new Date().toISOString()); } catch { /* bỏ qua */ }
+  }
+
+  /** Đánh dấu tài khoản agent đã hết phiên (phát hiện lúc gửi việc chữ
+   * hoặc khi cửa sổ agent hiện lại trang đăng nhập): đồng bộ qua lane
+   * module như markAccountReady, để dialog Cài đặt hiện đúng
+   * "Cần đăng nhập" thay vì giữ "sẵn sàng" cũ. */
+  private markAccountNeedsLogin(error?: string) {
+    const account = this.designatedAccount();
+    if (!account) return;
+    this.touchChecked();
+    try {
+      const res = this.laneModule?.updateAccount?.(account.id, { status: 'need_login' as const, lastError: error || 'Phiên Muse cho agent đã hết — đăng nhập lại.' });
+      if (res && res.ok !== false) return;
+    } catch { /* rơi xuống ghi thẳng store */ }
+    try {
+      const list = this.readAccounts().map((a) => (a.id === account.id ? { ...a, status: 'need_login' as const, lastError: error || 'Phiên Muse cho agent đã hết — đăng nhập lại.' } : a));
+      if (typeof this.store?.set === 'function') this.store.set('muse:accounts', list);
+    } catch { /* bỏ qua */ }
+  }
+
+  /** Dò phiên thật trên cửa sổ agent (cùng mẫu visible() như
+   * probeAccountWindow của lane): trả { login } khi thấy ô mật khẩu,
+   * { composer } khi thấy ô soạn. Trang đang tải hoặc dò lỗi thì trả
+   * { checked: false } — gọi tiếp như cũ, không chặn việc vì lỗi dò. */
+  private async probeAgentSession(): Promise<{ login: boolean; composer: boolean; checked: boolean }> {
+    const notChecked = { login: false, composer: false, checked: false };
+    try {
+      const win = this.win;
+      if (!win || win.isDestroyed()) return notChecked;
+      const wc: any = win.webContents;
+      if (!wc || typeof wc.getURL !== 'function') return notChecked;
+      if (typeof wc.isLoadingMainFrame === 'function' && wc.isLoadingMainFrame()) return notChecked;
+      if (typeof wc.executeJavaScript !== 'function') return notChecked;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const probe = await Promise.race([
+          wc.executeJavaScript(`(() => {
+            const visible = (selector) => Array.from(document.querySelectorAll(selector)).some(
+              (element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible'
+            );
+            return {
+              login: visible('input[type="password"]'),
+              composer: visible('textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"]')
+            };
+          })()`) as Promise<{ login: boolean; composer: boolean }>,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('Cửa sổ Muse agent không phản hồi khi kiểm tra phiên.')), 5000);
+          })
+        ]);
+        return { login: Boolean(probe?.login), composer: Boolean(probe?.composer), checked: true };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch {
+      return notChecked;
+    }
+  }
+
+  /** Kiểm tra phiên agent theo yêu cầu (nút "Kiểm tra phiên" trong Cài
+   * đặt): mở cửa sổ ẩn, dò thật rồi ghi trạng thái vào hồ sơ tài khoản
+   * (ready / need_login / error) để dialog hiện đúng, không còn
+   * "unchecked mà vẫn sẵn sàng". */
+  async checkSession(): Promise<{ ok: boolean; status?: string; error?: string }> {
+    const account = this.designatedAccount();
+    if (!account) {
+      return { ok: false, error: 'Chưa chọn tài khoản Muse cho agent — mở mục "Tài khoản Muse chạy agent" để chọn và đăng nhập.' };
+    }
+    if (!account.enabled) {
+      return { ok: false, status: 'paused', error: `Tài khoản Muse cho agent (${account.name}) đang tạm dừng — bật lại trong ngăn Muse rồi kiểm tra lại.` };
+    }
+    const ensured = await this.ensure();
+    if (!ensured.ok || !this.win || this.win.isDestroyed()) {
+      this.touchChecked();
+      return { ok: false, status: 'error', error: ensured.error || 'Không mở được cửa sổ Muse cho agent.' };
+    }
+    const url = this.win.webContents.getURL() || '';
+    if (LOGIN_URL_RE.test(url)) {
+      this.markAccountNeedsLogin('Cần đăng nhập tài khoản Muse cho agent.');
+      this.emitToRenderer('muse-agent:changed', this.getState());
+      return { ok: false, status: 'need_login', error: 'Tài khoản Muse cho agent chưa đăng nhập — mở cửa sổ agent và đăng nhập.' };
+    }
+    const probe = await this.probeAgentSession();
+    if (probe.login) {
+      this.markAccountNeedsLogin('Cần đăng nhập tài khoản Muse cho agent.');
+      this.emitToRenderer('muse-agent:changed', this.getState());
+      return { ok: false, status: 'need_login', error: 'Tài khoản Muse cho agent chưa đăng nhập — mở cửa sổ agent và đăng nhập.' };
+    }
+    if (!probe.checked) {
+      this.touchChecked();
+      return { ok: false, status: 'error', error: 'Không dò được phiên Muse cho agent (trang đang tải hoặc cửa sổ không phản hồi) — thử lại sau vài giây.' };
+    }
+    if (!probe.composer) {
+      this.touchChecked();
+      return { ok: false, status: 'error', error: 'Không thấy ô soạn Muse trong cửa sổ agent — mở cửa sổ agent kiểm tra trang rồi bấm kiểm tra lại.' };
+    }
+    this.markAccountReady();
+    this.touchChecked();
+    this.emitToRenderer('muse-agent:changed', this.getState());
+    return { ok: true, status: 'ready' };
   }
 
   private cancelPending(reason: string) {
@@ -335,6 +469,23 @@ export class MuseAgentModule implements AppModule {
       this.win.focus();
       return { ok: false, needLogin: true, error: 'Tài khoản Muse cho agent chưa đăng nhập — cửa sổ agent đã mở, anh đăng nhập rồi giao lại việc. Cửa sổ sẽ tự ẩn khi đăng nhập xong.' };
     }
+    // Kiểm tra thật phiên trên cửa sổ agent trước khi gửi (tránh chờ 5
+    // phút trên trang đã đăng xuất): thấy ô đăng nhập thì báo chưa đăng
+    // nhập ngay và ghi trạng thái need_login để dialog hiện đúng; không
+    // thấy ô soạn thì báo rõ, không gửi prompt vào trang trống.
+    const probe = await this.probeAgentSession();
+    if (probe.login) {
+      this.markAccountNeedsLogin('Tài khoản Muse cho agent chưa đăng nhập — mở cửa sổ agent và đăng nhập rồi giao lại việc.');
+      return { ok: false, needLogin: true, error: `Tài khoản Muse cho agent (${account.name}) chưa đăng nhập — mở cửa sổ agent và đăng nhập rồi giao lại việc. Cửa sổ sẽ tự ẩn khi đăng nhập xong.` };
+    }
+    if (probe.checked && !probe.composer) {
+      return { ok: false, error: 'Không thấy ô soạn Muse trong cửa sổ agent — tài khoản có thể đã đăng xuất hoặc trang chưa tải xong. Mở cửa sổ agent kiểm tra rồi giao lại việc.' };
+    }
+    if (probe.composer && account.status !== 'ready') {
+      // Phiên đang sống thật (ô soạn hiện) dù trạng thái lưu chưa phải
+      // ready — tự chữa trạng thái để dialog hiện đúng.
+      this.markAccountReady();
+    }
     const requestId = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const timeoutMs = typeof opts?.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : this.chatTimeoutMs;
     return await new Promise<AgentMuseChatResult>((resolve) => {
@@ -366,6 +517,21 @@ export class MuseAgentModule implements AppModule {
   private onPreloadEvent(ev: any): void {
     if (!ev || typeof ev.type !== 'string') return;
     // --- Sự kiện đăng nhập (không gắn với câu hỏi đang chờ) ---
+    if (ev.type === 'session_lost') {
+      // Cửa sổ agent vừa hiện lại trang đăng nhập sau khi đã vào màn
+      // hình chính: phiên đã rớt — ghi need_login để dialog hiện đúng.
+      this.markAccountNeedsLogin('Phiên Muse cho agent đã hết — đăng nhập lại trong cửa sổ agent.');
+      this.emitToRenderer('muse-agent:changed', this.getState());
+      return;
+    }
+    if (ev.type === 'login_unknown') {
+      // Đăng nhập xong nhưng không nhận ra màn hình chính: báo rõ để
+      // người dùng kiểm tra tay, không im lặng.
+      this.emitToRenderer('muse-agent:unknown', {
+        detail: typeof ev.detail === 'string' ? ev.detail : ''
+      });
+      return;
+    }
     if (ev.type === 'login_ready') {
       // Đăng nhập xong: đánh dấu tài khoản sẵn sàng ở mọi nơi.
       this.markAccountReady();

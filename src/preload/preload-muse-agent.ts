@@ -182,9 +182,12 @@ ipcRenderer.on('muse-agent:command', (_event, req) => {
 // ---------------------------------------------------------------------------
 // Canh đăng nhập để TỰ ẨN cửa sổ (chuẩn Vanzo, yêu cầu cứng 2/12/2026).
 //
-// - Thấy trang đăng nhập/onboarding rồi sau đó thấy màn hình chính của Muse
-//   (ô soạn) thì báo 'login_ready' — main tự ẩn cửa sổ, không để người
-//   dùng phải đóng tay.
+// - Thấy màn hình chính của Muse (ô soạn) thì báo 'login_ready' — kể cả
+//   khi cửa sổ mở thẳng vào trang chính mà không qua trang đăng nhập
+//   (đã đăng nhập từ trước); main tự ẩn cửa sổ, không để người dùng phải
+//   đóng tay. Vào lại trang đăng nhập sau khi đã vào màn hình chính thì
+//   báo 'session_lost' (phiên rớt); màn hình không nhận ra sau ~15 giây
+//   thì báo 'login_unknown' để giao diện nhắc anh kiểm tra tay.
 // - Thấy bước onboarding lần đầu (chọn tên Arlo / Pepper / Muse) thì tự
 //   qua bằng `advanceOnboarding` (xem museAgentLogin.ts): chưa chọn tên
 //   thì chọn tên mặc định 'Muse' rồi bấm Tiếp tục; ĐÃ chọn tên nhưng màn
@@ -203,6 +206,14 @@ import { advanceOnboarding, detectLoginScreen, type LoginDom } from './museAgent
 let loginSeen = false;
 let loginReadySent = false;
 let lastOnboardingAttemptAt = 0;
+// Phiên đã vào màn hình chính rồi lại hiện trang đăng nhập = phiên rớt.
+let wasReady = false;
+let loginStreak = 0;
+let sessionLostSent = false;
+// Màn hình không nhận ra (vd: chọn tên kiểu mới, trang trung gian): báo rõ
+// sau 10 lần thăm dò (~15 giây), không im lặng.
+let unknownStreak = 0;
+let unknownSent = false;
 
 function buildLoginDom(): LoginDom {
   const dom: LoginDom = {
@@ -230,13 +241,25 @@ function watchLogin() {
     try {
       const dom = buildLoginDom();
       const screen = detectLoginScreen(dom);
+      const onMuseOrigin = dom.href.startsWith('https://muse.ai');
       if (screen === 'login') {
         loginSeen = true;
         loginReadySent = false;
+        unknownStreak = 0;
+        unknownSent = false;
+        if (wasReady) {
+          loginStreak += 1;
+          if (loginStreak >= 2 && !sessionLostSent) {
+            sessionLostSent = true;
+            ipcRenderer.send('muse-agent:event', { type: 'session_lost' });
+          }
+        }
         return;
       }
       if (screen === 'onboarding') {
         loginSeen = true;
+        unknownStreak = 0;
+        unknownSent = false;
         // Chỉ thử tự qua tối đa 1 lần/10 giây để không bấm liên tục.
         if (Date.now() - lastOnboardingAttemptAt > 10000) {
           lastOnboardingAttemptAt = Date.now();
@@ -254,10 +277,37 @@ function watchLogin() {
         }
         return;
       }
-      if (screen === 'ready' && loginSeen && !loginReadySent) {
-        loginReadySent = true;
-        loginSeen = false;
-        ipcRenderer.send('muse-agent:event', { type: 'login_ready' });
+      if (screen === 'ready') {
+        wasReady = true;
+        loginStreak = 0;
+        sessionLostSent = false;
+        unknownStreak = 0;
+        unknownSent = false;
+        if (!loginReadySent) {
+          // Vào được màn hình chính là phiên đang sống — kể cả khi cửa
+          // sổ mở thẳng vào trang chính mà không qua trang đăng nhập
+          // (đã đăng nhập từ trước): báo login_ready để main đánh dấu
+          // sẵn sàng và tự ẩn cửa sổ nếu đang canh đăng nhập. Việc tự
+          // ẩn vẫn do main quyết (chỉ khi loginWatch bật) nên không sợ
+          // ẩn nhầm cửa sổ mở để xem.
+          loginReadySent = true;
+          loginSeen = false;
+          ipcRenderer.send('muse-agent:event', { type: 'login_ready' });
+        }
+        return;
+      }
+      // Màn hình khác (không nhận ra): chỉ báo khi đang ở muse.ai.
+      if (onMuseOrigin) {
+        unknownStreak += 1;
+        if (unknownStreak >= 10 && !unknownSent) {
+          unknownSent = true;
+          ipcRenderer.send('muse-agent:event', {
+            type: 'login_unknown',
+            detail: loginSeen
+              ? 'Muse hiện màn hình không nhận ra sau khi đăng nhập — kiểm tra tay trong cửa sổ agent.'
+              : 'Không nhận ra màn hình Muse trong cửa sổ agent — mở cửa sổ kiểm tra rồi đăng nhập tay.'
+          });
+        }
       }
     } catch {
       // Watcher không được làm hỏng luồng chính.

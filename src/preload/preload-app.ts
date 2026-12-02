@@ -114,10 +114,12 @@ contextBridge.exposeInMainWorld('api', {
     hide: () => ipcRenderer.invoke('muse-agent:hide'),
     chat: (prompt: string, opts?: unknown) => ipcRenderer.invoke('muse-agent:chat', prompt, opts),
     cancel: () => ipcRenderer.invoke('muse-agent:cancel'),
+    check: () => ipcRenderer.invoke('muse-agent:check'),
     onChanged: (cb: (p: any) => void) => subscribe('muse-agent:changed', cb),
     onManual: (cb: (p: any) => void) => subscribe('muse-agent:manual', cb),
     onLoginReady: (cb: (p: any) => void) => subscribe('muse-agent:loginReady', cb),
-    onOnboarding: (cb: (p: any) => void) => subscribe('muse-agent:onboarding', cb)
+    onOnboarding: (cb: (p: any) => void) => subscribe('muse-agent:onboarding', cb),
+    onUnknown: (cb: (p: any) => void) => subscribe('muse-agent:unknown', cb)
   },
   ttsProviders: () => ipcRenderer.invoke('tts:providers'),
   ttsStatus: () => ipcRenderer.invoke('tts:status'),

@@ -155,6 +155,32 @@ export interface MarketingRoomState {
   updatedAt: string;
 }
 
+/** Các loại việc chạy bằng chữ qua nhà cung cấp của tab AI Agent (không
+ * qua lane video) — dùng để mở lại khi phiên agent vừa xác minh sống. */
+export const MARKETING_TEXT_KINDS: MarketingTaskKind[] = [
+  'plan', 'manager-reply', 'research', 'brief', 'copy', 'script',
+  'creative-review', 'campaign-track', 'channel-draft', 'analytics'
+];
+
+/** Mở lại các việc chữ đang Sẵn sàng nhưng bị hoãn (blockedUntil) — gọi
+ * khi một nhà cung cấp chữ vừa sẵn sàng trở lại (đăng nhập agent xong,
+ * kiểm tra phiên đạt). Việc media và việc đang chạy không bị chạm tới. */
+export function unblockReadyTextTasks(room: MarketingRoomState): MarketingRoomState {
+  let changed = false;
+  const tasks = room.tasks.map((t) => {
+    if (t.status !== 'ready' || !t.blockedUntil || !MARKETING_TEXT_KINDS.includes(t.kind)) return t;
+    changed = true;
+    return {
+      ...t,
+      blockedUntil: undefined,
+      waitReason: undefined,
+      history: [...t.history, { at: stamp(), note: 'Nhà cung cấp chữ đã sẵn sàng trở lại — mở lại để giao ngay' }]
+    };
+  });
+  if (!changed) return room;
+  return { ...room, tasks, updatedAt: stamp() };
+}
+
 export function createEmptyRoom(): MarketingRoomState {
   return {
     tasks: [],

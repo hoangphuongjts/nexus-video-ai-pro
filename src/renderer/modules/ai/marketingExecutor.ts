@@ -134,14 +134,14 @@ export async function getProviderPreference(api: any): Promise<AgentProviderPref
 }
 
 /** Tài khoản Muse RIÊNG cho agent đã chọn và sẵn sàng chưa. */
-export async function checkAgentMuse(api: any): Promise<{ ready: boolean; reason?: string; accountName?: string }> {
+export async function checkAgentMuse(api: any): Promise<{ ready: boolean; reason?: string; accountName?: string; lastCheckedAt?: string }> {
   try {
     const state = await api?.museAgent?.getState?.();
     if (!state) {
       return { ready: false, reason: 'Phiên bản app chưa có đường Muse cho agent — cập nhật app rồi giao lại việc.' };
     }
-    if (state.ready) return { ready: true, accountName: state.account?.name };
-    return { ready: false, reason: state.reason || 'Tài khoản Muse cho agent chưa sẵn sàng.', accountName: state.account?.name };
+    if (state.ready) return { ready: true, accountName: state.account?.name, lastCheckedAt: state.lastCheckedAt };
+    return { ready: false, reason: state.reason || 'Tài khoản Muse cho agent chưa sẵn sàng.', accountName: state.account?.name, lastCheckedAt: state.lastCheckedAt };
   } catch (err: any) {
     return { ready: false, reason: `Không kiểm tra được tài khoản Muse cho agent: ${err?.message || 'lỗi không rõ'}` };
   }

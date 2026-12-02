@@ -33,9 +33,9 @@ export interface LoginDom {
 export type LoginScreen = 'login' | 'onboarding' | 'ready' | 'other';
 
 const NAME_RE = /^(Arlo|Pepper|Muse)$/i;
-const ONBOARDING_TEXT_RE = /chọn tên|what should (we|i) call you|pick (a|your) name|choose (a|your) name|tên (hiển thị|gọi)|gọi bạn là gì/i;
+const ONBOARDING_TEXT_RE = /chọn tên|gọi là gì|tên của bạn|bạn tên là|tên bạn là|tên (hiển thị|gọi)|display name|your name|what should (we|i) call you|pick (a|your) name|choose (a|your) name|what.*name/i;
 const LOGIN_URL_RE = /login|signin|auth|accounts\.google/i;
-const LOGIN_BUTTON_RE = /^(đăng nhập|sign in|log in)$/i;
+const LOGIN_BUTTON_RE = /(đăng nhập|sign in|log in|continue with|tiếp tục với|đăng nhập bằng|sign up|đăng ký)/i;
 const SKIP_RE = /(bỏ qua|skip)/i;
 const CONTINUE_WORD_RE = /(tiếp tục|continue|bắt đầu|get started|next|tiếp theo|xác nhận|confirm|done|xong|lưu|save|let'?s go|start|vào|enter)/i;
 const ARROW_ONLY_RE = /^[→›»➜▶←↩]+$/;
@@ -52,9 +52,9 @@ export function isOnboarding(dom: LoginDom): boolean {
 export function detectLoginScreen(dom: LoginDom): LoginScreen {
   if (LOGIN_URL_RE.test(dom.href)) return 'login';
   if (dom.hasPasswordInput) return 'login';
-  if (dom.buttons.some((b) => LOGIN_BUTTON_RE.test(b.label))) return 'login';
   if (isOnboarding(dom)) return 'onboarding';
   if (dom.hasComposer) return 'ready';
+  if (dom.buttons.some((b) => LOGIN_BUTTON_RE.test(b.label))) return 'login';
   return 'other';
 }
 
