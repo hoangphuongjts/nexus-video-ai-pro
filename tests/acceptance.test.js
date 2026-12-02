@@ -824,6 +824,7 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
       { jobId: 'second-pinned', projectId: 'proj-Q', preferredAccountId: 'lane-2', prompt: 'B' },
       { jobId: 'later-auto', projectId: 'proj-Q', prompt: 'C' }
     ]);
+    assert.equal(mod.getAccountsState().waitingJobs.find(({ jobId }) => jobId === 'second-pinned').reason, 'Chờ suất chạy chung');
     mod.cancelJob('first-pinned');
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(mod.activeTaskByLane.get('lane-2').jobId, 'second-pinned');
@@ -852,6 +853,10 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
     ]);
     assert.equal(mod.activeTaskByLane.get('lane-1').jobId, 'next-auto');
     assert.equal(mod.batchQueue[0].jobId, 'offline-pinned');
+    assert.match(mod.getAccountsState().waitingJobs[0].reason, /hết lượt/);
+    mod.updateAccount('lane-2', { status: 'ready' });
+    mod.updateAccount('lane-2', { status: 'need_login' });
+    assert.match(mod.getAccountsState().waitingJobs[0].reason, /cần đăng nhập/);
     mod.cancelJob('offline-pinned');
     mod.cancelJob('next-auto');
     mod.updateAccount('lane-2', { status: 'ready' });

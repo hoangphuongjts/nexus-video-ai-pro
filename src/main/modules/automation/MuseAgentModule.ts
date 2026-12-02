@@ -105,7 +105,7 @@ export class MuseAgentModule implements AppModule {
   private loginWatch = false;
   /** Module lane (để đánh dấu tài khoản sẵn sàng sau khi đăng nhập xong
    * cho đồng bộ cả bộ nhớ lane + ConfigStore + giao diện). */
-  private laneModule?: { updateAccount?: (id: string, patch: any) => any };
+  private laneModule?: { updateAccount?: (id: string, patch: any) => any; refreshAfterAgentAccountChange?: () => void };
   /** Test có thể hạ xuống để kiểm tra timeout mà không chờ 5 phút. */
   chatTimeoutMs = AGENT_CHAT_TIMEOUT_MS;
 
@@ -185,7 +185,7 @@ export class MuseAgentModule implements AppModule {
     // Hủy câu hỏi đang chờ (nếu có) vì tài khoản phục vụ đã đổi.
     this.cancelPending('Đã đổi tài khoản Muse cho agent.');
     this.emitToRenderer('muse-agent:changed', this.getState());
-    this.emitToRenderer('muse:accountsChanged', { agentAccountId: id });
+    this.laneModule?.refreshAfterAgentAccountChange?.();
     return { ok: true, state: this.getState() };
   }
 
@@ -194,7 +194,7 @@ export class MuseAgentModule implements AppModule {
     else if (typeof this.store?.set === 'function') this.store.set(AGENT_ACCOUNT_KEY, undefined);
     this.cancelPending('Đã gỡ tài khoản Muse cho agent.');
     this.emitToRenderer('muse-agent:changed', this.getState());
-    this.emitToRenderer('muse:accountsChanged', { agentAccountId: undefined });
+    this.laneModule?.refreshAfterAgentAccountChange?.();
     return { ok: true, state: this.getState() };
   }
 

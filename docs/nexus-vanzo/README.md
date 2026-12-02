@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Lý do chờ của từng việc Muse.** Studio và Làm nhanh hiển thị lý do theo trạng thái hàng đợi hiện tại. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Phân việc Muse tự động.** Ưu tiên việc cũ nhất có tài khoản phù hợp và luân phiên giữa các tài khoản cùng rảnh. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Ảnh bối cảnh trong gói Muse.** Đã kiểm tra trên Electron dev rằng mẫu có ảnh gửi tệp đính kèm, còn mẫu chỉ có mô tả không giữ ảnh cũ. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

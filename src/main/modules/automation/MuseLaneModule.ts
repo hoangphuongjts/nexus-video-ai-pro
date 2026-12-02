@@ -1020,6 +1020,7 @@ export class MuseLaneModule implements AppModule {
         stepText: 'Chờ lane'
       });
     }
+    if (incoming.length) this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
     await this._dispatchAvailableLanes();
     return { ok: true, queuedCount: incoming.length, acknowledgedJobIds: [...acknowledgedJobIds] };
   }
@@ -1326,6 +1327,31 @@ export class MuseLaneModule implements AppModule {
     this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
   }
 
+  refreshAfterAgentAccountChange() {
+    this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
+    void this._dispatchAvailableLanes();
+  }
+
+  private queueWaitReason(job: BatchJobInput, agentId: string | undefined, running: number): string {
+    if (this.waitingForProjectRestore) return 'Chờ mở lại dữ liệu dự án';
+    const pinnedId = job.preferredAccountId && job.preferredAccountId !== 'auto' ? job.preferredAccountId : undefined;
+    const accounts = this.accounts.filter((account) => !pinnedId || account.id === pinnedId);
+    const unavailable: Record<string, string> = {
+      paused: 'đang tạm ngưng', quota: 'đã hết lượt', need_login: 'cần đăng nhập', error: 'đang lỗi kết nối'
+    };
+    if (pinnedId && !accounts.length) return 'Tài khoản đã ghim không còn trong danh sách';
+    if (pinnedId && pinnedId === agentId) return `${accounts[0].name} đang dành cho Muse Agent`;
+    const eligible = accounts.filter((account) => account.id !== agentId && account.enabled && !unavailable[account.status]);
+    if (!eligible.length) {
+      const account = pinnedId ? accounts[0] : undefined;
+      return account ? `${account.name} ${!account.enabled ? 'đang tạm ngưng' : unavailable[account.status]}`
+        : 'Chưa có tài khoản Muse làm video sẵn sàng';
+    }
+    if (running >= (this.globalConcurrency ?? Infinity)) return 'Chờ suất chạy chung';
+    if (pinnedId) return `Chờ cửa sổ rảnh của ${eligible[0].name}`;
+    return 'Chờ điều phối tài khoản Muse';
+  }
+
   getAccountsState() {
     const tasks = Array.from(this.activeTaskByLane.entries());
     const running = this.runningTaskCount();
@@ -1343,7 +1369,8 @@ export class MuseLaneModule implements AppModule {
       globalConcurrency: this.globalConcurrency,
       activeRunningCount: running,
       awaitingReconcileCount: tasks.length - running,
-      queuedCount: this.batchQueue.length
+      queuedCount: this.batchQueue.length,
+      waitingJobs: this.batchQueue.map((job) => ({ jobId: job.jobId, reason: this.queueWaitReason(job, agentId, running) }))
     };
   }
 

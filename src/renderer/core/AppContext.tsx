@@ -432,6 +432,7 @@ interface AppContextValue {
   completedVideos: CompletedVideoItem[];
   addCompletedVideo: (item: CompletedVideoItem) => void;
 
+  museQueueWaitByJobId: ReadonlyMap<string, string>;
   unassignedClips: UnassignedClip[];
   assignUnassignedClip: (clipId: string, targetProjectId: string) => void;
   assignUnassignedClipToJob: (clipId: string, jobId: string, runId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -630,6 +631,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [activeProjectId, updateProjectById]
   );
 
+  const [museQueueWaitByJobId, setMuseQueueWaitByJobId] = useState<ReadonlyMap<string, string>>(new Map());
   const [unassignedClips, setUnassignedClips] = useState<UnassignedClip[]>([]);
   const [unassignedImages, setUnassignedImages] = useState<UnassignedImage[]>([]);
   const activeProjectIdRef = useRef(activeProjectId);
@@ -810,6 +812,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const u5b = api.ai?.onPromptStatus?.((st: any) => {
       if (st) setAiPromptStatus(st);
     });
+    const updateMuseWaits = (state: { waitingJobs?: { jobId: string; reason: string }[] }) => {
+      if (!Array.isArray(state?.waitingJobs)) return;
+      const waits = new Map(state.waitingJobs.map(({ jobId, reason }) => [jobId, reason]));
+      setMuseQueueWaitByJobId((previous) => previous.size === waits.size &&
+        Array.from(waits).every(([jobId, reason]) => previous.get(jobId) === reason) ? previous : waits);
+    };
+    let receivedMuseState = false;
+    const unsubscribeMuseState = api.museAccounts?.onChanged?.((state: { waitingJobs?: { jobId: string; reason: string }[] }) => {
+      if (!Array.isArray(state?.waitingJobs)) return;
+      receivedMuseState = true;
+      updateMuseWaits(state);
+    });
+    api.museAccounts?.getState?.().then((state: { waitingJobs?: { jobId: string; reason: string }[] }) => {
+      if (!receivedMuseState) updateMuseWaits(state);
+    }).catch(() => {});
     const u6 = api.onMuseJobStatus?.((st: any) => {
       setProjects((prev) => {
         const next = applyQuickJobStatusToProjects(prev, st);
@@ -854,6 +871,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       u5?.();
       u5b?.();
       u6?.();
+      unsubscribeMuseState?.();
       u7?.();
       u7b?.();
     };
@@ -1176,6 +1194,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         discardMarketingAiAction,
         completedVideos,
         addCompletedVideo,
+        museQueueWaitByJobId,
         unassignedClips,
         assignUnassignedClip,
         assignUnassignedClipToJob,

@@ -16,6 +16,7 @@ export default function QuickModeTab() {
     removeCharacterFromCast,
     scriptCfg,
     setScriptCfg,
+    museQueueWaitByJobId,
     addLog
   } = useApp();
   const api = (window as any).api;
@@ -411,7 +412,7 @@ export default function QuickModeTab() {
             </div>
             {jobs.map((j) => {
               const labelMap: Record<string, string> = {
-                queued: 'Chờ lane',
+                queued: 'Đang chờ',
                 running: 'Đang chạy',
                 done: 'Hoàn tất',
                 failed: 'Lỗi',
@@ -450,7 +451,7 @@ export default function QuickModeTab() {
                     </div>
                   </div>
                   <div style={{ fontSize: 12, color: j.error ? 'var(--danger)' : 'var(--muted)', marginTop: 4 }}>
-                    {j.error ? `${j.stepText}: ${j.error}` : j.stepText}
+                    {j.error ? `${j.stepText}: ${j.error}` : j.status === 'queued' ? museQueueWaitByJobId.get(j.id) || j.stepText : j.stepText}
                   </div>
                 </div>
               );
