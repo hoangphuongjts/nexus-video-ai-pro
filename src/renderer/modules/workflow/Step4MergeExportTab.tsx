@@ -3,6 +3,7 @@ import { Film, Music, Image as ImageIcon, Play, FolderOpen, Download, Upload, Sp
 import { useApp, type CompletedVideoItem, type MergeConfig } from '../../core/AppContext';
 import { getMergeClipSelection, getQuickMergeVariants } from './mergeClipSelection';
 import { fitVoiceToScene, probeMergeInput } from './mergeMedia';
+import { hasSceneVideo } from '../../../shared/projectState';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { buildMergeFfmpegArgs, buildSrtContent, buildVoicePreparationArgs, mergeClipDuration, type ClipInputSpec, type SubtitleCue, type VoiceSegmentSpec } from '../../../shared/ffmpegPipeline';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
@@ -448,6 +449,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       for (const item of clips) {
         const saved = item.mediaId ? await api.media.resolve(item.mediaId) : undefined;
         const inputPath = saved?.exists ? saved.path : undefined;
+        if (!inputPath && !item.workName) throw new Error(item.label + ': không tìm thấy clip đã lưu.');
         const { durationSec: dur, hasAudio } = await probeMergeInput(api.ffmpeg, item.workName, item.label, 'video', inputPath);
         clipSpecs.push({
           workName: item.workName,
@@ -760,13 +762,13 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
           Dự án: <strong>{activeProject.name}</strong> • Tỷ lệ: <strong>{scriptCfg.aspectRatio}</strong> • Clip: <strong>{orderedClips.length}</strong> • Giọng: <strong>{scriptCfg.ttsProvider}</strong> (<code>{scriptCfg.voiceId || 'mặc định'}</code>) • Thư mục: <code>{outputFolder}</code>
         </div>
         {missingScenes.length > 0 && <p role="status">Chưa có clip cho {missingScenes.map((scene) => 'cảnh ' + scene.index).join(', ')}.</p>}
-        {!scopedSceneIds && (scopedScenes.some((scene) => scene.videoWorkName) || extras.length > 0) && (
+        {!scopedSceneIds && (scopedScenes.some(hasSceneVideo) || extras.length > 0) && (
           <fieldset style={{ marginTop: 10, border: '1px solid var(--border)', borderRadius: 6 }} disabled={rendering}>
             <legend>Clip ghép theo thứ tự cảnh</legend>
-            {scopedScenes.filter((scene) => scene.videoWorkName).map((scene) => (
+            {scopedScenes.filter(hasSceneVideo).map((scene) => (
               <label className="row" key={scene.id}>
                 <input type="checkbox" checked={!excludedSceneIds.includes(scene.id)} onChange={(e) => toggleScene(scene.id, e.target.checked)} />
-                Cảnh {scene.index} · {scene.videoWorkName}
+                Cảnh {scene.index} · {scene.videoWorkName || scene.videoMediaId?.split('/').pop()}
               </label>
             ))}
             {extras.length > 0 && <div className="muted" style={{ marginTop: 8 }}>Clip bổ sung được ghép sau các cảnh</div>}

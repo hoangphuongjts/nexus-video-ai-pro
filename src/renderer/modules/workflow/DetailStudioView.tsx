@@ -23,7 +23,7 @@ import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
 import UnassignedClipTray from './UnassignedClipTray';
-import { dialogueReviewInstruction, reviewSceneImage, reviewSceneVideo, stageSceneImage, stageSceneVideo, sceneProposalRevision, validateCreateScenesPayload } from '../../../shared/projectState';
+import { dialogueReviewInstruction, hasSceneVideo, reviewSceneImage, reviewSceneVideo, stageSceneImage, stageSceneVideo, sceneProposalRevision, validateCreateScenesPayload } from '../../../shared/projectState';
 import { DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
 import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
@@ -737,7 +737,7 @@ export default function DetailStudioView() {
   };
 
   const handleGenerateAllVideos = async () => {
-    const pending = scenes.filter((scene) => !scene.videoWorkName);
+    const pending = scenes.filter((scene) => !hasSceneVideo(scene));
     const targets = pending.filter((scene) => scene.imageApproved && (scene.imageUrl || scene.imageMediaId));
     updateProjectById(activeProject.id, (project) => ({ ...project, studioView: 'scenes', studioStep: 'step3' }));
     if (!pending.length) return addLog('Tất cả cảnh đã có clip.', 'info');
@@ -772,7 +772,7 @@ export default function DetailStudioView() {
   };
 
   const doneImages = (scenes || []).filter((s) => s.imageApproved).length;
-  const doneVideos = (scenes || []).filter((s) => Boolean(s.videoWorkName)).length;
+  const doneVideos = (scenes || []).filter(hasSceneVideo).length;
   const hasAnyClip = doneVideos > 0 || (capturedClips || []).length > 0;
   const canStep2 = Boolean(product.title.trim() || product.lockedImages.length > 0 || scriptCfg.generalIdea.trim());
 
@@ -1477,7 +1477,7 @@ export default function DetailStudioView() {
                     <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 6, background: '#070912' }}>
                       <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
                         <span style={{ fontSize: 10.5, fontWeight: 700 }}>VIDEO</span>
-                        <span className={`badge ${scene.videoWorkName ? 'badge-green' : ''}`}>{scene.videoWorkName ? 'Video xong' : 'Chờ'}</span>
+                        <span className={`badge ${hasSceneVideo(scene) ? 'badge-green' : ''}`}>{hasSceneVideo(scene) ? 'Video xong' : 'Chờ'}</span>
                       </div>
                       <div style={{ height: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 4, overflow: 'hidden', borderRadius: 6, background: '#000' }}>
                         {scene.videoWorkName || scene.videoMediaId ? (
@@ -1739,7 +1739,7 @@ export default function DetailStudioView() {
                       }} />
                     </label>
                     <button className="btn btn-success" disabled={scene.imageApproved || (!scene.imageUrl && !scene.imageMediaId)} style={{ fontSize: 12 }} onClick={() => {
-                      updateScene(scene.id, { imageApproved: true, status: scene.videoWorkName ? 'video_done' : 'image_done' });
+                      updateScene(scene.id, { imageApproved: true, status: hasSceneVideo(scene) ? 'video_done' : 'image_done' });
                       setSelectedSceneId(scene.id);
                     }}>
                       <CheckCircle2 size={12} /> Duyệt
@@ -1824,7 +1824,7 @@ export default function DetailStudioView() {
                       )}
                       <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 8 }}>{sel.dialogue || sel.visualPrompt}</div>
                       <div style={{ fontSize: 11.5, marginBottom: 6 }}>
-                        Clip: <strong>{sel.videoWorkName || 'Chưa có'}</strong>
+                        Clip: <strong>{sel.videoWorkName || sel.videoMediaId?.split('/').pop() || 'Chưa có'}</strong>
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--muted)' }}>
                         Ảnh: <strong>{sel.imageApproved ? 'Đã duyệt' : sel.imageUrl ? 'Chờ duyệt' : 'Chưa có'}</strong>

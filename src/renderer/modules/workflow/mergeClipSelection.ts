@@ -1,4 +1,4 @@
-import type { CapturedProjectClip, ProjectSceneLike, SceneDialogueLine } from '../../../shared/projectState';
+import { hasSceneVideo, type CapturedProjectClip, type ProjectSceneLike, type SceneDialogueLine } from '../../../shared/projectState';
 
 interface MergeClip {
   workName: string;
@@ -22,9 +22,9 @@ export function getQuickMergeVariants(scenes: ProjectSceneLike[]) {
     const group = groups.get(key);
     if (group) {
       group.sceneIds.push(scene.id);
-      group.ready = group.ready && Boolean(scene.videoWorkName);
+      group.ready = group.ready && hasSceneVideo(scene);
     } else {
-      groups.set(key, { key, productTitle, variantIndex, sceneIds: [scene.id], ready: Boolean(scene.videoWorkName) });
+      groups.set(key, { key, productTitle, variantIndex, sceneIds: [scene.id], ready: hasSceneVideo(scene) });
     }
   }
   return [...groups.values()];
@@ -40,14 +40,17 @@ export function getMergeClipSelection(
   const excluded = new Set(excludedSceneIds);
   const scopedScenes = scenes.filter((scene) => !filter || filter.has(scene.id));
   const assignedNames = new Set(scenes.map((scene) => scene.videoWorkName).filter(Boolean));
+  const assignedMedia = new Set(scenes.map((scene) => scene.videoMediaId).filter(Boolean));
   const clips: MergeClip[] = [];
   const extras: CapturedProjectClip[] = [];
   const seen = new Set<string>();
 
   for (const scene of scopedScenes) {
-    const workName = scene.videoWorkName;
-    if (!workName || seen.has(workName) || (!filter && excluded.has(scene.id))) continue;
-    seen.add(workName);
+    const workName = scene.videoWorkName || '';
+    if (!hasSceneVideo(scene) || (!filter && excluded.has(scene.id))) continue;
+    const keys = [workName, scene.videoMediaId && 'media:' + scene.videoMediaId].filter(Boolean);
+    if (keys.some((key) => seen.has(key))) continue;
+    keys.forEach((key) => seen.add(key));
     clips.push({
       workName, mediaId: scene.videoMediaId, label: "Cảnh " + scene.index, sceneIndex: scene.index,
       muteOnMerge: scene.muteOnMerge, dialogue: scene.dialogue, dialogueLines: scene.dialogueLines
@@ -56,12 +59,12 @@ export function getMergeClipSelection(
 
   if (!filter) {
     for (const clip of capturedClips) {
-      if (!clip.workName || clip.sceneId || assignedNames.has(clip.workName) || seen.has(clip.workName)) continue;
+      if (!clip.workName || clip.sceneId || assignedNames.has(clip.workName) || assignedMedia.has(clip.mediaId) || seen.has(clip.workName)) continue;
       seen.add(clip.workName);
       extras.push(clip);
       if (clip.includeInMerge) clips.push({ workName: clip.workName, mediaId: clip.mediaId, label: clip.name || clip.workName });
     }
   }
 
-  return { clips, extras, scopedScenes, missingScenes: scopedScenes.filter((scene) => !scene.videoWorkName) };
+  return { clips, extras, scopedScenes, missingScenes: scopedScenes.filter((scene) => !hasSceneVideo(scene)) };
 }

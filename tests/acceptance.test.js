@@ -3312,8 +3312,12 @@ test('29. Tự động tạo Studio: chờ duyệt, nối bước theo từng d�
     const joined = startStudioAutoRun('join', projectA.quickJobs);
     clip.status = 'failed';
     assert.equal(nextStudioAutoStep(projectA, joined).type, 'pause', 'Job đang chạy khi tham gia mà lỗi thì dừng luồng');
-    scene.videoWorkName = 'a.mp4';
+    scene.videoMediaId = 'A/media-only.mp4';
+    scene.imageApproved = false;
+    delete scene.imageMediaId;
     assert.equal(nextStudioAutoStep(projectA, resumed).type, 'ready');
+    projectA.scenes.push({ id: 'next', index: 2, imageApproved: false });
+    assert.deepEqual(nextStudioAutoStep(projectA, resumed), { type: 'queue', kind: 'image', scenes: [projectA.scenes[1]] });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -3341,6 +3345,15 @@ test('30. Ghép phim chỉ lấy clip đúng cảnh và clip bổ sung đã ch�
     assert.deepEqual(getMergeClipSelection(scenes, captured, undefined, ['a']).clips.map((clip) => clip.workName), ['next.mp4', 'imported.mp4']);
     assert.deepEqual(getMergeClipSelection(scenes, captured, ['a'], ['a']).clips.map((clip) => clip.workName), ['current.mp4']);
     assert.deepEqual(getMergeClipSelection(scenes, captured, []).clips, []);
+    const mediaScene = { ...scenes[2], videoMediaId: 'project-A/clip.mp4', quickProductTitle: 'Đèn A', quickVariantIndex: 3 };
+    const mediaClips = [{ workName: 'old-alias.mp4', mediaId: mediaScene.videoMediaId, includeInMerge: true }];
+    const stored = getMergeClipSelection([mediaScene], mediaClips);
+    assert.equal(stored.clips.length, 1);
+    assert.equal(stored.clips[0].mediaId, mediaScene.videoMediaId);
+    assert.equal(stored.clips[0].workName, '');
+    assert.deepEqual(stored.extras, []);
+    assert.deepEqual(stored.missingScenes, []);
+    assert.equal(getQuickMergeVariants([mediaScene])[0].ready, true);
     const variants = [
       { ...firstScene, quickProductTitle: 'Đèn A', quickVariantIndex: 1 },
       { ...scenes[1], quickProductTitle: 'Đèn A', quickVariantIndex: 2, dialogue: 'Thoại B' },

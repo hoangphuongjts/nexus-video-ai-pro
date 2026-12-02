@@ -22,6 +22,7 @@
 // đăng bài chỉ khi người dùng xác nhận. Không tạo luồng đăng nhập riêng
 // cho agent.
 
+import { hasSceneVideo } from '../../../shared/projectState';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp, type ProjectData } from '../../core/AppContext';
 import {
@@ -850,7 +851,7 @@ function deriveMediaProgress(room: any, projects: ProjectData[]): any {
     const scenes = (t.sceneIds?.length ? taskProject.scenes.filter((s) => t.sceneIds!.includes(s.id)) : taskProject.scenes);
     if (t.kind === 'image' && scenes.length > 0 && scenes.every((s) => s.imageUrl || s.imageMediaId)) {
       next = setTaskWaitingApproval(next, t.id, `Ảnh đã về đủ ${scenes.length}/${scenes.length} cảnh — chờ duyệt.`);
-    } else if (t.kind === 'video' && scenes.length > 0 && scenes.every((s) => s.videoWorkName)) {
+    } else if (t.kind === 'video' && scenes.length > 0 && scenes.every(hasSceneVideo)) {
       next = completeTask(next, t.id, {
         type: 'clip', text: `Clip đã về đủ ${scenes.length}/${scenes.length} cảnh.`, source: 'muse', at: new Date().toISOString()
       }, 'Clip đã về đủ');

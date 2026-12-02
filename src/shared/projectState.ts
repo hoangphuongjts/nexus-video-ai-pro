@@ -52,6 +52,10 @@ export interface ProjectSceneLike {
   status: 'pending' | 'image_done' | 'video_done';
 }
 
+export function hasSceneVideo(scene: Pick<ProjectSceneLike, 'videoWorkName' | 'videoMediaId'>): boolean {
+  return Boolean(scene.videoMediaId || scene.videoWorkName);
+}
+
 export interface CapturedProjectClip {
   id: string;
   sceneId?: string;
@@ -123,13 +127,13 @@ export function stageSceneImage<T extends ProjectSceneLike>(scene: T, image: { i
   if (scene.imageApproved && (scene.imageUrl || scene.imageMediaId)) return { ...scene, pendingImage: image };
   return {
     ...scene, imageUrl: image.imageUrl, imageMediaId: image.mediaId, imageApproved: false,
-    status: scene.videoWorkName ? 'video_done' : 'image_done'
+    status: hasSceneVideo(scene) ? 'video_done' : 'image_done'
   };
 }
 
 export function stageSceneVideo<T extends ProjectSceneLike>(scene: T, video: { workName: string; mediaId?: string }): T {
   if (scene.videoWorkName === video.workName && scene.videoMediaId === video.mediaId) return scene;
-  if (scene.videoWorkName || scene.videoMediaId) return { ...scene, pendingVideo: video };
+  if (hasSceneVideo(scene)) return { ...scene, pendingVideo: video };
   return { ...scene, videoWorkName: video.workName, videoMediaId: video.mediaId, status: 'video_done' };
 }
 
@@ -137,7 +141,7 @@ export function reviewSceneImage<T extends ProjectSceneLike>(scene: T, candidate
   if (!candidate || scene.pendingImage !== candidate) return scene;
   if (!accept) return { ...scene, pendingImage: undefined };
   return { ...scene, pendingImage: undefined, imageUrl: candidate.imageUrl, imageMediaId: candidate.mediaId,
-    imageApproved: true, status: scene.videoWorkName ? 'video_done' : 'image_done' };
+    imageApproved: true, status: hasSceneVideo(scene) ? 'video_done' : 'image_done' };
 }
 
 export function reviewSceneVideo<T extends ProjectSceneLike>(scene: T, candidate: ProjectSceneLike['pendingVideo'], accept: boolean): T {
@@ -325,7 +329,7 @@ export function resolveStepNavigation<T extends ProjectRecordLike>(
 
   if (step === 'step4') {
     const hasClips =
-      targetProject.scenes.some((s) => Boolean(s.videoWorkName)) ||
+      targetProject.scenes.some(hasSceneVideo) ||
       (targetProject.capturedClips?.length || 0) > 0;
     if (!hasClips) {
       return { ok: false, reason: 'Dự án đích chưa có clip video nào để mở Ghép phim.' };

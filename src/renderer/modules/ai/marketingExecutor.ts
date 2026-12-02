@@ -30,7 +30,7 @@ import {
   type MarketingRoomState,
   type MarketingTask
 } from '../../../shared/marketingRoom';
-import { dialogueReviewInstruction } from '../../../shared/projectState';
+import { dialogueReviewInstruction, hasSceneVideo } from '../../../shared/projectState';
 import type { CharacterRef, ProjectData } from '../../core/AppContext';
 import { queueMuseScenes } from '../workflow/museSceneJobs';
 
@@ -90,7 +90,7 @@ export function projectContextText(project: ProjectData, characters: CharacterRe
     `Tỉ lệ: ${project.scriptCfg?.aspectRatio || '9:16'} · Ngôn ngữ thoại: ${project.scriptCfg?.language || 'Tiếng Việt'} · Số cảnh: ${project.scriptCfg?.sceneCount || project.scenes?.length || 0}`,
     cast.length ? `Nhân vật: ${cast.join(', ')}` : '',
     project.scenes?.length
-      ? `Cảnh hiện có: ${project.scenes.map((s) => `#${s.index} ${s.imageApproved ? '[ảnh đã duyệt]' : s.imageUrl ? '[có ảnh, chưa duyệt]' : '[chưa có ảnh]'}${s.videoWorkName ? ' [có clip]' : ''}`).join('; ')}`
+      ? `Cảnh hiện có: ${project.scenes.map((s) => `#${s.index} ${s.imageApproved ? '[ảnh đã duyệt]' : s.imageUrl ? '[có ảnh, chưa duyệt]' : '[chưa có ảnh]'}${hasSceneVideo(s) ? ' [có clip]' : ''}`).join('; ')}`
       : 'Chưa có cảnh nào.'
   ];
   return lines.filter(Boolean).join('\n');
@@ -285,7 +285,7 @@ export async function executeMarketingTask(
     const scenes = (task.sceneIds?.length ? project.scenes.filter((s) => task.sceneIds!.includes(s.id)) : project.scenes);
     const targets = task.kind === 'image'
       ? scenes.filter((s) => !s.imageUrl && !s.imageMediaId)
-      : scenes.filter((s) => s.imageApproved && (s.imageUrl || s.imageMediaId) && !s.videoWorkName);
+      : scenes.filter((s) => s.imageApproved && (s.imageUrl || s.imageMediaId) && !hasSceneVideo(s));
     if (targets.length === 0) {
       return { ok: false, error: task.kind === 'image' ? 'Không còn cảnh nào cần tạo ảnh.' : 'Chưa có cảnh nào đủ điều kiện tạo clip (cần ảnh đã duyệt).' };
     }

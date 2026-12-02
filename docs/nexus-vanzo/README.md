@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Dùng lại clip cảnh theo mã media.** Tự động tạo mở Ghép phim khi cảnh đã có clip lưu. Đã xuất MP4 từ dữ liệu chỉ còn mã media. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Tách phản hồi kịch bản theo dự án.** Đã thử hai yêu cầu song song, mỗi dự án một đề xuất, kết quả muộn giữ cảnh đang sửa. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Kiểm tra kết nối CIT từ Nexus.** Thư viện giọng và Ghép phim báo trạng thái theo dịch vụ đang chạy. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

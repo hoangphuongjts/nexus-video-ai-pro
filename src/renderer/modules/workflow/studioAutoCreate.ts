@@ -1,4 +1,5 @@
 import type { ProjectData, QuickJob, SceneItem } from '../../core/AppContext';
+import { hasSceneVideo } from '../../../shared/projectState';
 
 export interface StudioAutoRun {
   id: string;
@@ -22,10 +23,10 @@ export function startStudioAutoRun(id: string, jobs: QuickJob[]): StudioAutoRun 
 
 export function nextStudioAutoStep(project: Pick<ProjectData, 'scenes' | 'quickJobs'>, run: StudioAutoRun): AutoStep {
   if (!project.scenes.length) return { type: 'script' };
-  const imagesMissing = project.scenes.filter((scene) => !hasImage(scene));
+  const videosMissing = project.scenes.filter((scene) => !hasSceneVideo(scene));
+  const imagesMissing = videosMissing.filter((scene) => !hasImage(scene));
   if (imagesMissing.length) return mediaStep('image', imagesMissing, project.quickJobs, run);
-  if (project.scenes.some((scene) => !scene.imageApproved)) return { type: 'approve' };
-  const videosMissing = project.scenes.filter((scene) => !scene.videoWorkName);
+  if (videosMissing.some((scene) => !scene.imageApproved)) return { type: 'approve' };
   if (videosMissing.length) return mediaStep('video', videosMissing, project.quickJobs, run);
   return { type: 'ready' };
 }
