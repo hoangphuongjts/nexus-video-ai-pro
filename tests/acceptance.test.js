@@ -2698,3 +2698,69 @@ test('29. Tự động tạo Studio: chờ duyệt, nối bước theo từng d�
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('30. Ghép phim chỉ lấy clip đúng cảnh và clip bổ sung đã chọn', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/mergeClipSelection.ts', 'mergeClipSelection');
+  try {
+    const { getMergeClipSelection } = require(outFile);
+    const firstScene = { id: 'a', index: 2, videoWorkName: 'current.mp4', dialogue: 'Lời thoại', muteOnMerge: true };
+    const scenes = [firstScene, { id: 'b', index: 1, videoWorkName: 'next.mp4' }, { id: 'c', index: 3 }];
+    const captured = [
+      { workName: 'old.mp4', name: 'Lần tạo cũ' },
+      { workName: 'current.mp4', includeInMerge: true },
+      { workName: 'next.mp4', includeInMerge: true },
+      { workName: 'imported.mp4', name: 'Clip bổ sung', includeInMerge: true },
+      { workName: 'uncategorized.mp4' }
+    ];
+    const result = getMergeClipSelection(scenes, captured);
+    assert.deepEqual(result.clips.map((clip) => clip.workName), ['current.mp4', 'next.mp4', 'imported.mp4']);
+    assert.equal(result.clips[0].dialogue, firstScene.dialogue);
+    assert.equal(result.clips[0].muteOnMerge, true);
+    assert.deepEqual(result.missingScenes.map((scene) => scene.id), ['c']);
+    assert.deepEqual(result.extras.map((clip) => clip.workName), ['old.mp4', 'imported.mp4', 'uncategorized.mp4']);
+    assert.deepEqual(getMergeClipSelection(scenes, captured, undefined, ['a']).clips.map((clip) => clip.workName), ['next.mp4', 'imported.mp4']);
+    assert.deepEqual(getMergeClipSelection(scenes, captured, ['a'], ['a']).clips.map((clip) => clip.workName), ['current.mp4']);
+    assert.deepEqual(getMergeClipSelection(scenes, captured, []).clips, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('31. Xuất bộ tệp MP4, caption và ảnh bìa PNG theo tùy chọn thư mục con', () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/media/FfmpegModule.ts', 'FfmpegExportFiles');
+  Module._load = function (request, ...args) {
+    return request === 'electron' ? { app: { getPath: () => tmpDir } } : originalLoad.call(this, request, ...args);
+  };
+  try {
+    const { FfmpegModule } = require(outFile);
+    const ffmpeg = new FfmpegModule();
+    ffmpeg.init({ resolve: () => ({}), register: () => {} });
+    const source = 'video-test.mp4';
+    const rendered = runFfmpeg(['-f', 'lavfi', '-i', 'color=black:s=64x96:d=0.2', '-c:v', 'libx264', source], ffmpeg.workDir);
+    assert.equal(rendered.code, 0, rendered.stderr);
+    const root = path.join(tmpDir, 'Video xuất thử');
+    const project = 'Dự án giọng Việt';
+    const caption = 'Video thử hai cảnh';
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2Z0AAAAASUVORK5CYII=';
+    const grouped = ffmpeg.exportToFolder(source, root, 'phim.mp4', {
+      projectSubfolder: project, caption, coverBase64: 'data:image/png;base64,' + pngBase64
+    });
+    assert.equal(grouped.ok, true, grouped.error);
+    assert.equal(grouped.path, path.join(root, project, 'phim.mp4'));
+    assert.deepEqual(fs.readFileSync(grouped.path), fs.readFileSync(path.join(ffmpeg.workDir, source)));
+    assert.equal(fs.readFileSync(grouped.captionPath, 'utf8'), caption);
+    assert.deepEqual(fs.readFileSync(grouped.coverPath), Buffer.from(pngBase64, 'base64'));
+    const flat = ffmpeg.exportToFolder(source, root, 'khong-thu-muc.mp4');
+    assert.equal(flat.path, path.join(root, 'khong-thu-muc.mp4'));
+    assert.equal(flat.coverPath, undefined);
+    assert.equal(ffmpeg.exportToFolder(source, root, 'ten-du-an.mp4', { projectSubfolder: '..' }).path, path.join(root, 'ten-du-an.mp4'));
+    const invalid = ffmpeg.exportToFolder(source, root, 'loi.mp4', { coverBase64: 'data:image/jpeg;base64,AA==' });
+    assert.equal(invalid.ok, false);
+    assert.equal(fs.existsSync(path.join(root, 'loi.mp4')), false);
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

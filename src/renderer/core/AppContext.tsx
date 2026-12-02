@@ -7,7 +7,8 @@ import {
   resolveCastIds,
   resolveStepNavigation,
   restoreProjectsState,
-  updateProjectInList
+  updateProjectInList,
+  type CapturedProjectClip
 } from '../../shared/projectState';
 import type { MarketingRoomState } from '../../shared/marketingRoom';
 import { completeTask, createEmptyRoom, mergeRooms, normalizeRoom, reconcileRoomOnRestart } from '../../shared/marketingRoom';
@@ -100,6 +101,8 @@ export interface MergeConfig {
   manualVoiceMediaId?: string;
   caption: string;
   coverImageUrl?: string;
+  useProjectSubfolder?: boolean;
+  excludedSceneIds?: string[];
 }
 
 export interface PresetTemplate {
@@ -214,7 +217,7 @@ export interface ProjectData {
   scriptCfg: ScriptConfig;
   mergeCfg?: MergeConfig;
   scenes: SceneItem[];
-  capturedClips: Array<{ id: string; name: string; workName: string; mediaId?: string }>;
+  capturedClips: CapturedProjectClip[];
   quickProducts: QuickProduct[];
   quickJobs: QuickJob[];
   cloneSampleVideo: { name: string; mediaId?: string; url?: string };
@@ -224,6 +227,9 @@ export interface ProjectData {
 
 export interface CompletedVideoItem {
   id: string;
+  projectId?: string;
+  captionPath?: string;
+  coverPath?: string;
   title: string;
   path: string;
   aspectRatio: '9:16' | '16:9';
@@ -362,7 +368,7 @@ interface AppContextValue {
 
   scenes: SceneItem[];
   setScenes: React.Dispatch<React.SetStateAction<SceneItem[]>>;
-  capturedClips: Array<{ id: string; name: string; workName: string; mediaId?: string }>;
+  capturedClips: CapturedProjectClip[];
 
   activeProject: ProjectData;
   updateProjectById: (projectId: string, updater: (p: ProjectData) => ProjectData) => void;
@@ -927,7 +933,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!clip) return;
     updateProjectById(targetProjectId, (p) => ({
       ...p,
-      capturedClips: [...p.capturedClips, { id: clip.workName, name: clip.name, workName: clip.workName }]
+      capturedClips: [...p.capturedClips, { id: clip.workName, name: clip.name, workName: clip.workName, includeInMerge: true }]
     }));
     setUnassignedClips((prev) => prev.filter((c) => c.id !== clipId));
     addLog(`Đã gán clip ${clip.workName} vào dự án ${targetProjectId}.`);

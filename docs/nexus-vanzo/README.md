@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Ghép phim và tệp xuất.** Hiển thị đúng thứ tự clip, cảnh thiếu và clip bổ sung. Lưu tùy chọn thư mục con, có thể chọn ảnh bìa và mở MP4, caption, ảnh bìa từ Kho video. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Tự động tạo trong Studio.** Tiếp tục theo từng dự án từ kịch bản qua hàng đợi ảnh, cổng duyệt và hàng đợi clip. Khi đủ clip, dự án mở Ghép phim để người dùng xuất. Có tạm dừng và tiếp tục. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Kiểm chứng bổ sung log Muse.** Đã che cookie có dấu ngoặc vuông, dữ liệu nhiều dòng và URL tương đối. Console Muse chỉ giữ thông tin chẩn đoán cần thiết. Typecheck, 38/38 test và build đạt trên Windows. Ca A/B trên Muse thật vẫn cần đăng nhập. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

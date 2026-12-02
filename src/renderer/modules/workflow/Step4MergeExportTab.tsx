@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Film, Music, Image as ImageIcon, Play, FolderOpen, Download, Upload, Sparkles, Volume2, AlertCircle } from 'lucide-react';
-import { useApp } from '../../core/AppContext';
+import { useApp, type CompletedVideoItem, type MergeConfig } from '../../core/AppContext';
+import { getMergeClipSelection } from './mergeClipSelection';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { buildMergeFfmpegArgs, buildSrtContent, type ClipInputSpec, type SubtitleCue } from '../../../shared/ffmpegPipeline';
 import { resolvePresetForVoiceName, isKnownBrokenVoiceId, DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
@@ -25,6 +26,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     product,
     scriptCfg,
     outputFolder,
+    completedVideos,
     addCompletedVideo,
     createPublishDraftFromVideo,
     setActiveTab,
@@ -32,7 +34,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   } = useApp();
   const api = (window as any).api;
 
-  const mCfg = activeProject.mergeCfg || {
+  const mCfg: MergeConfig = activeProject.mergeCfg || {
     trimSilence: true,
     subEnabled: true,
     subStyle: 'TikTok' as const,
@@ -85,15 +87,28 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   const setCaption = (v: string) => patchMerge({ caption: v });
 
   const [rendering, setRendering] = useState(false);
+  const [loadingCover, setLoadingCover] = useState(false);
   const [renderProgress, setRenderProgress] = useState('');
   const [renderError, setRenderError] = useState('');
-  const [exportedPath, setExportedPath] = useState('');
-  const [lastExportedItem, setLastExportedItem] = useState<any>(null);
+  const [lastExportedItem, setLastExportedItem] = useState<CompletedVideoItem | null>(null);
+  const exportItem = lastExportedItem || (!sceneIds ? completedVideos.find((item) => item.projectId === activeProject.id) : undefined);
+  const exportedPath = exportItem?.path || '';
+  const exportFolder = exportedPath.slice(0, Math.max(exportedPath.lastIndexOf('\\'), exportedPath.lastIndexOf('/')) + 1);
   const [ttsStatusMap, setTtsStatusMap] = useState<Record<string, { configured: boolean; detail: string }>>({});
   const [testingTts, setTestingTts] = useState(false);
   const [ttsPreviewUrl, setTtsPreviewUrl] = useState('');
   const [showVoiceModal, setShowVoiceModal] = useState(false);
-  const [useProjectSubfolder, setUseProjectSubfolder] = useState(true);
+  const useProjectSubfolder = mCfg.useProjectSubfolder ?? true;
+  const excludedSceneIds = mCfg.excludedSceneIds || [];
+  const { clips: orderedClips, extras, scopedScenes, missingScenes } = getMergeClipSelection(scenes, capturedClips, sceneIds, excludedSceneIds);
+
+  const toggleScene = (id: string, included: boolean) => {
+    patchMerge({ excludedSceneIds: included ? excludedSceneIds.filter((value) => value !== id) : [...excludedSceneIds, id] });
+  };
+  const toggleExtra = (workName: string, included: boolean) => updateProjectById(activeProject.id, (project) => ({
+    ...project,
+    capturedClips: project.capturedClips.map((clip) => clip.workName === workName ? { ...clip, includeInMerge: included } : clip)
+  }));
 
   useEffect(() => {
     api.ttsStatus?.().then((s: any) => { if (s) setTtsStatusMap(s); }).catch(() => {});
@@ -184,36 +199,34 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     setCaption(text.trim());
   };
 
+  const handleUploadCover = async (file?: File) => {
+    if (!file) return;
+    setRenderError('');
+    setLoadingCover(true);
+    try {
+      const image = await createImageBitmap(file);
+      try {
+        const scale = Math.min(1, 1920 / Math.max(image.width, image.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Không đọc được ảnh bìa.');
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        patchMerge({ coverImageUrl: canvas.toDataURL('image/png') });
+      } finally {
+        image.close();
+      }
+    } catch {
+      setRenderError('Không mở được ảnh bìa. Hãy chọn tệp PNG, JPEG hoặc WebP hợp lệ.');
+    } finally {
+      setLoadingCover(false);
+    }
+  };
+
   const handleMergeExport = async () => {
-    const orderedClips: Array<{
-      workName: string;
-      muteOnMerge?: boolean;
-      dialogue?: string;
-      sceneIndex?: number;
-      dialogueLines?: Array<{ id: string; speakerId?: string; speakerName?: string; text: string }>;
-    }> = [];
-    const seen = new Set<string>();
-    for (const s of scenes) {
-      if (sceneIds && !sceneIds.includes(s.id)) continue;
-      if (s.videoWorkName && !seen.has(s.videoWorkName)) {
-        seen.add(s.videoWorkName);
-        orderedClips.push({
-          workName: s.videoWorkName,
-          muteOnMerge: s.muteOnMerge,
-          dialogue: s.dialogue,
-          sceneIndex: s.index,
-          dialogueLines: s.dialogueLines
-        });
-      }
-    }
-    for (const c of sceneIds ? [] : capturedClips) {
-      if (c.workName && !seen.has(c.workName)) {
-        seen.add(c.workName);
-        orderedClips.push({ workName: c.workName, muteOnMerge: false });
-      }
-    }
-    if (orderedClips.length === 0) {
-      return addLog('Chưa có clip video nào để ghép. Hãy tạo/nạp video ở Bước 3.', 'warning');
+    if (!orderedClips.length) {
+      return addLog('Chưa có clip được chọn để ghép.', 'warning');
     }
 
     setRendering(true);
@@ -432,11 +445,11 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       });
       if (!exportRes?.ok) throw new Error(exportRes?.error || 'Lỗi ghi tệp MP4 ra thư mục đích');
       const savedPath = exportRes.path;
-      setExportedPath(savedPath);
-      onExport?.(savedPath);
-
-      const doneVideoItem = {
+      const doneVideoItem: CompletedVideoItem = {
         id: jobId,
+        projectId: activeProject.id,
+        captionPath: exportRes.captionPath,
+        coverPath: exportRes.coverPath,
         title: product.title || outName,
         path: savedPath,
         aspectRatio: scriptCfg.aspectRatio,
@@ -449,6 +462,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       };
       addCompletedVideo(doneVideoItem);
       setLastExportedItem(doneVideoItem);
+      onExport?.(savedPath);
       addLog(`Ghép phim hoàn tất (${lufs ?? targetLufs} LUFS, TP ${truePeak ?? '-1.5'} dBTP): ${savedPath}`);
     } catch (err: any) {
       const msg = err?.message || 'Lỗi ghép phim không xác định';
@@ -467,7 +481,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
           <h1 className="page-title">Bước 4: Ghép phim, Phụ đề, Logo & Xuất</h1>
           <div className="page-sub">Cắt khoảng lặng, phụ đề TikTok/Cổ điển/Nền đen, Logo góc, Tốc độ 1x–1.25x & chuẩn hóa -14 LUFS</div>
         </div>
-        <button className="btn btn-yellow" disabled={rendering} onClick={handleMergeExport}>
+        <button className="btn btn-yellow" disabled={rendering || loadingCover || orderedClips.length === 0} onClick={handleMergeExport}>
           <Play size={15} /> {rendering ? 'ĐANG GHÉP PHIM...' : 'GHÉP LẠI & XUẤT MP4'}
         </button>
       </div>
@@ -490,8 +504,28 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       <div className="card" style={{ padding: 10, marginBottom: 12 }}>
         <div style={{ fontSize: 12, fontWeight: 700, color: '#facc15', marginBottom: 4 }}>TÓM TẮT ĐẦU VÀO TRƯỚC KHI XUẤT</div>
         <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-          Dự án: <strong>{activeProject.name}</strong> • Tỷ lệ: <strong>{scriptCfg.aspectRatio}</strong> • Clip: <strong>{scenes.filter((s) => s.videoWorkName).length || capturedClips.length}</strong> • Giọng: <strong>{scriptCfg.ttsProvider}</strong> (<code>{scriptCfg.voiceId || 'mặc định'}</code>) • Thư mục: <code>{outputFolder}</code>
+          Dự án: <strong>{activeProject.name}</strong> • Tỷ lệ: <strong>{scriptCfg.aspectRatio}</strong> • Clip: <strong>{orderedClips.length}</strong> • Giọng: <strong>{scriptCfg.ttsProvider}</strong> (<code>{scriptCfg.voiceId || 'mặc định'}</code>) • Thư mục: <code>{outputFolder}</code>
         </div>
+        {missingScenes.length > 0 && <p role="status">Chưa có clip cho {missingScenes.map((scene) => 'cảnh ' + scene.index).join(', ')}.</p>}
+        {!sceneIds && (scopedScenes.some((scene) => scene.videoWorkName) || extras.length > 0) && (
+          <fieldset style={{ marginTop: 10, border: '1px solid var(--border)', borderRadius: 6 }} disabled={rendering}>
+            <legend>Clip ghép theo thứ tự cảnh</legend>
+            {scopedScenes.filter((scene) => scene.videoWorkName).map((scene) => (
+              <label className="row" key={scene.id}>
+                <input type="checkbox" checked={!excludedSceneIds.includes(scene.id)} onChange={(e) => toggleScene(scene.id, e.target.checked)} />
+                Cảnh {scene.index} · {scene.videoWorkName}
+              </label>
+            ))}
+            {extras.length > 0 && <div className="muted" style={{ marginTop: 8 }}>Clip bổ sung được ghép sau các cảnh</div>}
+            {extras.map((clip) => (
+              <label className="row" key={clip.workName}>
+                <input type="checkbox" checked={Boolean(clip.includeInMerge)} onChange={(e) => toggleExtra(clip.workName, e.target.checked)} />
+                {clip.name || clip.workName}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {orderedClips.length ? <p>Thứ tự xuất: {orderedClips.map((clip) => clip.label).join(' → ')}</p> : <p>Chưa có clip nào được chọn để xuất.</p>}
       </div>
 
       {exportedPath && (
@@ -500,12 +534,14 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
             <span>Đã lưu video: <strong>{exportedPath}</strong></span>
             <div className="row">
               <button className="btn" onClick={() => api.openPath(exportedPath)}>Mở MP4</button>
-              <button className="btn btn-success" onClick={() => api.openPath(outputFolder)}>
+              <button className="btn btn-success" onClick={() => api.openPath(exportFolder || outputFolder)}>
                 <FolderOpen size={14} /> Mở thư mục
               </button>
               <button className="btn" onClick={() => setActiveTab('archive')}>Mở Kho video</button>
-              {lastExportedItem && (
-                <button className="btn btn-yellow" onClick={() => createPublishDraftFromVideo(lastExportedItem)}>
+              {exportItem?.captionPath && <button className="btn" onClick={() => api.openPath(exportItem.captionPath)}>Mở caption</button>}
+              {exportItem?.coverPath && <button className="btn" onClick={() => api.openPath(exportItem.coverPath)}>Mở ảnh bìa</button>}
+              {exportItem && (
+                <button className="btn btn-yellow" onClick={() => createPublishDraftFromVideo(exportItem)}>
                   Tạo bản nháp đăng
                 </button>
               )}
@@ -641,6 +677,28 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
             </label>
             {manualVoiceFile && <span className="badge badge-indigo">Đã nạp giọng thoại</span>}
           </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title"><FolderOpen size={16} /> Tệp xuất</div>
+        <label className="row" style={{ marginBottom: 10 }}>
+          <input type="checkbox" checked={useProjectSubfolder} disabled={rendering} onChange={(e) => patchMerge({ useProjectSubfolder: e.target.checked })} />
+          Lưu vào thư mục con của dự án
+        </label>
+        <div className="row" style={{ flexWrap: 'wrap' }}>
+          <label className="btn">
+            <Upload size={14} /> {loadingCover ? 'Đang đọc ảnh bìa...' : mCfg.coverImageUrl ? 'Đổi ảnh bìa' : 'Chọn ảnh bìa'}
+            <input type="file" accept="image/png,image/jpeg,image/webp" disabled={rendering || loadingCover} hidden onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              void handleUploadCover(file);
+            }} />
+          </label>
+          {mCfg.coverImageUrl && <>
+            <img src={mCfg.coverImageUrl} alt="Ảnh bìa xuất cùng MP4" style={{ width: 56, height: 56, objectFit: 'contain' }} />
+            <button className="btn" disabled={rendering || loadingCover} onClick={() => patchMerge({ coverImageUrl: undefined })}>Bỏ ảnh bìa</button>
+          </>}
         </div>
       </div>
 

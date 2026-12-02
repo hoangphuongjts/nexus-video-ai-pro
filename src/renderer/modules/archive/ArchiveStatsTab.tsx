@@ -21,6 +21,14 @@ export default function ArchiveStatsTab() {
     return () => { cancelled = true; };
   }, [completedVideos]);
 
+  const openCompanionFile = async (file: string) => {
+    if (await api?.fileExists?.(file)) {
+      await api.openPath(file);
+    } else {
+      addLog('Không tìm thấy tệp đi kèm: ' + file, 'warning');
+    }
+  };
+
   const todayStr = new Date().toISOString().slice(0, 10);
   const todayCount = completedVideos.filter((v) => v.createdAt.startsWith(todayStr)).length;
   const totalSec = completedVideos.reduce((acc, v) => acc + (v.durationSec || 0), 0);
@@ -76,20 +84,24 @@ export default function ArchiveStatsTab() {
                       </div>
                     </div>
                   </div>
-                  <button
-                    className="btn"
-                    onClick={async () => {
-                      const ok = await api?.fileExists?.(v.path);
-                      setExistsMap((p) => ({ ...p, [v.id]: Boolean(ok) }));
-                      if (!ok) {
-                        addLog(`Không tìm thấy tệp video (có thể đã bị di chuyển hoặc xóa): ${v.path}`, 'warning');
-                        return;
-                      }
-                      api.openPath(v.path);
-                    }}
-                  >
-                    Mở file
-                  </button>
+                  <div className="row" style={{ flexWrap: 'wrap' }}>
+                    {v.captionPath && <button className="btn" onClick={() => openCompanionFile(v.captionPath!)}>Mở caption</button>}
+                    {v.coverPath && <button className="btn" onClick={() => openCompanionFile(v.coverPath!)}>Mở ảnh bìa</button>}
+                    <button
+                      className="btn"
+                      onClick={async () => {
+                        const ok = await api?.fileExists?.(v.path);
+                        setExistsMap((p) => ({ ...p, [v.id]: Boolean(ok) }));
+                        if (!ok) {
+                          addLog(`Không tìm thấy tệp video (có thể đã bị di chuyển hoặc xóa): ${v.path}`, 'warning');
+                          return;
+                        }
+                        api.openPath(v.path);
+                      }}
+                    >
+                      Mở MP4
+                    </button>
+                  </div>
                 </div>
               </div>
             );

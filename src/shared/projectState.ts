@@ -48,6 +48,14 @@ export interface ProjectSceneLike {
   status: 'pending' | 'image_done' | 'video_done';
 }
 
+export interface CapturedProjectClip {
+  id: string;
+  name: string;
+  workName: string;
+  mediaId?: string;
+  includeInMerge?: boolean;
+}
+
 export interface ProjectRecordLike {
   id: string;
   name: string;
@@ -55,7 +63,7 @@ export interface ProjectRecordLike {
   product: any;
   scriptCfg: any;
   scenes: ProjectSceneLike[];
-  capturedClips: Array<{ id: string; name: string; workName: string; mediaId?: string }>;
+  capturedClips: CapturedProjectClip[];
   updatedAt: string;
   [key: string]: any;
 }

@@ -190,8 +190,13 @@ export class FfmpegModule implements AppModule {
     try {
       const src = this.resolveSafe(workName);
       if (!fs.existsSync(src)) return { ok: false, error: `Không tìm thấy file nguồn: ${workName}` };
+      const cover = extras?.coverBase64?.trim();
+      const coverBytes = cover ? Buffer.from(cover.replace(/^data:image\/png;base64,/i, ''), 'base64') : undefined;
+      if (coverBytes && !coverBytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+        return { ok: false, error: 'Ảnh bìa phải là tệp PNG hợp lệ.' };
+      }
       const safeSub = extras?.projectSubfolder
-        ? extras.projectSubfolder.replace(/[<>:"/\\|?*]/g, '_').trim()
+        ? extras.projectSubfolder.replace(/[<>:"/\\|?*]/g, '_').trim().replace(/[. ]+$/, '')
         : '';
       const destDir = safeSub ? path.join(folder, safeSub) : folder;
       fs.mkdirSync(destDir, { recursive: true });
@@ -205,10 +210,9 @@ export class FfmpegModule implements AppModule {
         fs.writeFileSync(captionPath, extras.caption.trim(), 'utf8');
       }
       let coverPath: string | undefined;
-      if (extras?.coverBase64 && extras.coverBase64.trim()) {
+      if (coverBytes) {
         coverPath = path.join(destDir, `${baseNoExt}-cover.png`);
-        const raw = extras.coverBase64.replace(/^data:.*;base64,/, '');
-        fs.writeFileSync(coverPath, Buffer.from(raw, 'base64'));
+        fs.writeFileSync(coverPath, coverBytes);
       }
       return { ok: true, path: dest, captionPath, coverPath };
     } catch (err: any) {
