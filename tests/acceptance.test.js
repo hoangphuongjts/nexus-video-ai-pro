@@ -724,8 +724,42 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
     const afterStatus = applyQuickJobStatusToProjects(restored.projects, { jobId: 'qj-1', projectId: 'proj-Q', status: 'running' });
     assert.equal(afterStatus[0].quickJobs.find((j) => j.id === 'qj-1').status, 'done');
 
-    // New account workers use the same partition but must never accept another worker's result.
+    // An ambiguous result keeps its original run but frees the global slot.
     mod.cancelAll();
+    assert.equal(mod.setGlobalConcurrency(1).ok, true);
+    for (const outage of ['unresponsive', 'quota']) {
+      const jobA = { jobId: 'held-' + outage, projectId: 'proj-A', sceneId: 'scene-A', kind: 'image', prompt: 'Ảnh A' };
+      const jobB = { jobId: 'next-' + outage, projectId: 'proj-B', sceneId: 'scene-B', prompt: 'Video B' };
+      await mod.enqueueBatch([jobA, jobB]);
+      const held = mod.activeTaskByLane.get('lane-1');
+      assert.equal(held.jobId, jobA.jobId);
+      assert.equal(mod.getAccountsState().queuedCount, 1);
+      assert.equal(mod.imageWatchTimers.has(held.runId), true);
+      if (outage === 'quota') mod.updateAccount('lane-1', { status: 'quota' });
+      else mod.flagWorkerUnavailable('lane-1', 'Muse không phản hồi');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.equal(mod.imageWatchTimers.has(held.runId), false);
+      mod.onImageWatchTimeout(held.runId);
+      assert.equal(mod.activeTaskByLane.get('lane-1').runId, held.runId);
+      const other = mod.activeTaskByLane.get('lane-2');
+      assert.equal(other.jobId, jobB.jobId);
+      assert.equal(mod.getAccountsState().awaitingReconcileCount, 1);
+      assert.equal(mod.getAccountsState().accounts[0].activeJobCount, 0);
+      assert.equal(mod.getAccountsState().activeRunningCount, 1);
+      assert.equal(mod.getAccountsState().queuedCount, 0);
+      assert.ok(events.some(({ ch, p }) => ch === 'muse:jobStatus' && p.runId === held.runId && p.stepText.startsWith('Chờ đối soát')));
+
+      const late = mod.handleCapturedImage('lane-1', { base64: 'AA==', jobId: held.jobId, runId: held.runId });
+      assert.equal(late.projectId, 'proj-A');
+      assert.equal(late.sceneId, 'scene-A');
+      assert.equal(mod.activeTaskByLane.get('lane-2').runId, other.runId);
+      assert.equal(mod.getAccountsState().awaitingReconcileCount, 0);
+      mod.cancelJob(other.jobId);
+      mod.updateAccount('lane-1', { status: 'ready' });
+    }
+
+    // New account workers use the same partition but must never accept another worker's result.
     assert.equal(mod.setGlobalConcurrency(null).ok, true);
     assert.equal(mod.updateAccount('lane-1', { maxConcurrent: null }).ok, true);
     assert.equal(mod.setGlobalConcurrency(0).ok, false);

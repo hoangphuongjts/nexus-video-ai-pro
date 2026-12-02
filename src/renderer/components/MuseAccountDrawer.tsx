@@ -9,6 +9,7 @@ export interface MuseAccountItem {
   enabled: boolean;
   maxConcurrent: number | null;
   activeJobCount?: number;
+  awaitingReconcileCount?: number;
   status: 'unchecked' | 'need_login' | 'ready' | 'busy' | 'quota' | 'error' | 'paused';
   todayCount: number;
   lastError?: string;
@@ -34,6 +35,7 @@ export default function MuseAccountDrawer() {
   const [globalConc, setGlobalConc] = useState<number | null>(2);
   const [activeRunning, setActiveRunning] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [awaitingReconcileCount, setAwaitingReconcileCount] = useState(0);
   const [search, setSearch] = useState('');
   const [newAccName, setNewAccName] = useState('');
   const [editingId, setEditingId] = useState('');
@@ -48,6 +50,7 @@ export default function MuseAccountDrawer() {
     if (st.globalConcurrency === null || typeof st.globalConcurrency === 'number') setGlobalConc(st.globalConcurrency);
     if (typeof st.activeRunningCount === 'number') setActiveRunning(st.activeRunningCount);
     if (typeof st.queuedCount === 'number') setQueuedCount(st.queuedCount);
+    if (typeof st.awaitingReconcileCount === 'number') setAwaitingReconcileCount(st.awaitingReconcileCount);
   };
 
   useEffect(() => {
@@ -126,7 +129,7 @@ export default function MuseAccountDrawer() {
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
           <div>
             <div style={{ fontSize: 15, fontWeight: 800, color: '#fda4af' }}>
-              TÀI KHOẢN MUSE ({readyCount}/{accounts.length}) • Đang chạy {activeRunning}/{globalConc ?? '∞'} • Chờ {queuedCount}
+              TÀI KHOẢN MUSE ({readyCount}/{accounts.length}) • Đang chạy {activeRunning}/{globalConc ?? '∞'} • Chờ {queuedCount}{awaitingReconcileCount > 0 && ` • Đối soát ${awaitingReconcileCount}`}
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
               Mỗi hồ sơ giữ phiên Electron partition bền vững riêng (giữ nguyên lane-1, lane-2 cũ).
@@ -199,7 +202,7 @@ export default function MuseAccountDrawer() {
                       </strong>
                     )}
                     <span className={`badge ${badge.cls}`}>{badge.label}</span>
-                    <span style={{ fontSize: 11, color: 'var(--muted)' }}>• đang chạy {acc.activeJobCount || 0}</span>
+                    <span style={{ fontSize: 11, color: 'var(--muted)' }}>• đang chạy {acc.activeJobCount || 0}{!!acc.awaitingReconcileCount && ` • đối soát ${acc.awaitingReconcileCount}`}</span>
                     <label>Mỗi tài khoản tối đa <input key={String(acc.maxConcurrent)} className="input" type="text"
                       inputMode="numeric" style={{ width: 120 }} aria-label={'Số việc tối đa của ' + acc.name}
                       defaultValue={acc.maxConcurrent ?? ''} placeholder="Không giới hạn" onBlur={(event) => void saveLimit(acc.id, event.target.value)} /></label>

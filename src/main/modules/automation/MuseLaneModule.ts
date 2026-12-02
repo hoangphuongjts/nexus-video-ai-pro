@@ -42,6 +42,7 @@ export interface TaskTriple {
   accountId?: string;
   workerId?: string;
   startedAtMs?: number;
+  awaitingReconcile?: boolean;
   kind?: 'image' | 'video';
   prompt?: string;
   attachments?: MuseAttachment[];
@@ -174,7 +175,7 @@ export class MuseLaneModule implements AppModule {
     ipcMain.on('muse:webviewEvent', (event, ev: any) => {
       const laneId = this.resolveSenderLane(event.sender.id);
       const task = laneId && this.activeTaskByLane.get(laneId);
-      if (!laneId || !task || ev?.jobId !== task.jobId || ev?.runId !== task.runId) return;
+      if (!laneId || !task || task.awaitingReconcile || ev?.jobId !== task.jobId || ev?.runId !== task.runId) return;
       if (ev.type === 'error') {
         this.handleJobError(laneId, task.jobId, ev.error || 'Lỗi từ cửa sổ Muse', task.runId);
       } else if (ev.type === 'prompt_filled' || ev.type === 'manual_required') {
@@ -653,7 +654,7 @@ export class MuseLaneModule implements AppModule {
   private onImageWatchTimeout(runId: string) {
     this.imageWatchTimers.delete(runId);
     const task = this.runsByRunId.get(runId);
-    if (!task || task.kind !== 'image') return;
+    if (!task || task.kind !== 'image' || task.awaitingReconcile) return;
     if (this.activeRunIdByJobId.get(task.jobId) !== runId) return;
     if (this.canceledRunIds.has(runId) || this.failedRunIds.has(runId) || this.completedRunIds.has(runId)) return;
     const laneId = task.workerId;
@@ -777,7 +778,7 @@ export class MuseLaneModule implements AppModule {
       do {
         this.dispatchRequested = false;
         for (const laneId of this.availableWorkers()) {
-          if (this.activeTaskByLane.size + this.reservingLanes.size >= (this.globalConcurrency ?? Infinity)) break;
+          if (this.runningTaskCount() + this.reservingLanes.size >= (this.globalConcurrency ?? Infinity)) break;
           if (this.activeTaskByLane.has(laneId) || this.reservingLanes.has(laneId)) continue;
           const accountId = this.accountForWorker(laneId);
           const acc = this.accounts.find((a) => a.id === accountId);
@@ -785,7 +786,7 @@ export class MuseLaneModule implements AppModule {
             continue;
           }
 
-          if (acc?.maxConcurrent != null && this.runningOnAccount(accountId) >= acc.maxConcurrent) continue;
+          if (acc?.maxConcurrent != null && this.runningTaskCount(accountId) >= acc.maxConcurrent) continue;
 
           // Prune canceled jobs
           this.batchQueue = this.batchQueue.filter((q) => !this.canceledJobIds.has(q.jobId));
@@ -809,9 +810,9 @@ export class MuseLaneModule implements AppModule {
             }
 
             const refreshed = this.accounts.find((item) => item.id === accountId);
-            if (this.activeTaskByLane.size >= (this.globalConcurrency ?? Infinity) ||
+            if (this.runningTaskCount() >= (this.globalConcurrency ?? Infinity) ||
                 (refreshed && (!refreshed.enabled || ['paused', 'quota', 'need_login', 'error'].includes(refreshed.status) ||
-                  this.runningOnAccount(accountId) >= (refreshed.maxConcurrent ?? Infinity)))) continue;
+                  this.runningTaskCount(accountId) >= (refreshed.maxConcurrent ?? Infinity)))) continue;
             const sent = this.send(laneId, headJob);
             if (sent.ok) {
               const idx = this.batchQueue.findIndex((q) => q.jobId === headJob.jobId);
@@ -858,6 +859,7 @@ export class MuseLaneModule implements AppModule {
       } while (this.dispatchRequested);
     } finally {
       this.isDispatching = false;
+      this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
     }
   }
 
@@ -865,8 +867,12 @@ export class MuseLaneModule implements AppModule {
     return workerId.split('~')[0];
   }
 
-  private runningOnAccount(id: string): number {
-    return Array.from(this.activeTaskByLane.keys()).filter((worker) => this.accountForWorker(worker) === id).length;
+  private runningTaskCount(accountId?: string): number {
+    let count = 0;
+    for (const [workerId, task] of this.activeTaskByLane) {
+      if (!task.awaitingReconcile && (accountId === undefined || this.accountForWorker(workerId) === accountId)) count++;
+    }
+    return count;
   }
 
   private *availableWorkers(): Generator<string> {
@@ -958,15 +964,19 @@ export class MuseLaneModule implements AppModule {
   }
 
   getAccountsState() {
+    const tasks = Array.from(this.activeTaskByLane.entries());
+    const running = this.runningTaskCount();
     return {
       accounts: this.accounts.map((a) => ({
         ...a,
         isOpen: Boolean(this.lanes.get(a.id) && !this.lanes.get(a.id)!.win.isDestroyed()),
-        activeJobCount: this.runningOnAccount(a.id),
-        activeJobId: Array.from(this.activeTaskByLane.entries()).find(([id]) => this.accountForWorker(id) === a.id)?.[1].jobId || null
+        activeJobCount: this.runningTaskCount(a.id),
+        awaitingReconcileCount: tasks.filter(([workerId, task]) => task.awaitingReconcile && this.accountForWorker(workerId) === a.id).length,
+        activeJobId: tasks.find(([workerId, task]) => !task.awaitingReconcile && this.accountForWorker(workerId) === a.id)?.[1].jobId || null
       })),
       globalConcurrency: this.globalConcurrency,
-      activeRunningCount: this.activeTaskByLane.size,
+      activeRunningCount: running,
+      awaitingReconcileCount: tasks.length - running,
       queuedCount: this.batchQueue.length
     };
   }
@@ -1010,8 +1020,15 @@ export class MuseLaneModule implements AppModule {
       };
     });
     if (!found) return { ok: false, error: 'Không tìm thấy tài khoản' };
+    if (patch.status === 'quota' && this.accounts.some((a) => a.id === id && a.status === 'quota')) {
+      for (const workerId of this.activeTaskByLane.keys()) {
+        if (this.accountForWorker(workerId) === id) this.holdWorkerTask(workerId, 'Tài khoản Muse đã hết lượt.');
+      }
+    }
     this.persistAccounts();
-    if (patch.enabled || patch.maxConcurrent !== undefined || patch.status === 'ready') void this._dispatchAvailableLanes();
+    if (patch.enabled !== undefined || patch.maxConcurrent !== undefined || patch.status === 'ready' || patch.status === 'quota') {
+      void this._dispatchAvailableLanes();
+    }
     return { ok: true, state: this.getAccountsState() };
   }
 
@@ -1047,10 +1064,10 @@ export class MuseLaneModule implements AppModule {
       const status: MuseAccountStatus = !acc.enabled ? 'paused' : needLogin ? 'need_login' : acc.status === 'quota' ? 'quota' : 'unchecked';
       this.updateAccount(id, { status, lastError: needLogin ? 'Cần đăng nhập tài khoản' : '' });
       if (status === 'unchecked') void this._dispatchAvailableLanes();
-      return { ok: true, status, url };
+      return { ok: true, status, url: this.redactUrl(url) };
     } catch (err: any) {
       this.updateAccount(id, { status: 'error', lastError: err?.message || 'Lỗi kiểm tra phiên' });
-      return { ok: false, status: 'error', error: err?.message };
+      return { ok: false, status: 'error', error: this.redactText(err?.message || 'Lỗi kiểm tra phiên') };
     }
   }
 
@@ -1182,7 +1199,7 @@ export class MuseLaneModule implements AppModule {
       const safeDesc = (errorDescription || '').match(/^(?:net::)?(ERR_[A-Z0-9_]{1,64})\b/)?.[1] || 'Không có mô tả lỗi';
       const msg = `Lỗi tải trang Muse (${errorCode}: ${safeDesc}) tại ${safeUrl}`;
       console.warn(`[Muse ${laneId}] ${msg}`);
-      this.updateAccount(accountId, { status: 'error', lastError: msg });
+      this.flagWorkerUnavailable(laneId, msg);
       this.emitToRenderer('muse:event', { laneId, type: 'page_error', error: msg, url: safeUrl });
     });
 
@@ -1216,14 +1233,21 @@ export class MuseLaneModule implements AppModule {
   }
 
   private flagWorkerUnavailable(workerId: string, error: string) {
-    const accountId = this.accountForWorker(workerId);
-    this.updateAccount(accountId, { status: 'error', lastError: error });
+    this.holdWorkerTask(workerId, error);
+    this.updateAccount(this.accountForWorker(workerId), { status: 'error', lastError: error });
+    void this._dispatchAvailableLanes();
+  }
+
+  private holdWorkerTask(workerId: string, reason: string) {
     const task = this.activeTaskByLane.get(workerId);
-    if (task) this.emitToRenderer('muse:jobStatus', {
-      ...task, laneId: workerId, status: 'running', error,
+    if (!task || task.awaitingReconcile) return;
+    task.awaitingReconcile = true;
+    this.clearImageWatch(task.runId);
+    this.emitToRenderer('muse:jobStatus', {
+      jobId: task.jobId, projectId: task.projectId, runId: task.runId, laneId: workerId,
+      status: 'running', error: this.redactText(reason),
       stepText: 'Chờ đối soát Muse. Nạp kết quả đã tải hoặc hủy nếu Muse chưa nhận.'
     });
-    void this._dispatchAvailableLanes();
   }
 
   async prepare(laneId = 'lane-1') {
