@@ -92,6 +92,7 @@ export class MuseLaneModule implements AppModule {
   private store?: ConfigStore;
   private bus!: EventBus;
   private lanes = new Map<string, LaneState>();
+  private openingLanes = new Map<string, { controller: AbortController; result: Promise<{ ok: boolean; laneId: string; created?: boolean; canceled?: boolean }> }>();
   private accounts: MuseAccountProfile[] = [
     { id: 'lane-1', name: 'Tài khoản 1', partition: 'persist:muse-lane-lane-1', enabled: true, maxConcurrent: 1, status: 'unchecked', todayCount: 0 },
     { id: 'lane-2', name: 'Tài khoản 2', partition: 'persist:muse-lane-lane-2', enabled: true, maxConcurrent: 1, status: 'unchecked', todayCount: 0 }
@@ -801,6 +802,7 @@ export class MuseLaneModule implements AppModule {
           this.reservingLanes.add(laneId);
           try {
             const prepared = await this.ensure(laneId);
+            if (prepared.canceled) continue;
             if (!prepared.ok) throw new Error('Không mở được phiên Muse.');
             // Re-check cancellation after await ensure(laneId)
             if (this.canceledJobIds.has(headJob.jobId)) {
@@ -1037,7 +1039,8 @@ export class MuseLaneModule implements AppModule {
       return { ok: false, error: 'Phải giữ lại ít nhất 1 hồ sơ tài khoản.' };
     }
     const active = Array.from(this.activeTaskByLane.keys()).some((worker) => this.accountForWorker(worker) === id);
-    if (active || Array.from(this.reservingLanes).some((worker) => this.accountForWorker(worker) === id)) {
+    const pending = [...this.reservingLanes, ...this.openingLanes.keys()].some((worker) => this.accountForWorker(worker) === id);
+    if (active || pending) {
       return { ok: false, error: 'Tài khoản đang có việc. Hãy xử lý hoặc hủy việc trước khi gỡ.' };
     }
     if (this.batchQueue.some((job) => job.preferredAccountId === id)) return { ok: false, error: 'Còn việc đang chờ tài khoản này.' };
@@ -1133,14 +1136,26 @@ export class MuseLaneModule implements AppModule {
   }
 
   async ensure(laneId = 'lane-1') {
+    const pending = this.openingLanes.get(laneId);
+    if (pending) return pending.result;
     const existing = this.lanes.get(laneId);
     if (existing && !existing.win.isDestroyed()) {
       return { ok: true, laneId, created: false };
     }
 
+    const controller = new AbortController();
+    const result = this.openLane(laneId, controller.signal).finally(() => {
+      if (this.openingLanes.get(laneId)?.controller === controller) this.openingLanes.delete(laneId);
+    });
+    this.openingLanes.set(laneId, { controller, result });
+    return result;
+  }
+
+  private async openLane(laneId: string, signal: AbortSignal) {
     const partition = this._partition(laneId);
     const ses = session.fromPartition(partition);
     await this.proxyModule.applyToSession(ses, this.proxyModule.getProxy(this.accountForWorker(laneId)));
+    if (signal.aborted) return { ok: false, laneId, canceled: true };
 
     const win = new BrowserWindow({
       width: 1180,
@@ -1155,9 +1170,12 @@ export class MuseLaneModule implements AppModule {
       }
     });
 
-    win.on('unresponsive', () => this.flagWorkerUnavailable(laneId, 'Cửa sổ Muse không phản hồi.'));
+    const markUnavailable = (reason: string) => {
+      if (this.lanes.get(laneId)?.win === win) this.flagWorkerUnavailable(laneId, reason);
+    };
+    win.on('unresponsive', () => markUnavailable('Cửa sổ Muse không phản hồi.'));
     win.webContents.on('render-process-gone', (_e, details) =>
-      this.flagWorkerUnavailable(laneId, `Tiến trình Muse đã đóng (${details?.reason || 'unknown'}).`)
+      markUnavailable(`Tiến trình Muse đã đóng (${details?.reason || 'unknown'}).`)
     );
     this.attachWindowDiagnostics(laneId, win);
     win.on('show', () => this.emitToRenderer('muse:visibility', { laneId, visible: true }));
@@ -1176,10 +1194,12 @@ export class MuseLaneModule implements AppModule {
           timer = setTimeout(() => reject(new Error('Quá thời gian mở trang Muse.')), 20_000);
         })
       ]);
+      if (signal.aborted) return { ok: false, laneId, canceled: true };
       return { ok: true, laneId, created: true };
     } catch (error) {
-      this.lanes.delete(laneId);
+      if (this.lanes.get(laneId)?.win === win) this.lanes.delete(laneId);
       if (!win.isDestroyed()) win.destroy();
+      if (signal.aborted) return { ok: false, laneId, canceled: true };
       throw error;
     } finally {
       if (timer) clearTimeout(timer);
@@ -1241,7 +1261,7 @@ export class MuseLaneModule implements AppModule {
     if (!wc || typeof wc.on !== 'function') return;
 
     wc.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
-      if (!isMainFrame || errorCode === -3) return; // -3 is ERR_ABORTED (normal redirect)
+      if (this.lanes.get(laneId)?.win !== win || !isMainFrame || errorCode === -3) return; // -3 is ERR_ABORTED (normal redirect)
       const safeUrl = this.redactUrl(validatedURL);
       const safeDesc = (errorDescription || '').match(/^(?:net::)?(ERR_[A-Z0-9_]{1,64})\b/)?.[1] || 'Không có mô tả lỗi';
       const msg = `Lỗi tải trang Muse (${errorCode}: ${safeDesc}) tại ${safeUrl}`;
@@ -1260,13 +1280,14 @@ export class MuseLaneModule implements AppModule {
       const currentUrl = this.redactUrl(wc.getURL?.() || '');
       if (typeof wc.executeJavaScript !== 'function') return;
       setTimeout(() => {
-        if (win.isDestroyed()) return;
+        if (this.lanes.get(laneId)?.win !== win || win.isDestroyed()) return;
         wc.executeJavaScript(`(() => ({
           textLen: document.body ? (document.body.innerText || '').trim().length : 0,
           htmlLen: document.body ? document.body.innerHTML.length : 0,
           bg: document.body ? getComputedStyle(document.body).backgroundColor : ''
         }))()`)
           .then((info: any) => {
+            if (this.lanes.get(laneId)?.win !== win || win.isDestroyed()) return;
             console.log(`[Muse ${laneId}] did-finish-load url=${currentUrl} textLen=${info?.textLen} htmlLen=${info?.htmlLen} bg=${info?.bg}`);
             if (info && info.textLen === 0) {
               const msg = `Trang Muse tải xong nhưng nội dung trống (nền trắng) tại ${currentUrl}. Kiểm tra Proxy, mạng hoặc bấm Tải lại.`;
@@ -1298,7 +1319,7 @@ export class MuseLaneModule implements AppModule {
   }
 
   async prepare(laneId = 'lane-1') {
-    await this.ensure(laneId);
+    if (!(await this.ensure(laneId)).ok) return { ok: false, laneId };
     const lane = this.lanes.get(laneId);
     if (lane && !lane.win.isDestroyed()) {
       this.emitToRenderer('muse:event', { laneId, type: 'ready', url: this.redactUrl(lane.win.webContents.getURL()) });
@@ -1307,7 +1328,7 @@ export class MuseLaneModule implements AppModule {
   }
 
   async show(laneId = 'lane-1', visible = true) {
-    await this.ensure(laneId);
+    if (!(await this.ensure(laneId)).ok) return { ok: false, laneId };
     const lane = this.lanes.get(laneId);
     if (!lane || lane.win.isDestroyed()) return { ok: false };
     if (visible) {
@@ -1389,7 +1410,7 @@ export class MuseLaneModule implements AppModule {
 
   async recycle(laneId: string) {
     await this.kill(laneId);
-    await this.ensure(laneId);
+    if (!(await this.ensure(laneId)).ok) return { ok: false, laneId };
     this.emitToRenderer('muse:laneReset', { laneId });
     return { ok: true, laneId };
   }
@@ -1404,9 +1425,13 @@ export class MuseLaneModule implements AppModule {
   }
 
   async kill(laneId: string) {
+    const pending = this.openingLanes.get(laneId);
+    this.openingLanes.delete(laneId);
+    pending?.controller.abort();
     const lane = this.lanes.get(laneId);
-    if (lane && !lane.win.isDestroyed()) lane.win.destroy();
     this.lanes.delete(laneId);
+    if (lane && !lane.win.isDestroyed()) lane.win.destroy();
+    if (this.activeTaskByLane.has(laneId)) this.flagWorkerUnavailable(laneId, 'Cửa sổ Muse đã đóng. Cần đối soát tác vụ đang chạy.');
     return { ok: true, laneId };
   }
 
@@ -1421,7 +1446,7 @@ export class MuseLaneModule implements AppModule {
   }
 
   async veoLogin(laneId = 'lane-1', force = false) {
-    await this.ensure(laneId);
+    if (!(await this.ensure(laneId)).ok) return { ok: false, laneId };
     const lane = this.lanes.get(laneId);
     if (!lane || lane.win.isDestroyed()) return { ok: false };
     if (force || !lane.win.webContents.getURL().includes('labs.google')) {
@@ -1433,6 +1458,8 @@ export class MuseLaneModule implements AppModule {
   }
 
   dispose(): void {
+    for (const { controller } of this.openingLanes.values()) controller.abort();
+    this.openingLanes.clear();
     for (const lane of this.lanes.values()) {
       if (!lane.win.isDestroyed()) lane.win.destroy();
     }

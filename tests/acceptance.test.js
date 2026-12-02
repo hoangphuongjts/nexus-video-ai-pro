@@ -821,6 +821,78 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
   }
 });
 
+test('11b. Mở cùng hồ sơ Muse dùng chung một cửa sổ và bỏ qua sự kiện từ cửa sổ bị thay', async () => {
+  const Module = require('node:module');
+  const { EventEmitter } = require('node:events');
+  const originalLoad = Module._load;
+  const windows = [];
+  let proxyCalls = 0;
+  class FakeWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.webContents = new EventEmitter();
+      this.webContents.getURL = () => 'https://muse.ai/';
+      this.navigation = new Promise((resolve, reject) => {
+        this.finish = resolve;
+        this.fail = reject;
+      });
+      windows.push(this);
+    }
+    loadURL() { return this.navigation; }
+    isDestroyed() { return Boolean(this.destroyed); }
+    destroy() { this.destroyed = true; }
+    show() { this.shown = true; }
+    focus() {}
+  }
+  Module._load = function (request) {
+    if (request === 'electron') return { BrowserWindow: FakeWindow, session: { fromPartition: () => ({}) } };
+    return originalLoad.apply(this, arguments);
+  };
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseSingleWindow');
+  try {
+    const { MuseLaneModule } = require(outFile);
+    const mod = new MuseLaneModule();
+    mod.init({
+      resolve: (key) => key === 'proxyModule'
+        ? { getProxy: () => ({}), applyToSession: async () => { proxyCalls++; } }
+        : key === 'bus' ? { emit: () => {} } : {},
+      register: () => {}
+    });
+
+    const first = mod.ensure('lane-1');
+    const concurrentShow = mod.show('lane-1');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(windows.length, 1);
+    assert.equal(proxyCalls, 1);
+    assert.equal(windows[0].shown, undefined);
+    windows[0].finish();
+    assert.equal((await first).ok, true);
+    assert.equal((await concurrentShow).ok, true);
+    assert.equal(windows[0].shown, true);
+
+    const oldOpen = mod.ensure('lane-2');
+    await new Promise((resolve) => setImmediate(resolve));
+    const stale = windows[1];
+    await mod.kill('lane-2');
+    const newOpen = mod.ensure('lane-2');
+    await new Promise((resolve) => setImmediate(resolve));
+    const replacement = windows[2];
+    replacement.finish();
+    assert.equal((await newOpen).ok, true);
+    stale.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    stale.webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://muse.ai/', true);
+    stale.fail(new Error('Navigation canceled'));
+    assert.equal((await oldOpen).canceled, true);
+    assert.equal(mod.lanes.get('lane-2').win, replacement);
+    assert.equal(mod.getAccountsState().accounts[1].status, 'unchecked');
+    assert.equal(proxyCalls, 3);
+    mod.dispose();
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('12. Late clip missing jobId after cancel A -> C on same lane goes to Chờ gán; C stays running until valid C arrives', async () => {
   const Module = require('node:module');
   const origLoad = Module._load;
@@ -2694,6 +2766,7 @@ test('28. MuseLaneModule: làm sạch token/credentials/JSON nhạy cảm trong 
           getURL: () => 'https://fakeuser:fakepass@muse.ai/auth?access_token=fake_url_tok_111#id_token=fake_frag_222'
         }
       };
+      mod.lanes.set('lane-1', { win: fakeWin, slots: new Set() });
       mod.attachWindowDiagnostics('lane-1', fakeWin);
 
       const secrets = [

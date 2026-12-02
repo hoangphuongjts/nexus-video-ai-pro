@@ -102,11 +102,14 @@ export default function MuseAccountDrawer() {
   }
 
   const handleOpenSession = async (acc: MuseAccountItem) => {
-    await api?.museEnsure?.(acc.id);
-    await api?.museShow?.(acc.id, true);
-    const st = await api?.museAccounts?.getState?.();
-    applyState(st);
-    addLog(`Đã mở phiên trình duyệt riêng cho ${acc.name} (${acc.partition})`);
+    try {
+      const result = await api.museShow(acc.id, true);
+      if (!result?.ok) throw new Error();
+      applyState(await api.museAccounts.getState());
+      addLog(`Đã mở phiên trình duyệt riêng cho ${acc.name}`);
+    } catch {
+      addLog(`Không mở được phiên của ${acc.name}. Hãy kiểm tra lại tài khoản.`, 'warning');
+    }
   };
 
   const handleSaveProxy = async (acc: MuseAccountItem) => {
