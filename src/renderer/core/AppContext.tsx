@@ -236,6 +236,7 @@ export interface CompletedVideoItem {
   durationSec: number;
   lufs?: number;
   truePeak?: number;
+  silentAudio?: boolean;
   audioProfile?: 'standard' | 'whiteboard';
   caption: string;
   createdAt: string;

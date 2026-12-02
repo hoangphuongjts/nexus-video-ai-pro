@@ -145,7 +145,7 @@ export class FfmpegModule implements AppModule {
   measureLoudness(
     target: string,
     targetLufs = -14
-  ): Promise<{ ok: boolean; lufs?: number; truePeak?: number; compliant?: boolean; error?: string }> {
+  ): Promise<{ ok: boolean; lufs?: number; truePeak?: number; compliant?: boolean; silent?: boolean; error?: string }> {
     const ffmpegBin = getFfmpegPath();
     if (!ffmpegBin || !fs.existsSync(ffmpegBin)) {
       return Promise.resolve({ ok: false, error: 'Không tìm thấy ffmpeg.exe' });
@@ -170,8 +170,18 @@ export class FfmpegModule implements AppModule {
         }
         try {
           const parsed = JSON.parse(jsonMatch[0]);
-          const lufs = Number(Number(parsed.input_i).toFixed(2));
-          const truePeak = Number(Number(parsed.input_tp).toFixed(2));
+          if (parsed.input_i === '-inf' && parsed.input_tp === '-inf') {
+            resolve({ ok: true, silent: true });
+            return;
+          }
+          const integrated = Number(parsed.input_i);
+          const peak = Number(parsed.input_tp);
+          if (parsed.input_i == null || parsed.input_tp == null || !Number.isFinite(integrated) || !Number.isFinite(peak)) {
+            resolve({ ok: false, error: 'Không đủ tín hiệu để đo LUFS và đỉnh âm thanh.' });
+            return;
+          }
+          const lufs = Number(integrated.toFixed(2));
+          const truePeak = Number(peak.toFixed(2));
           const compliant = Math.abs(lufs - targetLufs) <= 1.5 && truePeak <= -1.0;
           resolve({ ok: true, lufs, truePeak, compliant });
         } catch (err: any) {

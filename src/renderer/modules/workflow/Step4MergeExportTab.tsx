@@ -440,8 +440,9 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
 
       const targetLufs = audioProfile === 'whiteboard' ? -16 : -14;
       const loudRes = await api.ffmpeg.measureLoudness(`@work/${finalWork}`, targetLufs);
-      const lufs = loudRes?.ok ? loudRes.lufs : undefined;
-      const truePeak = loudRes?.ok ? loudRes.truePeak : undefined;
+      const lufs = loudRes?.ok && Number.isFinite(loudRes.lufs) ? loudRes.lufs : undefined;
+      const truePeak = loudRes?.ok && Number.isFinite(loudRes.truePeak) ? loudRes.truePeak : undefined;
+      const silentAudio = loudRes?.silent === true;
       if (loudRes?.ok && loudRes.compliant === false) {
         addLog(`Cảnh báo âm thanh lệch chuẩn (${lufs} LUFS, TP ${truePeak} dBTP; mục tiêu ${targetLufs} LUFS)`, 'warning');
       }
@@ -465,6 +466,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         durationSec: realDurationSec,
         lufs,
         truePeak,
+        silentAudio,
         audioProfile,
         caption,
         createdAt: new Date().toISOString()
@@ -472,7 +474,9 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       addCompletedVideo(doneVideoItem);
       setLastExportedItem(doneVideoItem);
       onExport?.(savedPath);
-      addLog(`Ghép phim hoàn tất (${lufs ?? targetLufs} LUFS, TP ${truePeak ?? '-1.5'} dBTP): ${savedPath}`);
+      const audioDetails = silentAudio ? 'Không có tiếng' : lufs !== undefined && truePeak !== undefined
+        ? `${lufs} LUFS, TP ${truePeak} dBTP` : 'Chưa đo được âm lượng';
+      addLog(`Ghép phim hoàn tất (${audioDetails}): ${savedPath}`);
     } catch (err: any) {
       const msg = err?.message || 'Lỗi ghép phim không xác định';
       setRenderError(msg);

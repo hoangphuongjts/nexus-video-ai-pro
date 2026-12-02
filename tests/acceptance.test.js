@@ -2754,6 +2754,14 @@ test('31. Kiểm tra đầu vào Ghép phim và xuất MP4, caption, ảnh bìa 
     assert.equal(audio.code, 0, audio.stderr);
     assert.equal((await probeMergeInput(ffmpeg, audioName, 'Giọng thoại', 'audio')).hasAudio, true);
     await assert.rejects(probeMergeInput(ffmpeg, audioName, 'Cảnh 3', 'video'), /Cảnh 3.*hình ảnh video/);
+    const silence = runFfmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=1.2', 'im-lang.wav'], ffmpeg.workDir);
+    assert.equal(silence.code, 0, silence.stderr);
+    assert.deepEqual(await ffmpeg.measureLoudness('@work/im-lang.wav'), { ok: true, silent: true });
+    const tone = runFfmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=1.2', 'co-tieng.wav'], ffmpeg.workDir);
+    assert.equal(tone.code, 0, tone.stderr);
+    const loudness = await ffmpeg.measureLoudness('@work/co-tieng.wav');
+    assert.equal(loudness.ok, true);
+    assert.ok(Number.isFinite(loudness.lufs) && Number.isFinite(loudness.truePeak));
     const root = path.join(tmpDir, 'Video xuất thử');
     const project = 'Dự án giọng Việt';
     const caption = 'Video thử hai cảnh';
