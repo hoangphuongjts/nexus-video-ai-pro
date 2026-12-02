@@ -2779,3 +2779,70 @@ test('31. Kiểm tra đầu vào Ghép phim và xuất MP4, caption, ảnh bìa 
     fs.rmSync(media.tmpDir, { recursive: true, force: true });
   }
 });
+
+test('32. Timeline GHÉP giữ mốc thoại và phụ đề sau khi cắt lặng và đổi tốc độ', () => {
+  const pipeline = compileTsToTemp('src/shared/ffmpegPipeline.ts', 'MergeVoicePipeline');
+  const media = compileTsToTemp('src/renderer/modules/workflow/mergeMedia.ts', 'MergeVoiceFit');
+  const dir = pipeline.tmpDir;
+  try {
+    const { buildMergeFfmpegArgs, buildSrtContent, buildVoicePreparationArgs, mergeClipDuration } = require(pipeline.outFile);
+    const { fitVoiceToScene } = require(media.outFile);
+    const run = (args) => {
+      const result = runFfmpeg(args.map((arg) => arg.startsWith('@work/') ? arg.slice(6) : arg), dir);
+      assert.equal(result.code, 0, result.stderr.slice(-800));
+    };
+    run(['-f', 'lavfi', '-i', 'color=blue:s=64x96:r=30:d=0.75', '-c:v', 'libx264', 'c1.mp4']);
+    run(['-f', 'lavfi', '-i', 'color=red:s=64x96:r=30:d=0.5', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=0.85', '-c:v', 'libx264', '-c:a', 'aac', 'c2.mp4']);
+    run([
+      '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=0.20',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.18:r=44100',
+      '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=0.30',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.18:r=44100',
+      '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=0.20',
+      '-filter_complex', '[0:a][1:a][2:a][3:a][4:a]concat=n=5:v=0:a=1', 'raw.wav'
+    ]);
+    run(['-f', 'lavfi', '-i', 'sine=frequency=720:duration=0.25', 'raw2.wav']);
+    const speed = 1.25;
+    run(buildVoicePreparationArgs('raw.wav', 'voice1.wav', speed, true));
+    run(buildVoicePreparationArgs('raw2.wav', 'voice2.wav', speed, false));
+    const firstDuration = probeMedia(path.join(dir, 'voice1.wav')).durationSec;
+    const secondDuration = probeMedia(path.join(dir, 'voice2.wav')).durationSec;
+    assert.ok(firstDuration > 0.40 && firstDuration < 0.60, 'Cắt lặng hai đầu, giữ khoảng nghỉ giữa hai âm');
+    assert.ok(secondDuration >= 0.17 && secondDuration <= 0.22);
+    const clips = ['c1.mp4', 'c2.mp4'].map((name) => {
+      const probe = probeMedia(path.join(dir, name));
+      return { workName: name, durationSec: probe.durationSec, hasAudio: probe.hasAudio };
+    });
+    const boundary = mergeClipDuration(clips[0].durationSec, speed);
+    const videoEnd = boundary + mergeClipDuration(clips[1].durationSec, speed);
+    assert.throws(() => fitVoiceToScene(0, boundary + 0.1, boundary, 'Cảnh 1'), /Cảnh 1.*dài hơn/);
+    const v1 = fitVoiceToScene(0, firstDuration, boundary, 'Cảnh 1');
+    const v2 = fitVoiceToScene(boundary, secondDuration, videoEnd, 'Cảnh 2');
+    const srt = buildSrtContent([{ startSec: 0, endSec: v1, text: 'Giọng một' }, { startSec: boundary, endSec: boundary + v2, text: 'Giọng hai' }]);
+    fs.writeFileSync(path.join(dir, 'voices.srt'), srt);
+    assert.match(buildSrtContent([{ startSec: 59.9997, endSec: 60.5, text: 'Mốc phút' }]), /00:01:00,000/);
+    const { args, expectedDurationSec } = buildMergeFfmpegArgs({
+      clips, playbackSpeed: speed, aspectRatio: '9:16', trimSilence: true, srtFileName: 'voices.srt',
+      voiceSegments: [{ workName: 'voice1.wav', startSec: 0, durationSec: v1, prepared: true }, { workName: 'voice2.wav', startSec: boundary, durationSec: v2, prepared: true }],
+      outputWorkName: 'out.mp4'
+    });
+    const filter = args[args.indexOf('-filter_complex') + 1];
+    const voiceFilters = filter.split(';').filter((part) => /\[vseg\d+\]$/.test(part));
+    assert.equal(voiceFilters.length, 2);
+    assert.ok(voiceFilters.every((part) => !/silenceremove|atempo=/.test(part)), 'Hai giọng đã xử lý không bị đổi tốc độ hoặc cắt lặng lần hai');
+    assert.ok(filter.includes('adelay=' + Math.round(boundary * 1000) + '|'));
+    assert.ok(v1 <= boundary && boundary + v2 <= videoEnd);
+    run(args);
+    const output = probeMedia(path.join(dir, 'out.mp4'));
+    assert.equal(output.resolution, '1080x1920');
+    assert.equal(output.hasAudio, true);
+    assert.ok(Math.abs(output.durationSec - expectedDurationSec) <= 0.05);
+    const decoded = runFfmpeg(['-i', 'out.mp4', '-map', '0:v', '-f', 'null', '-'], dir);
+    assert.equal(decoded.code, 0, decoded.stderr);
+    const frames = [...decoded.stderr.matchAll(/frame=\s*(\d+)/g)].at(-1)?.[1];
+    assert.equal(Number(frames), Math.round(videoEnd * 30), 'Đủ khung hình theo timeline kể cả khi tiếng gốc dài hơn hình');
+  } finally {
+    fs.rmSync(pipeline.tmpDir, { recursive: true, force: true });
+    fs.rmSync(media.tmpDir, { recursive: true, force: true });
+  }
+});

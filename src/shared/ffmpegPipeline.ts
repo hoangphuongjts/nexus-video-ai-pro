@@ -15,6 +15,7 @@ export interface VoiceSegmentSpec {
   workName: string;
   startSec: number;
   durationSec?: number;
+  prepared?: boolean;
 }
 
 export interface MergePipelineOptions {
@@ -38,12 +39,11 @@ export interface MergePipelineOptions {
 }
 
 function formatSrtTime(sec: number): string {
-  const s = Math.max(0, sec);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rem = s % 60;
-  const whole = Math.floor(rem);
-  const ms = Math.round((rem - whole) * 1000);
+  const totalMs = Math.round(Math.max(0, sec) * 1000);
+  const h = Math.floor(totalMs / 3_600_000);
+  const m = Math.floor(totalMs / 60_000) % 60;
+  const whole = Math.floor(totalMs / 1000) % 60;
+  const ms = totalMs % 1000;
   const pad = (n: number, w = 2) => String(n).padStart(w, '0');
   return `${pad(h)}:${pad(m)}:${pad(whole)},${pad(ms, 3)}`;
 }
@@ -67,6 +67,24 @@ function escapeFilterPath(p: string): string {
   return p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
 }
 
+const MERGE_FPS = 30;
+const TRIM_VOICE_START = 'silenceremove=start_periods=1:start_threshold=-45dB';
+
+export function mergeClipFrameCount(durationSec: number, speed: number): number {
+  return Math.max(1, Math.round(durationSec * MERGE_FPS / speed));
+}
+
+export function mergeClipDuration(durationSec: number, speed: number): number {
+  return mergeClipFrameCount(durationSec, speed) / MERGE_FPS;
+}
+
+export function buildVoicePreparationArgs(input: string, output: string, speed: number, trimSilence: boolean): string[] {
+  // Đảo tiếng để cắt đuôi bằng cùng bộ lọc, giữ nguyên các khoảng nghỉ giữa câu.
+  const filters = trimSilence ? [TRIM_VOICE_START, 'areverse', TRIM_VOICE_START, 'areverse'] : [];
+  if (speed !== 1) filters.push('atempo=' + speed.toFixed(2));
+  return ['-i', '@work/' + input, '-vn', ...(filters.length ? ['-af', filters.join(',')] : []), '-c:a', 'pcm_s16le', '@work/' + output];
+}
+
 export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string[]; expectedDurationSec: number } {
   const [w, h] = opts.aspectRatio === '16:9' ? [1920, 1080] : [1080, 1920];
   const speed = opts.playbackSpeed > 0 ? opts.playbackSpeed : 1;
@@ -82,10 +100,10 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
 
   let nextInputIdx = opts.clips.length;
   const voiceSegs = (opts.voiceSegments || []).filter((v) => Boolean(v.workName));
-  const voiceSegIndices: Array<{ idx: number; startSec: number }> = [];
+  const voiceSegIndices: Array<VoiceSegmentSpec & { idx: number }> = [];
   if (voiceSegs.length > 0) {
     for (const seg of voiceSegs) {
-      voiceSegIndices.push({ idx: nextInputIdx++, startSec: Math.max(0, seg.startSec || 0) });
+      voiceSegIndices.push({ ...seg, idx: nextInputIdx++, startSec: Math.max(0, seg.startSec || 0) });
       args.push('-i', `@work/${seg.workName}`);
     }
   }
@@ -100,18 +118,19 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
 
   let baseDurationSec = 0;
   opts.clips.forEach((c, i) => {
-    const effDur = Math.max(0.5, c.durationSec / speed);
+    const frames = mergeClipFrameCount(c.durationSec, speed);
+    const effDur = frames / MERGE_FPS;
     baseDurationSec += effDur;
     filterParts.push(
-      `[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30${ptsExpr}[v${i}]`
+      `[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS${ptsExpr},fps=${MERGE_FPS},tpad=stop_mode=clone:stop=-1,trim=end_frame=${frames},setpts=PTS-STARTPTS[v${i}]`
     );
     if (c.hasAudio && !c.muteOnMerge) {
       filterParts.push(
-        `[${i}:a]aformat=sample_rates=44100:channel_layouts=stereo${atempoExpr}[a${i}]`
+        `[${i}:a]aformat=sample_rates=44100:channel_layouts=stereo${atempoExpr},apad,atrim=duration=${effDur.toFixed(6)},asetpts=PTS-STARTPTS[a${i}]`
       );
     } else {
       filterParts.push(
-        `anullsrc=channel_layout=stereo:sample_rate=44100:duration=${effDur.toFixed(3)}[a${i}]`
+        `anullsrc=channel_layout=stereo:sample_rate=44100:duration=${effDur.toFixed(6)}[a${i}]`
       );
     }
   });
@@ -168,8 +187,10 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
     voiceSegIndices.forEach((vs, k) => {
       const delayMs = Math.max(0, Math.round(vs.startSec * 1000));
       const delayFilter = delayMs > 0 ? `,adelay=${delayMs}|${delayMs}` : '';
+      const voiceFilters = vs.prepared ? '' : atempoExpr;
+      const durationFilter = vs.prepared && vs.durationSec ? ',atrim=duration=' + vs.durationSec.toFixed(6) : '';
       filterParts.push(
-        `[${vs.idx}:a]${sil}aformat=sample_rates=44100:channel_layouts=stereo${atempoExpr}${delayFilter}[vseg${k}]`
+        `[${vs.idx}:a]${vs.prepared ? '' : sil}aformat=sample_rates=44100:channel_layouts=stereo${voiceFilters}${durationFilter}${delayFilter}[vseg${k}]`
       );
       segPads.push(`[vseg${k}]`);
     });

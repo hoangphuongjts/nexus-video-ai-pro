@@ -22,3 +22,12 @@ export async function probeMergeInput(
   }
   return { durationSec, hasAudio: Boolean(probe.hasAudio) };
 }
+
+export function fitVoiceToScene(startSec: number, measuredSec: number, sceneEndSec: number, label: string): number {
+  const timeLeft = sceneEndSec - startSec;
+  // FFmpeg báo thời lượng đã làm tròn đến centigiây.
+  if (timeLeft <= 0 || measuredSec > timeLeft + 0.01) {
+    throw new Error(label + ': lời thoại dài hơn thời gian còn lại của cảnh. Hãy rút ngắn lời thoại hoặc dùng clip dài hơn.');
+  }
+  return Math.min(measuredSec, timeLeft);
+}
