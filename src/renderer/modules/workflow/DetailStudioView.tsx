@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Zap,
   Sparkles,
@@ -108,6 +108,7 @@ export default function DetailStudioView() {
   const sampleMediaId = sampleVideo?.mediaId;
   const sampleInspection = sampleVideo?.inspection;
   const sampleTranscript = sampleVideo?.transcript;
+  const samplePlayer = useRef<HTMLVideoElement>(null);
   const cloneNewProduct = activeProject.cloneDraftProduct || '';
   const cloneNotes = activeProject.cloneNotes || '';
   const [sampleJobs, setSampleJobs] = useState<Record<string, 'loading' | 'inspecting' | 'transcribing' | undefined>>({});
@@ -521,10 +522,10 @@ export default function DetailStudioView() {
     setSampleJobs((jobs) => ({ ...jobs, [projectId]: 'inspecting' }));
     setSampleErrors((errors) => ({ ...errors, [projectId]: undefined }));
     try {
-      const { ok, durationSec, hasAudio, cutsSec, scannedSec, error } = await api.media.inspectSample(projectId, sampleMediaId);
+      const { ok, durationSec, hasAudio, cutsSec, scannedSec, frames, error } = await api.media.inspectSample(projectId, sampleMediaId);
       if (!ok) throw new Error(error);
       updateProjectById(projectId, (project) => project.cloneSampleVideo?.mediaId === sampleMediaId ? {
-        ...project, cloneSampleVideo: { ...project.cloneSampleVideo, inspection: { durationSec, hasAudio, cutsSec, scannedSec } }
+        ...project, cloneSampleVideo: { ...project.cloneSampleVideo, inspection: { durationSec, hasAudio, cutsSec, scannedSec, frames } }
       } : project);
     } catch (error) {
       setSampleErrors((errors) => ({ ...errors, [projectId]: error instanceof Error && error.message
@@ -814,6 +815,7 @@ export default function DetailStudioView() {
               {sampleVideo?.name && <div className="label">{sampleVideo.name}</div>}
               {sampleMediaId && samplePreview?.mediaId === sampleMediaId && (
                 samplePreview.url ? <video
+                  ref={samplePlayer}
                   key={sampleMediaId}
                   src={samplePreview.url}
                   controls
@@ -828,6 +830,18 @@ export default function DetailStudioView() {
                 {sampleInspection.durationSec.toFixed(1)} giây · {sampleInspection.hasAudio ? 'Có luồng âm thanh' : 'Không có luồng âm thanh'}
                 <div>{sampleInspection.cutsSec.length ? `Điểm cắt ước tính: ${sampleInspection.cutsSec.slice(0, 19).map((sec) => sec.toFixed(1) + ' giây').join(', ')}` : 'Chưa phát hiện điểm cắt rõ.'}</div>
                 {sampleInspection.scannedSec < sampleInspection.durationSec && <div>Đã dò {sampleInspection.scannedSec} giây đầu.</div>}
+                {sampleInspection.frames?.length ? <details style={{ marginTop: 8 }}>
+                  <summary>Khung hình từng đoạn ({sampleInspection.frames.length})</summary>
+                  <div style={{ display: 'flex', gap: 6, overflowX: 'auto', padding: '6px 0' }}>
+                    {sampleInspection.frames.map((frame, index) => <button type="button" key={frame.startSec}
+                      className="btn" style={{ flex: '0 0 88px', flexDirection: 'column', padding: 4, whiteSpace: 'normal' }}
+                      aria-label={`Đoạn ${index + 1}, ${frame.startSec.toFixed(1)} đến ${frame.endSec.toFixed(1)} giây`}
+                      onClick={() => { if (samplePlayer.current) { samplePlayer.current.pause(); samplePlayer.current.currentTime = frame.atSec; } }}>
+                      {frame.imageDataUrl && <img src={frame.imageDataUrl} alt="" style={{ width: 78, height: 48, objectFit: 'contain' }} />}
+                      <span>{frame.startSec.toFixed(1)}–{frame.endSec.toFixed(1)} giây</span>
+                    </button>)}
+                  </div>
+                </details> : null}
               </div>}
               <div className="row" style={{ flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                 <select className="select" aria-label="Ngôn ngữ lời thoại video mẫu" disabled={Boolean(sampleJob)}

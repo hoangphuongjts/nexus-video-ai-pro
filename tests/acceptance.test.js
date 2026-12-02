@@ -3056,6 +3056,19 @@ test('34. Sao chép ý tưởng giữ video mẫu và kết quả dò điểm c�
     assert.equal(a.cloneSampleVideo.inspection.hasAudio, true);
     assert.deepEqual(b.cloneSampleVideo.inspection.cutsSec, []);
     assert.equal(b.cloneSampleVideo.inspection.hasAudio, false);
+    const frames = a.cloneSampleVideo.inspection.frames;
+    assert.deepEqual(frames.map(({ startSec, endSec, atSec }) => [startSec, endSec, atSec]), [[0, 1, 0.5], [1, 2, 1.5]]);
+    const brightness = frames.map(({ imageDataUrl }, index) => {
+      assert.match(imageDataUrl, /^data:image\/jpeg;base64,/);
+      const name = 'sample-frame-' + index + '.jpg';
+      fs.writeFileSync(path.join(ffmpeg.workDir, name), Buffer.from(imageDataUrl.split(',')[1], 'base64'));
+      const probe = runFfmpeg(['-i', name, '-vf', 'signalstats,metadata=print', '-frames:v', '1', '-f', 'null', '-'], ffmpeg.workDir);
+      assert.equal(probe.code, 0, probe.stderr);
+      return Number(probe.stderr.match(/lavfi\.signalstats\.YAVG=([\d.]+)/)?.[1]);
+    });
+    assert.ok(brightness[0] < 40 && brightness[1] > 200, 'Khung đầu đen, khung sau điểm cắt trắng');
+    assert.equal(b.cloneSampleVideo.inspection.frames.length, 1);
+
     assert.equal((await ffmpeg.inspectSampleVideo(path.join(ffmpeg.workDir, 'missing.mp4'))).ok, false);
     const cfg = new ConfigStore(ff.tmpDir);
     cfg.set('clone-projects', [a, b]);

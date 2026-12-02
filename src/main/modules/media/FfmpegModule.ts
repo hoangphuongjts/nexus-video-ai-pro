@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { app, type IpcMain } from 'electron';
 import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
@@ -13,6 +13,13 @@ export function getFfmpegPath(): string {
     bin = bin.replace('app.asar', 'app.asar.unpacked');
   }
   return bin;
+}
+
+interface SampleFrame {
+  startSec: number;
+  endSec: number;
+  atSec: number;
+  imageDataUrl?: string;
 }
 
 export class FfmpegModule implements AppModule {
@@ -143,14 +150,14 @@ export class FfmpegModule implements AppModule {
     });
   }
 
-  async inspectSampleVideo(target: string): Promise<{ ok: boolean; durationSec?: number; hasAudio?: boolean; cutsSec?: number[]; scannedSec?: number; error?: string }> {
+  async inspectSampleVideo(target: string): Promise<{ ok: boolean; durationSec?: number; hasAudio?: boolean; cutsSec?: number[]; scannedSec?: number; frames?: SampleFrame[]; error?: string }> {
     const probe = await this.probeDuration(target, true);
     if (!probe.ok || !probe.hasVideo || !probe.durationSec) {
       return { ok: false, error: 'Tệp mẫu không có luồng video đọc được.' };
     }
 
     const scannedSec = Math.min(probe.durationSec, 120);
-    return new Promise((resolve) => {
+    const result = await new Promise<{ ok: boolean; cutsSec?: number[]; error?: string }>((resolve) => {
       const proc = spawn(getFfmpegPath(), [
         '-hide_banner', '-loglevel', 'info', '-nostdin', '-protocol_whitelist', 'file',
         '-threads', '1', '-t', String(scannedSec), '-i', target, '-map', '0:v:0', '-an', '-sn', '-dn',
@@ -172,9 +179,32 @@ export class FfmpegModule implements AppModule {
       proc.on('error', () => resolve({ ok: false, error: 'Không chạy được FFmpeg để dò điểm cắt.' }));
       proc.on('close', (code) => {
         readLine(tail);
-        resolve(code === 0 ? { ok: true, durationSec: probe.durationSec, hasAudio: probe.hasAudio, cutsSec, scannedSec }
-          : { ok: false, error: 'FFmpeg không dò được điểm cắt của video mẫu.' });
+        resolve(code === 0 ? { ok: true, cutsSec } : { ok: false, error: 'FFmpeg không dò được điểm cắt của video mẫu.' });
       });
+    });
+    if (!result.ok || !result.cutsSec) return result;
+
+    const bounds = [0, ...result.cutsSec.slice(0, 19), scannedSec];
+    const frames: SampleFrame[] = [];
+    for (let i = 0; i < bounds.length - 1; i++) {
+      const startSec = bounds[i];
+      const endSec = bounds[i + 1];
+      const atSec = (startSec + endSec) / 2;
+      const imageDataUrl = await this.readSampleFrame(target, atSec);
+      frames.push({ startSec, endSec, atSec, imageDataUrl });
+    }
+    return { ...result, durationSec: probe.durationSec, hasAudio: probe.hasAudio, scannedSec, frames };
+  }
+
+  private readSampleFrame(target: string, atSec: number): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      execFile(getFfmpegPath(), [
+        '-hide_banner', '-loglevel', 'error', '-nostdin', '-protocol_whitelist', 'file',
+        '-threads', '1', '-ss', atSec.toFixed(3), '-i', target, '-map', '0:v:0',
+        '-frames:v', '1', '-vf', 'scale=200:200:force_original_aspect_ratio=decrease:force_divisible_by=2',
+        '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1'
+      ], { cwd: this.workDir, encoding: 'buffer', maxBuffer: 96 * 1024, timeout: 3000, windowsHide: true },
+      (error, image) => resolve(!error && image.length ? 'data:image/jpeg;base64,' + image.toString('base64') : undefined));
     });
   }
 

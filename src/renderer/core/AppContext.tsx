@@ -233,7 +233,13 @@ export interface ProjectData {
     name: string;
     mediaId?: string;
     url?: string;
-    inspection?: { durationSec: number; hasAudio: boolean; cutsSec: number[]; scannedSec: number };
+    inspection?: {
+      durationSec: number;
+      hasAudio: boolean;
+      cutsSec: number[];
+      scannedSec: number;
+      frames?: Array<{ startSec: number; endSec: number; atSec: number; imageDataUrl?: string }>;
+    };
     transcript?: { language: string; scannedSec: number; segments: Array<{ startSec: number; endSec: number; text: string }> };
   };
   cloneNotes?: string;
