@@ -80,7 +80,7 @@ contextBridge.exposeInMainWorld('api', {
     add: (name?: string) => ipcRenderer.invoke('muse:accounts:add', name),
     update: (id: string, patch: unknown) => ipcRenderer.invoke('muse:accounts:update', id, patch),
     remove: (id: string) => ipcRenderer.invoke('muse:accounts:remove', id),
-    check: (id: string) => ipcRenderer.invoke('muse:accounts:check', id),
+    check: (id: string, confirmQuota = false) => ipcRenderer.invoke('muse:accounts:check', id, confirmQuota),
     setConcurrency: (n: number | null) => ipcRenderer.invoke('muse:accounts:setConcurrency', n),
     onChanged: (cb: (p: any) => void) => subscribe('muse:accountsChanged', cb)
   },

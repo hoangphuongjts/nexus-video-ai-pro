@@ -134,7 +134,7 @@ export class MuseLaneModule implements AppModule {
     if (Array.isArray(savedAccounts) && savedAccounts.length > 0) {
       this.accounts = savedAccounts.map((a) => ({
         ...a,
-        status: a.enabled === false ? 'paused' : (a.status === 'busy' ? 'unchecked' : (a.status || 'unchecked')),
+        status: a.status === 'quota' ? 'quota' : a.enabled === false ? 'paused' : (a.status === 'busy' ? 'unchecked' : (a.status || 'unchecked')),
         maxConcurrent: a.maxConcurrent === null ? null : Number.isSafeInteger(a.maxConcurrent) && (a.maxConcurrent ?? 0) > 0 ? a.maxConcurrent : 1,
         todayCount: Number(a.todayCount) || 0
       }));
@@ -169,7 +169,7 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:accounts:add', (_e, name?: string) => this.addAccount(name));
     ipcMain.handle('muse:accounts:update', (_e, id: string, patch: Partial<MuseAccountProfile>) => this.updateAccount(id, patch));
     ipcMain.handle('muse:accounts:remove', (_e, id: string) => this.removeAccount(id));
-    ipcMain.handle('muse:accounts:check', (_e, id: string) => this.checkAccount(id));
+    ipcMain.handle('muse:accounts:check', (_e, id: string, confirmQuota?: boolean) => this.checkAccount(id, confirmQuota === true));
     ipcMain.handle('muse:accounts:setConcurrency', (_e, n: number | null) => this.setGlobalConcurrency(n));
     ipcMain.handle('veo:login', (_e, laneId: string, force: boolean) => this.veoLogin(laneId, force));
     ipcMain.on('muse:webviewEvent', (event, ev: any) => {
@@ -1007,8 +1007,8 @@ export class MuseLaneModule implements AppModule {
       if (a.id !== id) return a;
       found = true;
       const enabled = typeof patch.enabled === 'boolean' ? patch.enabled : a.enabled;
-      const status: MuseAccountStatus = !enabled
-        ? 'paused'
+      const quota = patch.status === 'quota' || (a.status === 'quota' && patch.status !== 'ready');
+      const status: MuseAccountStatus = quota ? 'quota' : !enabled ? 'paused'
         : patch.status || (a.status === 'paused' ? 'unchecked' : a.status);
       return {
         ...a,
@@ -1049,25 +1049,72 @@ export class MuseLaneModule implements AppModule {
     return { ok: true, hadActiveJob: Boolean(active), state: this.getAccountsState() };
   }
 
-  async checkAccount(id: string) {
-    const acc = this.accounts.find((a) => a.id === id);
-    if (!acc) return { ok: false, error: 'Không tìm thấy tài khoản' };
+  async checkAccount(id: string, confirmQuota = false) {
+    const account = this.accounts.find((a) => a.id === id);
+    if (!account) return { ok: false, error: 'Không tìm thấy tài khoản' };
+    if (!account.enabled) return { ok: true, status: 'paused' };
+
+    let checked: { status: 'ready' | 'need_login' | 'error'; error?: string };
     try {
-      const res = await this.ensure(id);
-      if (!res.ok) {
-        this.updateAccount(id, { status: 'error', lastError: 'Không mở được phiên trình duyệt' });
-        return { ok: false, status: 'error' };
-      }
-      const lane = this.lanes.get(id);
-      const url = lane?.win?.webContents?.getURL?.() || '';
-      const needLogin = /login|signin|accounts\.google|auth/i.test(url);
-      const status: MuseAccountStatus = !acc.enabled ? 'paused' : needLogin ? 'need_login' : acc.status === 'quota' ? 'quota' : 'unchecked';
-      this.updateAccount(id, { status, lastError: needLogin ? 'Cần đăng nhập tài khoản' : '' });
-      if (status === 'unchecked') void this._dispatchAvailableLanes();
-      return { ok: true, status, url: this.redactUrl(url) };
+      const opened = await this.ensure(id);
+      const win = this.lanes.get(id)?.win;
+      if (!opened.ok || !win || win.isDestroyed()) throw new Error('Không mở được phiên Muse.');
+      checked = await this.probeAccountWindow(win);
     } catch (err: any) {
-      this.updateAccount(id, { status: 'error', lastError: err?.message || 'Lỗi kiểm tra phiên' });
-      return { ok: false, status: 'error', error: this.redactText(err?.message || 'Lỗi kiểm tra phiên') };
+      checked = { status: 'error', error: this.redactText(err?.message || 'Lỗi kiểm tra phiên Muse.') };
+    }
+
+    const current = this.accounts.find((a) => a.id === id);
+    if (!current) return { ok: false, error: 'Tài khoản đã bị gỡ.' };
+    if (!current.enabled) return { ok: true, status: 'paused' };
+    if (current.status !== account.status) {
+      return { ok: false, status: current.status, error: 'Trạng thái tài khoản vừa thay đổi. Hãy kiểm tra lại.' };
+    }
+    const keepQuota = current.status === 'quota' && (!confirmQuota || checked.status !== 'ready');
+    const status = keepQuota ? 'quota' : checked.status;
+    const lastError = checked.error || (keepQuota ? 'Phiên Muse đã mở. Chờ xác nhận tài khoản có lượt trở lại.' : '');
+    this.updateAccount(id, { status, lastError });
+    return { ok: !checked.error, status, error: checked.error };
+  }
+
+  private async probeAccountWindow(win: BrowserWindow): Promise<{ status: 'ready' | 'need_login' | 'error'; error?: string }> {
+    const wc = win.webContents;
+    const url = wc.getURL();
+    const page = new URL(url || 'about:blank');
+    const museOrigin = new URL(DEFAULT_MUSE_URL).origin;
+    const isMuse = page.origin === museOrigin;
+    const loginPath = /(?:^|\/)(?:login|sign-?in|auth)(?:\/|$)/i.test(page.pathname);
+    if (page.origin === 'https://accounts.google.com' || (isMuse && loginPath)) {
+      return { status: 'need_login', error: 'Cần đăng nhập tài khoản Muse.' };
+    }
+    if (!isMuse || wc.isLoadingMainFrame() || wc.isCrashed()) {
+      return { status: 'error', error: 'Trang Muse chưa tải được. Mở phiên và kiểm tra lại.' };
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const probe = await Promise.race([
+        wc.executeJavaScript(`(() => {
+          const visible = (selector) => Array.from(document.querySelectorAll(selector)).some(
+            (element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible'
+          );
+          return {
+            login: visible('input[type="password"]'),
+            composer: visible('textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"]')
+          };
+        })()`) as Promise<{ login: boolean; composer: boolean }>,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('Cửa sổ Muse không phản hồi khi kiểm tra.')), 5000);
+        })
+      ]);
+      if (win.isDestroyed() || wc.getURL() !== url || wc.isLoadingMainFrame() || wc.isCrashed()) {
+        return { status: 'error', error: 'Trang Muse vừa đổi hoặc chưa tải xong. Hãy kiểm tra lại.' };
+      }
+      if (probe.login) return { status: 'need_login', error: 'Cần đăng nhập tài khoản Muse.' };
+      return probe.composer ? { status: 'ready' }
+        : { status: 'error', error: 'Chưa thấy ô soạn Muse. Mở phiên, kiểm tra trang rồi thử lại.' };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

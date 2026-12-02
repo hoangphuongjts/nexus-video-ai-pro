@@ -759,6 +759,38 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
       mod.updateAccount('lane-1', { status: 'ready' });
     }
 
+    // Recheck evaluates the page and releases an exhausted account only after confirmation.
+    const webContents = mod.lanes.get('lane-1').win.webContents;
+    let url = 'https://muse.ai/';
+    let probe = { login: false, composer: false };
+    Object.assign(webContents, {
+      getURL: () => url, isLoadingMainFrame: () => false, isCrashed: () => false,
+      executeJavaScript: async () => probe
+    });
+    mod.updateAccount('lane-1', { status: 'error' });
+    const waiting = { jobId: 'recheck-waiting', projectId: 'proj-A', preferredAccountId: 'lane-1', prompt: 'Video' };
+    await mod.enqueueBatch([waiting]);
+    assert.equal((await mod.checkAccount('lane-1')).status, 'error');
+    assert.equal(mod.getAccountsState().queuedCount, 1);
+    url = 'https://muse.ai/login';
+    assert.equal((await mod.checkAccount('lane-1')).status, 'need_login');
+    assert.equal(mod.getAccountsState().queuedCount, 1);
+    url = 'https://muse.ai/';
+    probe = { login: true, composer: true };
+    assert.equal((await mod.checkAccount('lane-1')).status, 'need_login');
+    mod.updateAccount('lane-1', { status: 'quota' });
+    mod.updateAccount('lane-1', { enabled: false });
+    assert.equal((await mod.checkAccount('lane-1', true)).status, 'paused');
+    mod.updateAccount('lane-1', { enabled: true });
+    assert.equal((await mod.checkAccount('lane-1', true)).status, 'quota');
+    probe = { login: false, composer: true };
+    assert.equal((await mod.checkAccount('lane-1')).status, 'quota');
+    assert.equal(mod.getAccountsState().queuedCount, 1);
+    assert.equal((await mod.checkAccount('lane-1', true)).status, 'ready');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(mod.activeTaskByLane.get('lane-1').jobId, waiting.jobId);
+    mod.cancelJob(waiting.jobId);
+
     // New account workers use the same partition but must never accept another worker's result.
     assert.equal(mod.setGlobalConcurrency(null).ok, true);
     assert.equal(mod.updateAccount('lane-1', { maxConcurrent: null }).ok, true);

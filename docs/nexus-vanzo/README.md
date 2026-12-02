@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Rà soát tài khoản Muse.** Kiểm tra trang và ô soạn trước khi trả tài khoản vào hàng đợi. Tài khoản hết lượt cần xác nhận đã có lượt. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Điều phối Muse khi chờ đối soát.** Tác vụ đang chờ xác minh giải phóng suất chung và giữ mã lần chạy. Bảng tài khoản hiển thị riêng số việc đối soát. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Nghe toàn cảnh theo lượt.** Studio phát từng người đúng thứ tự và dừng khi đổi dự án. Đã kiểm tra hai giọng SAPI trên Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

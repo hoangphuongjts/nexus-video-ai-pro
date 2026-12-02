@@ -72,13 +72,17 @@ export default function MuseAccountDrawer() {
     addLog(`Đã thêm hồ sơ Muse: ${res?.account?.name || 'Mới'}`);
   };
 
-  const handleCheck = async (id: string) => {
+  const handleCheck = async (account: MuseAccountItem, confirmQuota = false) => {
+    const { id, name } = account;
     setCheckingId(id);
     try {
-      const res = await api?.museAccounts?.check?.(id);
+      const res = await api.museAccounts.check(id, confirmQuota);
       const st = await api?.museAccounts?.getState?.();
       applyState(st);
-      addLog(`Kiểm tra tài khoản ${id}: ${res?.status || 'xong'}`);
+      const result = res?.error || STATUS_BADGE[res?.status]?.label || 'Không nhận được kết quả kiểm tra';
+      addLog(`Kiểm tra ${name} — ${result}`, res?.ok ? 'info' : 'warning');
+    } catch {
+      addLog(`Không kiểm tra được ${name}. Hãy thử lại.`, 'warning');
     } finally {
       setCheckingId('');
     }
@@ -92,8 +96,8 @@ export default function MuseAccountDrawer() {
   };
 
   async function recheckPaused() {
-    for (const account of accounts.filter((item) => ['error', 'quota', 'need_login', 'paused'].includes(item.status))) {
-      await handleCheck(account.id);
+    for (const account of accounts.filter((item) => item.enabled && ['error', 'quota', 'need_login'].includes(item.status))) {
+      await handleCheck(account);
     }
   }
 
@@ -220,17 +224,15 @@ export default function MuseAccountDrawer() {
                       />
                       <span>Nhận việc</span>
                     </label>
-                    <button className="btn" style={{ padding: '4px 8px', fontSize: 11.5 }} disabled={checkingId === acc.id} onClick={() => handleCheck(acc.id)}>
+                    <button className="btn" style={{ padding: '4px 8px', fontSize: 11.5 }} disabled={!acc.enabled || !!checkingId} onClick={() => void handleCheck(acc)}>
                       <RefreshCw size={12} /> {checkingId === acc.id ? 'Đang kiểm tra...' : 'Kiểm tra'}
                     </button>
                     {acc.status !== 'quota' && <button className="btn" onClick={async () => {
                       const result = await api.museAccounts.update(acc.id, { status: 'quota', lastError: 'Người dùng báo tài khoản hết lượt.' });
                       if (result.state) applyState(result.state);
                     }}>Báo hết lượt</button>}
-                    {acc.status === 'quota' && <button className="btn" onClick={async () => {
-                      const result = await api.museAccounts.update(acc.id, { status: 'ready', lastError: '' });
-                      if (result.state) applyState(result.state);
-                    }}>Đã kiểm tra, nhận lại việc</button>}
+                    {acc.status === 'quota' && <button className="btn" disabled={!acc.enabled || !!checkingId}
+                      onClick={() => void handleCheck(acc, true)}>Đã có lượt, nhận lại việc</button>}
                     <button className="btn btn-primary" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => handleOpenSession(acc)}>
                       <Eye size={12} /> Mở phiên
                     </button>
