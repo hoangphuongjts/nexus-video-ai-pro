@@ -41,6 +41,27 @@ const TEMPLATES = [
 const VISUAL_STYLES = ['Vlog thực tế', 'Điện ảnh', 'Review sản phẩm', 'Livestream bán hàng', 'Hoài cổ 90s', 'Hoạt hình 3D'];
 const MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuyên gia, điềm tĩnh'];
 
+export function evaluateSceneDialogueWordCount(dialogue: string, durationSec = 10): {
+  words: number;
+  durationSec: number;
+  minSuggested: number;
+  maxSuggested: number;
+  overLimit: boolean;
+} {
+  const trimmed = String(dialogue || '').trim();
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  const safeDuration = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 10;
+  const minSuggested = Math.max(1, Math.round(safeDuration * 3.2));
+  const maxSuggested = Math.max(minSuggested, Math.round(safeDuration * 3.8));
+  return {
+    words,
+    durationSec: safeDuration,
+    minSuggested,
+    maxSuggested,
+    overLimit: words > maxSuggested
+  };
+}
+
 export default function DetailStudioView() {
   const {
     activeProject,
@@ -118,6 +139,7 @@ export default function DetailStudioView() {
   const sampleJob = sampleJobs[activeProject.id];
   const cloneProducts = activeProject.cloneProducts || [];
   const [cloneSending, setCloneSending] = useState(false);
+  const [isGeneratingScript, setIsGeneratingScript] = useState(false);
 
   useEffect(() => {
     if (!sampleMediaId) return;
@@ -336,11 +358,13 @@ export default function DetailStudioView() {
   };
 
   const handleSendIdeaToAi = async () => {
+    if (isGeneratingScript) return false;
     const prompt = buildAiScriptPrompt();
     setLastAiPromptText(prompt);
     setAiValidationErrors([]);
     const reqId = `aireq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setAiRequestId(reqId);
+    setIsGeneratingScript(true);
     setAiPromptStatus({ ok: true, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: 'Đang lập kịch bản trong tab (Muse agent trước, OpenAI dự phòng)…' });
     try {
       const res = await api?.ai?.generateScript?.({
@@ -367,6 +391,8 @@ export default function DetailStudioView() {
     } catch (err: any) {
       setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: err?.message || 'Lỗi kết nối AI.' });
       return false;
+    } finally {
+      setIsGeneratingScript(false);
     }
   };
 
@@ -591,7 +617,17 @@ export default function DetailStudioView() {
     });
   };
 
-  const handleGenerateScript = () => {
+  const handleGenerateScript = async () => {
+    if (scenes.length > 0) {
+      setStudioView('scenes');
+      setStudioStep('step1');
+      return;
+    }
+    if (typeof api?.ai?.generateScript === 'function') {
+      setInspectorTab('ai');
+      if (await handleSendIdeaToAi()) return;
+    }
+
     const cast = characters.filter((c) => castCharacterIds.includes(c.id));
     const charParts = cast
       .map((c) => `${c.name} (${c.appearance}${c.faceLocked ? `, FACE-LOCK seed:${c.seed}` : ''})`);
@@ -612,6 +648,7 @@ export default function DetailStudioView() {
     const generated: SceneItem[] = Array.from({ length: count }).map((_, i) => ({
       id: `scene-${Date.now()}-${i + 1}`,
       index: i + 1,
+      durationSec: 10,
       visualPrompt: `Cảnh ${i + 1}/${count}: ${charAnchor}.${bgAnchor} Trải nghiệm & cận cảnh ${product.title || 'sản phẩm'}. ${scriptCfg.generalIdea || ''}`,
       dialogue: !scriptCfg.hasDialogue
         ? ''
@@ -628,7 +665,7 @@ export default function DetailStudioView() {
     setScenes(generated);
     setStudioView('scenes');
     setStudioStep('step1');
-    addLog(`[Tạo bản nháp] Đã sinh ${count} cảnh cho dự án ${activeProject.name}.`);
+    addLog(`[Tạo bản nháp] AI chưa sẵn sàng — đã sinh ${count} cảnh nháp cục bộ cho dự án ${activeProject.name}.`);
   };
 
   const updateScene = (id: string, patch: Partial<SceneItem>) => {
@@ -1044,8 +1081,8 @@ export default function DetailStudioView() {
             onChange={(e) => updateCfg({ generalIdea: e.target.value })}
           />
           <div className="row" style={{ gap: 6, marginBottom: 6 }}>
-            <button className="btn btn-ruby" style={{ flex: 1, fontSize: 11.5 }} onClick={handleSendIdeaToAi}>
-              <Sparkles size={13} /> Lập kịch bản bằng AI
+            <button className="btn btn-ruby" style={{ flex: 1, fontSize: 11.5 }} disabled={isGeneratingScript} onClick={handleSendIdeaToAi}>
+              <Sparkles size={13} /> {isGeneratingScript ? 'Đang lập kịch bản...' : 'Lập kịch bản bằng AI'}
             </button>
           </div>
           {aiPromptStatus && aiPromptStatus.projectId === activeProject.id && (
@@ -1209,10 +1246,10 @@ export default function DetailStudioView() {
             <button
               className={`btn ${scenes.length === 0 ? 'btn-yellow' : 'btn-success'}`}
               style={{ justifyContent: 'space-between' }}
-              disabled={!canStep2}
+              disabled={!canStep2 || isGeneratingScript}
               onClick={handleGenerateScript}
             >
-              <span>1. Tạo bản nháp</span>
+              <span>{isGeneratingScript ? '1. Đang lập kịch bản...' : '1. Tạo bản nháp'}</span>
               <span>{scenes.length > 0 ? `${scenes.length} cảnh` : 'TIẾP THEO'}</span>
             </button>
             <button
@@ -1522,6 +1559,25 @@ export default function DetailStudioView() {
                   </div>
 
                   <textarea className="textarea" style={{ minHeight: 58, marginBottom: 6 }} value={scene.visualPrompt} onChange={(e) => updateScene(scene.id, { visualPrompt: e.target.value })} />
+                  {(() => {
+                    const wc = evaluateSceneDialogueWordCount(scene.dialogue, scene.durationSec);
+                    const durLabel = wc.durationSec.toLocaleString('vi-VN', { maximumFractionDigits: 2 });
+                    return (
+                      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span style={{ fontSize: 11, color: 'var(--muted)' }}>Lời thoại cảnh {scene.index}</span>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: wc.overLimit ? '#fca5a5' : 'var(--muted)',
+                            fontWeight: wc.overLimit ? 700 : 400
+                          }}
+                        >
+                          {wc.words} từ / ~{durLabel}s (gợi ý {wc.minSuggested}–{wc.maxSuggested} từ)
+                          {wc.overLimit ? ' · Quá dài' : ''}
+                        </span>
+                      </div>
+                    );
+                  })()}
                   <div className="row" style={{ alignItems: 'flex-start', gap: 6, marginBottom: 6 }}>
                     <textarea className="textarea" style={{ minHeight: 46, flex: 1 }} value={scene.dialogue} onChange={(e) => updateScene(scene.id, { dialogue: e.target.value })} />
                     <button

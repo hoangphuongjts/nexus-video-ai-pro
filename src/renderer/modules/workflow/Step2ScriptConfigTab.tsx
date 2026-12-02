@@ -83,6 +83,8 @@ export default function Step2ScriptConfigTab() {
 
   const api = (window as any).api;
   const [reviewAi, setReviewAi] = useState<'none' | 'chatgpt' | 'gemini' | 'muse'>('chatgpt');
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewFeedback, setReviewFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const update = (patch: Partial<typeof scriptCfg>) => setScriptCfg((prev) => ({ ...prev, ...patch }));
@@ -153,12 +155,22 @@ export default function Step2ScriptConfigTab() {
       `\nHãy kiểm tra sự đồng nhất nhân vật/sản phẩm/bối cảnh, sửa lỗi xung đột khung hình và trả về JSON {"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...","dialogue":"...","hasProduct":true}]} để nạp thẳng vào Bước 3.`
     ].join('\n');
 
+    setReviewLoading(true);
+    setReviewFeedback(null);
     try {
-      const result = await api.ai.sendTask({ provider: reviewAi, prompt: reviewPrompt, includeSkills: true, projectId: activeProject.id });
-      if (!result?.ok) throw new Error(result?.error || 'Không mở được cửa sổ AI.');
-      addLog(`[Rà kịch bản] Đã chuyển yêu cầu sang ${reviewAi.toUpperCase()}. Kiểm tra và bấm gửi trong cửa sổ AI.`);
-    } catch {
-      addLog('[Rà kịch bản] Không chuyển được yêu cầu sang cửa sổ AI.', 'error');
+      const result = await api?.ai?.generateScript?.({ prompt: reviewPrompt, includeSkills: true, projectId: activeProject.id });
+      if (!result?.ok) throw new Error(result?.error || 'Không rà được kịch bản trong tab.');
+      const msg = result.via === 'muse-agent'
+        ? '[Rà kịch bản] Đã rà kịch bản trong tab qua Muse agent — kiểm tra đề xuất để áp dụng.'
+        : '[Rà kịch bản] Đã rà kịch bản trong tab qua OpenAI — kiểm tra đề xuất để áp dụng.';
+      setReviewFeedback({ ok: true, message: msg });
+      addLog(msg);
+    } catch (err: any) {
+      const msg = err?.message || 'Không rà được kịch bản qua AI trong tab.';
+      setReviewFeedback({ ok: false, message: msg });
+      addLog(`[Rà kịch bản] ${msg}`, 'error');
+    } finally {
+      setReviewLoading(false);
     }
   };
 
@@ -391,10 +403,15 @@ export default function Step2ScriptConfigTab() {
                   <option value="gemini">Qua Gemini (kèm Skill đang bật)</option>
                   <option value="muse">Qua Muse AI (kèm Skill đang bật)</option>
                 </select>
-                <button className="btn btn-yellow" disabled={reviewAi === 'none'} onClick={handleSendForAiReview}>
-                  <Bot size={14} /> Gửi sang {reviewAi === 'none' ? 'AI' : reviewAi.toUpperCase()} đánh giá
+                <button className="btn btn-yellow" disabled={reviewAi === 'none' || reviewLoading} onClick={handleSendForAiReview}>
+                  <Bot size={14} /> {reviewLoading ? 'Đang rà kịch bản...' : `Rà kịch bản bằng AI (${reviewAi === 'none' ? 'tắt' : reviewAi.toUpperCase()})`}
                 </button>
               </div>
+              {reviewFeedback && (
+                <div style={{ fontSize: 12, color: reviewFeedback.ok ? '#4ade80' : '#fca5a5', marginTop: 6 }}>
+                  {reviewFeedback.ok ? '● ' : '⚠ '}{reviewFeedback.message}
+                </div>
+              )}
             </div>
           </div>
         )}

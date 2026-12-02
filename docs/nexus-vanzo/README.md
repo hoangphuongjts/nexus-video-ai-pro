@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Đếm từ thoại từng cảnh, rà kịch bản Bước 2 trong tab & caption AI thật.** `DetailStudioView` thêm chỉ báo số từ thoại theo thời lượng cảnh (`evaluateSceneDialogueWordCount`) và đồng bộ pipeline lập kịch bản trong tab; `Step2ScriptConfigTab` chuyển rà kịch bản sang `generateScript` trong tab; `Step4MergeExportTab` nối tạo caption AI thật (`generateSocialCaption`) kèm `tests/caption-ai.test.js`. Typecheck PASS, 61/61 test PASS, build PASS trên Windows; vẫn chờ phiên Muse A/B & Muse Agent thật, CIT Voice Studio 9 preset / Kokoro thật và 4 quyết định mở của anh. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Lập kịch bản trong tab, không mở cửa sổ riêng.** Bước 1 Lập kịch bản có ô KỊCH BẢN ngay dưới ô Ý TƯỞNG VIDEO; bấm "Lập kịch bản bằng AI" chạy qua đường việc chữ đã nối (Muse agent trước, OpenAI dự phòng), kết quả JSON hiện ngay trong ô và mở khung xem trước — không mở cửa sổ AI riêng, không mở trang đăng nhập riêng (nguyên tắc "1 tab = 1 chỗ làm việc"). Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Panel Chat Trưởng phòng gọn lại.** Panel chat chỉ giữ hội thoại + ô nhập; form giao chiến dịch chuyển sang hộp thoại mở từ bảng Tiến độ bên trái, cài đặt nhà cung cấp chữ chuyển sang hộp thoại Cài đặt (nút ⚙), trong khung chat chỉ còn chấm trạng thái nhỏ. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

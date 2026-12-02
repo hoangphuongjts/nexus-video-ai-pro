@@ -4109,3 +4109,62 @@ test('41. Lập kịch bản trong tab qua đường việc chữ đã nối —
     fs.rmSync(hubTmp, { recursive: true, force: true });
   }
 });
+
+test('42. DetailStudioView word-count indicator & in-tab script pipeline alignment (no sendTask window popup)', () => {
+  const detailSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/modules/workflow/DetailStudioView.tsx'), 'utf8');
+  const step2Src = fs.readFileSync(path.join(ROOT, 'src/renderer/modules/workflow/Step2ScriptConfigTab.tsx'), 'utf8');
+
+  // Step2ScriptConfigTab must not open a separate AI window via sendTask
+  assert.ok(!step2Src.includes('api.ai.sendTask'), 'Step2ScriptConfigTab must not call api.ai.sendTask');
+  assert.ok(step2Src.includes('generateScript'), 'Step2ScriptConfigTab handleSendForAiReview must use generateScript');
+  assert.ok(step2Src.includes('reviewLoading') && step2Src.includes('reviewFeedback'), 'Step2ScriptConfigTab must provide loading/error feedback');
+
+  // DetailStudioView must align handleGenerateScript with in-tab AI pipeline and render per-scene word count
+  assert.ok(detailSrc.includes('isGeneratingScript'), 'DetailStudioView must track in-tab script generation loading state');
+  assert.ok(detailSrc.includes('if (scenes.length > 0)'), 'handleGenerateScript must not overwrite existing scenes');
+  assert.ok(detailSrc.includes('evaluateSceneDialogueWordCount(scene.dialogue, scene.durationSec)'), 'Scene cards must display per-scene spoken word count vs duration');
+
+  // Compile evaluateSceneDialogueWordCount from DetailStudioView.tsx and test edge cases
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-wc-'));
+  try {
+    Module._load = function (request, parent, isMain) {
+      if (request === 'react' || request === 'react/jsx-runtime' || request === 'lucide-react') {
+        return new Proxy({}, { get: (_t, prop) => (prop === '__esModule' ? true : () => null) });
+      }
+      return origLoad.apply(this, arguments);
+    };
+    const outFile = path.join(tmpDir, 'detail.cjs');
+    esbuild.buildSync({
+      entryPoints: [path.join(ROOT, 'src/renderer/modules/workflow/DetailStudioView.tsx')],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node20',
+      outfile: outFile,
+      external: ['react', 'react/jsx-runtime', 'lucide-react']
+    });
+    const { evaluateSceneDialogueWordCount } = require(outFile);
+    assert.equal(typeof evaluateSceneDialogueWordCount, 'function');
+
+    const empty = evaluateSceneDialogueWordCount('', 10);
+    assert.deepEqual(empty, { words: 0, durationSec: 10, minSuggested: 32, maxSuggested: 38, overLimit: false });
+
+    const ok35 = evaluateSceneDialogueWordCount(Array(35).fill('từ').join(' '), 10);
+    assert.equal(ok35.words, 35);
+    assert.equal(ok35.overLimit, false);
+
+    const over42 = evaluateSceneDialogueWordCount(Array(42).fill('từ').join(' '), 10);
+    assert.equal(over42.words, 42);
+    assert.equal(over42.overLimit, true);
+
+    const shortScene = evaluateSceneDialogueWordCount(Array(20).fill('từ').join(' '), 5);
+    assert.equal(shortScene.minSuggested, 16);
+    assert.equal(shortScene.maxSuggested, 19);
+    assert.equal(shortScene.overLimit, true);
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

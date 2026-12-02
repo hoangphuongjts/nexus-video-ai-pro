@@ -6,6 +6,129 @@ import { fitVoiceToScene, probeMergeInput } from './mergeMedia';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { buildMergeFfmpegArgs, buildSrtContent, buildVoicePreparationArgs, mergeClipDuration, type ClipInputSpec, type SubtitleCue, type VoiceSegmentSpec } from '../../../shared/ffmpegPipeline';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
+import { checkAgentMuse, checkAgentProvider, getProviderPreference } from '../ai/marketingExecutor';
+
+export interface CaptionGenerationContext {
+  projectName?: string;
+  productTitle?: string;
+  productPrice?: string;
+  productDescription?: string;
+  visualStyle?: string;
+  mood?: string;
+  generalIdea?: string;
+  aspectRatio?: string;
+  ctaType?: string;
+  sceneDialogues?: string[];
+}
+
+export function buildLocalCaptionFallback(ctx: CaptionGenerationContext): string {
+  const title = String(ctx.productTitle || ctx.projectName || 'Sản phẩm').trim();
+  const pricePart = ctx.productPrice ? ` - Giá ${String(ctx.productPrice).trim()}` : '';
+  const desc = String(ctx.productDescription || '').trim();
+  return `${title}${pricePart}\n${desc}\n#review #sanphamhot #xuhuong`.trim();
+}
+
+export function buildCaptionPrompt(ctx: CaptionGenerationContext): string {
+  const title = String(ctx.productTitle || ctx.projectName || 'Sản phẩm').trim();
+  const scriptLines = (ctx.sceneDialogues || [])
+    .map((line) => String(line || '').trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  const contextLines = [
+    `Sản phẩm / Chủ đề: ${title}`,
+    ctx.productPrice ? `Giá: ${String(ctx.productPrice).trim()}` : '',
+    ctx.productDescription ? `Mô tả sản phẩm: ${String(ctx.productDescription).trim().slice(0, 600)}` : '',
+    ctx.visualStyle ? `Phong cách: ${ctx.visualStyle}` : '',
+    ctx.mood ? `Cảm xúc / Tông giọng: ${ctx.mood}` : '',
+    ctx.aspectRatio ? `Định dạng video: ${ctx.aspectRatio}` : '',
+    ctx.ctaType ? `Kêu gọi hành động (CTA): ${ctx.ctaType}` : '',
+    ctx.generalIdea ? `Ý tưởng chính: ${String(ctx.generalIdea).trim().slice(0, 400)}` : '',
+    scriptLines.length ? `Nội dung kịch bản / lời thoại các cảnh:\n- ${scriptLines.join('\n- ')}` : ''
+  ].filter(Boolean);
+
+  return [
+    'Bạn là chuyên gia viết nội dung mạng xã hội tiếng Việt (TikTok, Reels, YouTube Shorts, Facebook).',
+    'Hãy viết một caption tiếng Việt có dấu thật tự nhiên, cuốn hút dựa trên thông tin dự án sau:',
+    ...contextLines,
+    '',
+    'Yêu cầu:',
+    '- Mở đầu bằng 1 câu hook ngắn gây chú ý.',
+    '- Thân bài ngắn gọn (2–4 dòng), nêu đúng điểm nổi bật từ sản phẩm/kịch bản và kết bằng CTA phù hợp.',
+    '- Cuối bài kèm 4–6 hashtag tiếng Việt liên quan (viết liền không dấu hoặc có dấu chuẩn mạng xã hội).',
+    '- Chỉ trả về nội dung caption và hashtag hoàn chỉnh, không giải thích, không bọc trong ```.'
+  ].join('\n');
+}
+
+export function cleanGeneratedCaption(raw: string): string {
+  return String(raw || '')
+    .replace(/^```[\w-]*\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+}
+
+export async function generateSocialCaption(
+  api: any,
+  ctx: CaptionGenerationContext
+): Promise<{ ok: boolean; text: string; via: 'muse-agent' | 'openai' | 'fallback'; reason?: string }> {
+  const prompt = buildCaptionPrompt(ctx);
+  const preference = await getProviderPreference(api);
+  const failures: string[] = [];
+
+  if (preference !== 'openai') {
+    const muse = await checkAgentMuse(api);
+    if (muse.ready && typeof api?.museAgent?.chat === 'function') {
+      try {
+        const res = await api.museAgent.chat(prompt);
+        const text = cleanGeneratedCaption(res?.text || '');
+        if (res?.ok && text) {
+          return { ok: true, text, via: 'muse-agent' };
+        }
+        failures.push(res?.error || 'Tài khoản Muse cho agent trả về nội dung trống.');
+      } catch (err: any) {
+        failures.push(err?.message || 'Không gọi được tài khoản Muse cho agent.');
+      }
+    } else {
+      failures.push(muse.reason || 'Tài khoản Muse cho agent chưa sẵn sàng.');
+    }
+    if (preference === 'muse') {
+      return {
+        ok: false,
+        text: buildLocalCaptionFallback(ctx),
+        via: 'fallback',
+        reason: failures.join(' ')
+      };
+    }
+  }
+
+  const provider = await checkAgentProvider(api);
+  if (provider.ready && typeof api?.agentChat === 'function') {
+    try {
+      const savedModel = await api?.store?.get?.('agent:model');
+      const model = String(savedModel || 'gpt-4.1-mini').trim() || 'gpt-4.1-mini';
+      const res = await api.agentChat({
+        model,
+        role: 'coordinator',
+        messages: [{ role: 'user', text: prompt }]
+      });
+      const text = cleanGeneratedCaption(res?.text || '');
+      if (res?.ok && text) {
+        return { ok: true, text, via: 'openai' };
+      }
+      failures.push(res?.error || 'OpenAI chưa trả về caption.');
+    } catch (err: any) {
+      failures.push(err?.message || 'Không gọi được OpenAI.');
+    }
+  } else {
+    failures.push(provider.reason || 'Chưa cấu hình khóa OpenAI.');
+  }
+
+  return {
+    ok: false,
+    text: buildLocalCaptionFallback(ctx),
+    via: 'fallback',
+    reason: failures.filter(Boolean).join(' ') || 'Chưa cấu hình AI.'
+  };
+}
 
 type MergeVariant = ReturnType<typeof getQuickMergeVariants>[number];
 type BatchResult = { key: string; label: string; status: 'queued' | 'exporting' | 'saved' | 'failed' | 'skipped'; detail?: string };
@@ -132,6 +255,8 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   }, [projectId]);
   const renderingJobId = useRef<string | null>(null);
   const [loadingCover, setLoadingCover] = useState(false);
+  const [generatingCaption, setGeneratingCaption] = useState(false);
+  const [captionStatus, setCaptionStatus] = useState('');
   const [renderProgress, setRenderProgress] = useState('');
   const [renderError, setRenderError] = useState('');
   const [lastExportedItem, setLastExportedItem] = useState<CompletedVideoItem | null>(null);
@@ -224,10 +349,43 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     }
   };
 
-  const handleGenerateCaption = () => {
-    const details = selectedVariant && selectedVariant.productTitle !== product.title.trim() ? variantProduct : product;
-    const text = `${mergeProductTitle || 'Sản phẩm'} ${details?.price ? `- Giá ${details.price}` : ''}\n${details?.description || ''}\n#review #sanphamhot #xuhuong`;
-    setCaption(text.trim());
+  const handleGenerateCaption = async () => {
+    if (generatingCaption) return;
+    setGeneratingCaption(true);
+    setCaptionStatus('Đang tạo caption bằng AI trong tab...');
+    try {
+      const details = selectedVariant && selectedVariant.productTitle !== product.title.trim() ? variantProduct : product;
+      const sceneDialogues = scopedScenes
+        .flatMap((scene) => {
+          const lines = getStudioSceneDialogue({ dialogue: scene.dialogue || '', dialogueLines: scene.dialogueLines });
+          return lines.length ? lines.map((line) => line.text) : [scene.dialogue || ''];
+        })
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const result = await generateSocialCaption(api, {
+        projectName: activeProject.name,
+        productTitle: mergeProductTitle,
+        productPrice: details?.price,
+        productDescription: details?.description,
+        visualStyle: scriptCfg.visualStyle,
+        mood: scriptCfg.mood,
+        generalIdea: scriptCfg.generalIdea,
+        aspectRatio: scriptCfg.aspectRatio,
+        ctaType: scriptCfg.ctaType,
+        sceneDialogues
+      });
+      setCaption(result.text);
+      if (result.ok) {
+        const viaLabel = result.via === 'muse-agent' ? 'Muse agent' : 'OpenAI';
+        setCaptionStatus(`Đã tạo caption + hashtag qua ${viaLabel}.`);
+        addLog(`[Xuất phim] Đã tạo caption + hashtag bằng ${viaLabel}.`);
+      } else {
+        setCaptionStatus(`AI chưa sẵn sàng — đã dùng mẫu có sẵn${result.reason ? ` (${result.reason})` : ''}.`);
+        addLog(`[Xuất phim] AI tạo caption chưa khả dụng, dùng mẫu cục bộ: ${result.reason || 'chưa cấu hình'}`, 'warning');
+      }
+    } finally {
+      setGeneratingCaption(false);
+    }
   };
 
   const handleUploadCover = async (file?: File) => {
@@ -765,8 +923,13 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
           <div className="card-title" style={{ margin: 0 }}><Sparkles size={16} /> Caption & Hashtag</div>
-          <button className="btn" onClick={handleGenerateCaption}>Tạo Caption + Hashtag</button>
+          <button className="btn" disabled={generatingCaption} onClick={() => void handleGenerateCaption()}>
+            {generatingCaption ? 'Đang tạo...' : 'Tạo Caption + Hashtag'}
+          </button>
         </div>
+        {captionStatus && (
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>{captionStatus}</div>
+        )}
         <textarea className="textarea" value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="Nhập caption và hashtag cho bản xuất..." />
       </div>
       <VoiceLibraryModal open={showVoiceModal} onClose={() => setShowVoiceModal(false)} />
