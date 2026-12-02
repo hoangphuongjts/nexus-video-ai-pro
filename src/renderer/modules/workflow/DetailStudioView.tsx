@@ -22,6 +22,7 @@ import { queueMuseScenes } from './museSceneJobs';
 import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
+import UnassignedClipTray from './UnassignedClipTray';
 import { dialogueReviewInstruction, validateCreateScenesPayload } from '../../../shared/projectState';
 import { DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
 import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
@@ -73,7 +74,6 @@ export default function DetailStudioView() {
     setPendingAiAction,
     confirmAiAction,
     unassignedClips,
-    assignUnassignedClip,
     unassignedImages,
     assignUnassignedImage,
     discardUnassignedImage,
@@ -1773,11 +1773,7 @@ export default function DetailStudioView() {
                   <MuseJobActions job={job} imageMediaId={job.kind === 'video' ? scenes.find((scene) => scene.id === job.sceneId)?.imageMediaId : undefined} />
                 </div>
               ))}
-              {(unassignedClips || []).length > 0 && (
-                <button className="btn btn-warning" style={{ fontSize: 11 }} onClick={() => assignUnassignedClip(unassignedClips[0].id, activeProject.id)}>
-                  Gán clip chờ ({(unassignedClips || []).length}) vào dự án này
-                </button>
-              )}
+              <UnassignedClipTray key={activeProject.id} />
               {(unassignedImages || []).length > 0 && (
                 <div style={{ width: '100%' }}>
                   <div style={{ fontSize: 12, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>

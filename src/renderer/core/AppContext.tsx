@@ -178,6 +178,7 @@ export interface UnassignedClip {
   laneId: string;
   name: string;
   workName: string;
+  reason?: string;
 }
 
 export interface UnassignedImage {
@@ -429,6 +430,7 @@ interface AppContextValue {
 
   unassignedClips: UnassignedClip[];
   assignUnassignedClip: (clipId: string, targetProjectId: string) => void;
+  assignUnassignedClipToJob: (clipId: string, jobId: string, runId: string) => Promise<{ ok: boolean; error?: string }>;
 
   unassignedImages: UnassignedImage[];
   assignUnassignedImage: (imageId: string, jobId: string) => void;
@@ -816,7 +818,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     const u7 = api.onMuseUnassignedClip?.((clip: any) => {
       setUnassignedClips((prev) => [
-        { id: clip.workName, laneId: clip.laneId || 'lane-1', name: clip.name || clip.workName, workName: clip.workName },
+        { id: clip.workName, laneId: clip.laneId || 'lane-1', name: clip.name || clip.workName, workName: clip.workName, reason: clip.reason },
         ...prev
       ]);
       addLog(`[Chờ gán] Có clip chưa xác định nguồn: ${clip.workName}`, 'warning');
@@ -1035,6 +1037,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addLog(`Đã gán clip ${clip.workName} vào dự án ${targetProjectId}.`);
   };
 
+  const assignUnassignedClipToJob = async (clipId: string, jobId: string, runId: string) => {
+    const result = await (window as any).api.museAssignUnassignedClip(clipId, jobId, runId);
+    if (result.ok) {
+      setUnassignedClips((prev) => prev.filter((clip) => clip.id !== clipId));
+      addLog('Đã gán clip chờ vào đúng tác vụ Muse.');
+    }
+    return result;
+  };
+
   // Gán tay ảnh trong khay chờ cho job ảnh đang chạy: main kiểm tra lại lúc
   // gán (job còn đúng lần chạy đang mở, chưa hủy/lỗi/hoàn tất); gán xong
   // ảnh về đúng cảnh qua đường imageCaptured như ảnh bắt tự động.
@@ -1144,6 +1155,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         addCompletedVideo,
         unassignedClips,
         assignUnassignedClip,
+        assignUnassignedClipToJob,
         unassignedImages,
         assignUnassignedImage,
         discardUnassignedImage,

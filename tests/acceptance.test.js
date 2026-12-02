@@ -932,21 +932,33 @@ test('12. Late clip missing jobId after cancel A -> C on same lane goes to Chờ
   const { outFile: mlFile, tmpDir: mlTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseLate');
   try {
     const { MuseLaneModule } = require(mlFile);
+    const files = new Map();
+    let failCaptureWrite = false;
     const events = [];
     const mod = new MuseLaneModule();
     mod.init({
       resolve: (k) => {
         if (k === 'bus') return { emit: (_e, msg) => events.push({ ch: msg.channel, p: msg.payload }) };
-        if (k === 'ffmpegModule') return { write: () => ({ ok: true }) };
+        if (k === 'ffmpegModule') return {
+          write: (name, base64) => {
+            if (failCaptureWrite && name.startsWith('captured-')) throw new Error('Disk full');
+            files.set(name, base64);
+            return { ok: true };
+          },
+          read: (name) => ({ base64: files.get(name) }),
+          remove: (name) => files.delete(name)
+        };
         return {};
       },
       register: () => {}
     });
-    mod.lanes.set('lane-1', {
-      win: { isDestroyed: () => false, webContents: { id: 1, send: () => {} } },
-      partition: 'persist:lane-1',
-      slots: new Set()
-    });
+    for (const [id, lane] of ['lane-1', 'lane-2'].entries()) {
+      mod.lanes.set(lane, {
+        win: { isDestroyed: () => false, webContents: { id: id + 1, send: () => {} } },
+        partition: 'persist:' + lane,
+        slots: new Set()
+      });
+    }
 
     // 1. Start A on lane-1
     const sA = mod.send('lane-1', { projectId: 'proj-A', jobId: 'job-A', runId: 'run-A1' });
@@ -970,6 +982,27 @@ test('12. Late clip missing jobId after cancel A -> C on same lane goes to Chờ
     assert.equal(validC.ok, true);
     assert.equal(validC.jobId, 'job-C');
     assert.equal(validC.projectId, 'proj-C');
+
+    // User assignment requires the precise active run from the originating worker.
+    const destination = { projectId: 'proj-D', sceneId: 'scene-D', jobId: 'job-D', runId: 'run-D1' };
+    mod.send('lane-1', destination);
+    mod.send('lane-2', { projectId: 'proj-E', sceneId: 'scene-E', jobId: 'job-E', runId: 'run-E1' });
+    const pending = mod.handleCapturedVideo('lane-1', { base64: 'CCCC', width: 720, height: 1280 });
+    assert.equal(mod.assignUnassignedClip(pending.workName, 'job-E', 'run-E1').ok, false);
+    assert.equal(mod.assignUnassignedClip(pending.workName, 'job-D', 'run-D0').ok, false);
+    failCaptureWrite = true;
+    assert.equal(mod.assignUnassignedClip(pending.workName, 'job-D', 'run-D1').ok, false);
+    assert.equal(files.has(pending.workName), true);
+    assert.equal(mod.activeTaskByLane.get('lane-1').runId, 'run-D1');
+    failCaptureWrite = false;
+    assert.equal(mod.assignUnassignedClip(pending.workName, 'job-D', 'run-D1').ok, true);
+    assert.equal(files.has(pending.workName), false);
+    assert.equal(mod.assignUnassignedClip(pending.workName, 'job-D', 'run-D1').ok, false);
+    const saved = events.find((e) => e.ch === 'muse:videoCaptured' && e.p.runId === 'run-D1');
+    assert.equal(saved.p.projectId, 'proj-D');
+    assert.equal(saved.p.sceneId, 'scene-D');
+    assert.equal(files.get(saved.p.workName), 'CCCC');
+    assert.equal(mod.activeTaskByLane.get('lane-2').runId, 'run-E1');
   } finally {
     Module._load = origLoad;
     fs.rmSync(mlTmp, { recursive: true, force: true });

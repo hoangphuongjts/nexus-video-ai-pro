@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('api', {
   museEnqueueBatch: (jobs: unknown[]) => ipcRenderer.invoke('muse:enqueueBatch', jobs),
   museCancelJob: (jobId: string) => ipcRenderer.invoke('muse:cancelJob', jobId),
   museImportResult: (jobId: string, runId: string) => ipcRenderer.invoke('muse:importResult', jobId, runId),
+  museAssignUnassignedClip: (clipId: string, jobId: string, runId: string) => ipcRenderer.invoke('muse:assignUnassignedClip', clipId, jobId, runId),
   museAssignUnassignedImage: (imageId: string, jobId: string) => ipcRenderer.invoke('muse:assignUnassignedImage', imageId, jobId),
   museDiscardUnassignedImage: (imageId: string) => ipcRenderer.invoke('muse:discardUnassignedImage', imageId),
   museCancelAll: (projectId?: string) => ipcRenderer.invoke('muse:cancelAll', projectId),

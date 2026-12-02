@@ -130,7 +130,7 @@ export function applyCapturedClipToProjects<T extends ProjectRecordLike>(
     scenes: clip.sceneId
       ? p.scenes.map((sc) =>
           sc.id === clip.sceneId
-            ? { ...sc, videoWorkName: clip.workName, videoMediaId: clip.mediaId || sc.videoMediaId, status: 'video_done' }
+            ? { ...sc, videoWorkName: clip.workName, videoMediaId: clip.mediaId ?? (clip.workName === sc.videoWorkName ? sc.videoMediaId : undefined), status: 'video_done' }
             : sc
         )
       : p.scenes

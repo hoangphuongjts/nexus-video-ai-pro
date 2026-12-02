@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Plus, Trash2, Search, Square, Play, Eye, RotateCw } from 'lucide-react';
 import { useApp, type QuickProduct, type QuickJob } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
+import UnassignedClipTray from './UnassignedClipTray';
 import { markUnacknowledgedQuickJobs } from '../../../shared/projectState';
 
 export default function QuickModeTab() {
@@ -14,8 +15,6 @@ export default function QuickModeTab() {
     removeCharacterFromCast,
     scriptCfg,
     setScriptCfg,
-    unassignedClips,
-    assignUnassignedClip,
     addLog
   } = useApp();
   const api = (window as any).api;
@@ -380,19 +379,7 @@ export default function QuickModeTab() {
           </button>
         </div>
 
-        {unassignedClips.length > 0 && (
-          <div className="card" style={{ borderColor: 'var(--warning)' }}>
-            <div className="card-title" style={{ color: '#facc15' }}>CLIP CHỜ GÁN ({unassignedClips.length})</div>
-            {unassignedClips.map((c) => (
-              <div key={c.id} className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                <span style={{ fontSize: 12 }}>{c.name} ({c.workName})</span>
-                <button className="btn btn-yellow" onClick={() => assignUnassignedClip(c.id, activeProject.id)}>
-                  Gán vào dự án này
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+        <UnassignedClipTray key={activeProject.id} />
 
         {jobs.length > 0 && (
           <div className="card">

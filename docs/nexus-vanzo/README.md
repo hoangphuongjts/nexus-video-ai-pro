@@ -21,6 +21,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 - **02/12/2026 · Việc chữ của agent chạy song song tài khoản Muse riêng + khóa OpenAI.** Tài khoản Muse RIÊNG cho agent (tách khỏi tài khoản Muse làm video), thử trước rồi tự động chuyển sang OpenAI khi không dùng được; người dùng chọn ưu tiên Tự động / Chỉ Muse agent / Chỉ OpenAI; banner chỉ chặn khi cả hai đều thiếu. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
+- **02/12/2026 · Clip chờ gán trong Studio.** Đã kiểm tra trình phát và gán clip cho đúng cảnh, đúng lần chạy trên Electron dev với clip mẫu. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Tự rà soát kết nối Muse.** Hồ sơ lỗi được rà lại khi có việc phù hợp đang chờ. Ngăn Muse hiện giờ kiểm tra kế tiếp. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Mở phiên Muse đồng thời.** Hàng đợi và nút Mở phiên dùng chung lượt khởi tạo của từng cửa sổ. Lỗi muộn của cửa sổ cũ không ảnh hưởng cửa sổ mới. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
