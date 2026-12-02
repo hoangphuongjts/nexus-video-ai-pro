@@ -8,6 +8,11 @@ import { buildMergeFfmpegArgs, buildSrtContent, buildVoicePreparationArgs, merge
 import { resolvePresetForVoiceName, isKnownBrokenVoiceId, DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
 import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
 
+type MergeVariant = ReturnType<typeof getQuickMergeVariants>[number];
+type BatchResult = { key: string; label: string; status: 'queued' | 'exporting' | 'saved' | 'failed' | 'skipped'; detail?: string };
+const busyMergeProjects = new Set<string>();
+const mergeActivityEvent = 'nexus:merge-activity';
+
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -46,7 +51,6 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   }, [variantPreviewSceneId, setSelectedSceneId]);
   const mergeProductTitle = selectedVariant?.productTitle || product.title;
   const variantProduct = selectedVariant && activeProject.quickProducts.find((item) => item.title.trim() === selectedVariant.productTitle);
-  const mergeTitle = selectedVariant ? `${selectedVariant.productTitle} · Biến thể ${selectedVariant.variantIndex}` : mergeProductTitle;
   const baseMergeCfg: MergeConfig = activeProject.mergeCfg || {
     trimSilence: true,
     subEnabled: true,
@@ -63,10 +67,11 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     manualVoiceFile: '',
     caption: ''
   };
-  const mCfg: MergeConfig = selectedVariant ? {
+  const mergeConfigFor = (variant?: MergeVariant): MergeConfig => variant ? {
     ...baseMergeCfg, manualVoiceFile: '', manualVoiceMediaId: undefined, caption: '', coverImageUrl: undefined, endCardText: '',
-    ...activeProject.quickMergeContent?.[selectedVariant.key]
+    ...activeProject.quickMergeContent?.[variant.key]
   } : baseMergeCfg;
+  const mCfg = mergeConfigFor(selectedVariant);
   const patchMerge = (patch: Partial<MergeConfig>) =>
     updateProjectById(activeProject.id, (project) => {
       const { manualVoiceFile, manualVoiceMediaId, caption, coverImageUrl, endCardText, ...common } = patch;
@@ -117,7 +122,15 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   const caption = mCfg.caption;
   const setCaption = (v: string) => patchMerge({ caption: v });
 
-  const [rendering, setRendering] = useState(false);
+  const projectId = activeProject.id;
+  const [rendering, setRendering] = useState(() => busyMergeProjects.has(projectId));
+  const [batchResults, setBatchResults] = useState<BatchResult[]>([]);
+  useEffect(() => {
+    const update = () => setRendering(busyMergeProjects.has(projectId));
+    update();
+    window.addEventListener(mergeActivityEvent, update);
+    return () => window.removeEventListener(mergeActivityEvent, update);
+  }, [projectId]);
   const renderingJobId = useRef<string | null>(null);
   const [loadingCover, setLoadingCover] = useState(false);
   const [renderProgress, setRenderProgress] = useState('');
@@ -259,15 +272,12 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     }
   };
 
-  const handleMergeExport = async () => {
-    if (renderingJobId.current) return;
-    if (selectedVariant && missingScenes.length) return addLog('Biến thể chưa đủ clip để xuất.', 'warning');
-    if (!orderedClips.length) {
-      return addLog('Chưa có clip được chọn để ghép.', 'warning');
-    }
-
-    setRendering(true);
-    setRenderError('');
+  const renderMerge = async (
+    clips: typeof orderedClips, variant: MergeVariant | undefined, config: MergeConfig
+  ): Promise<CompletedVideoItem> => {
+    const productTitle = variant?.productTitle || product.title;
+    const title = variant ? `${variant.productTitle} · Biến thể ${variant.variantIndex}` : productTitle;
+    const { manualVoiceFile: voiceFile, caption: exportCaption, endCardText: exportEndCard, coverImageUrl } = config;
     setRenderProgress('Đang kiểm tra các clip đầu vào...');
     const jobId = 'merge-' + crypto.randomUUID();
     renderingJobId.current = jobId;
@@ -277,10 +287,10 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     try {
       const clipSpecs: ClipInputSpec[] = [];
       const cues: SubtitleCue[] = [];
-      const clipTimeline: Array<{ startSec: number; effDur: number; item: (typeof orderedClips)[number] }> = [];
+      const clipTimeline: Array<{ startSec: number; effDur: number; item: (typeof clips)[number] }> = [];
       let cursorSec = 0;
 
-      for (const item of orderedClips) {
+      for (const item of clips) {
         const { durationSec: dur, hasAudio } = await probeMergeInput(api.ffmpeg, item.workName, item.label, 'video');
         clipSpecs.push({
           workName: item.workName,
@@ -294,7 +304,6 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       }
 
       // Tạo giọng TTS (hỗ trợ nhiều giọng theo phân vai từng lượt thoại) hoặc dùng giọng thoại thủ công
-      const voiceFile = manualVoiceFile;
       if (voiceFile) await probeMergeInput(api.ffmpeg, voiceFile, 'Giọng thoại thủ công', 'audio');
       if (bgm.fileName) await probeMergeInput(api.ffmpeg, bgm.fileName, 'Nhạc nền', 'audio');
       const voiceSegments: VoiceSegmentSpec[] = [];
@@ -433,19 +442,21 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
 
       let srtFileName: string | undefined;
       if (subEnabled) {
-        if (cues.length === 0 && mergeProductTitle?.trim()) {
-          cues.push({ startSec: 0, endSec: cursorSec, text: mergeProductTitle.trim() });
+        if (cues.length === 0 && productTitle?.trim()) {
+          cues.push({ startSec: 0, endSec: cursorSec, text: productTitle.trim() });
         }
         const srtContent = buildSrtContent(cues);
         if (srtContent.trim()) {
           srtFileName = `subs-${jobId}.srt`;
+          preparedFiles.push(srtFileName);
           const b64 = btoa(unescape(encodeURIComponent(srtContent)));
           await api.ffmpeg.write(srtFileName, b64);
         }
       }
 
-      const fontPath = endCardText.trim() ? await api.systemFont() : '';
+      const fontPath = exportEndCard.trim() ? await api.systemFont() : '';
       const finalWork = `final-${jobId}.mp4`;
+      preparedFiles.push(finalWork);
       const { args } = buildMergeFfmpegArgs({
         clips: clipSpecs,
         aspectRatio: scriptCfg.aspectRatio,
@@ -460,7 +471,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         srtFileName,
         subStyle,
         subColor,
-        endCardText: endCardText.trim() || undefined,
+        endCardText: exportEndCard.trim() || undefined,
         fontPath: fontPath || undefined,
         audioProfile,
         outputWorkName: finalWork
@@ -481,22 +492,22 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         addLog(`Cảnh báo âm thanh lệch chuẩn (${lufs} LUFS, TP ${truePeak} dBTP; mục tiêu ${targetLufs} LUFS)`, 'warning');
       }
 
-      const variantSuffix = selectedVariant ? '-bien-the-' + selectedVariant.variantIndex : '';
+      const variantSuffix = variant ? '-bien-the-' + variant.variantIndex : '';
       const outName = `nexus${variantSuffix}-${scriptCfg.aspectRatio.replace(':', 'x')}-${Date.now()}-${jobId.slice(6, 14)}.mp4`;
       const exportRes = await api.ffmpeg.exportToFolder(finalWork, outputFolder, outName, {
-        projectSubfolder: useProjectSubfolder ? (mergeProductTitle || activeProject.name) : undefined,
-        caption: caption.trim() || undefined,
-        coverBase64: mCfg.coverImageUrl || undefined
+        projectSubfolder: useProjectSubfolder ? (productTitle || activeProject.name) : undefined,
+        caption: exportCaption.trim() || undefined,
+        coverBase64: coverImageUrl || undefined
       });
       if (!exportRes?.ok) throw new Error(exportRes?.error || 'Lỗi ghi tệp MP4 ra thư mục đích');
       const savedPath = exportRes.path;
       const doneVideoItem: CompletedVideoItem = {
         id: jobId,
         projectId: activeProject.id,
-        mergeVariantKey: variantKey,
+        mergeVariantKey: variant?.key,
         captionPath: exportRes.captionPath,
         coverPath: exportRes.coverPath,
-        title: mergeTitle || outName,
+        title: title || outName,
         path: savedPath,
         aspectRatio: scriptCfg.aspectRatio,
         durationSec: realDurationSec,
@@ -504,26 +515,74 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         truePeak,
         silentAudio,
         audioProfile,
-        caption,
+        caption: exportCaption,
         createdAt: new Date().toISOString()
       };
       addCompletedVideo(doneVideoItem);
       setLastExportedItem(doneVideoItem);
-      onExport?.(savedPath);
       const audioDetails = silentAudio ? 'Không có tiếng' : lufs !== undefined && truePeak !== undefined
         ? `${lufs} LUFS, TP ${truePeak} dBTP` : 'Chưa đo được âm lượng';
       addLog(`Ghép phim hoàn tất (${audioDetails}): ${savedPath}`);
-    } catch (err: any) {
-      const msg = err?.message || 'Lỗi ghép phim không xác định';
-      setRenderError(msg);
-      addLog(`Lỗi ghép phim: ${msg}`, 'error');
+      return doneVideoItem;
     } finally {
       await Promise.allSettled(preparedFiles.map((file) => api.ffmpeg.remove(file)));
       renderingJobId.current = null;
-      setRendering(false);
       setRenderProgress('');
     }
   };
+
+  const runMerge = async (work: () => Promise<void>) => {
+    if (busyMergeProjects.has(projectId)) return;
+    busyMergeProjects.add(projectId);
+    window.dispatchEvent(new Event(mergeActivityEvent));
+    setRenderError('');
+    try {
+      await work();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Lỗi ghép phim không xác định';
+      setRenderError(message);
+      addLog('Lỗi ghép phim: ' + message, 'error');
+    } finally {
+      busyMergeProjects.delete(projectId);
+      window.dispatchEvent(new Event(mergeActivityEvent));
+    }
+  };
+
+  const handleMergeExport = () => runMerge(async () => {
+    if (selectedVariant && missingScenes.length) return addLog('Biến thể chưa đủ clip để xuất.', 'warning');
+    if (!orderedClips.length) return addLog('Chưa có clip được chọn để ghép.', 'warning');
+    const video = await renderMerge(orderedClips, selectedVariant, mCfg);
+    onExport?.(video.path);
+  });
+
+  const readyCount = variants.filter((variant) => variant.ready).length;
+  const handleBatchExport = () => runMerge(async () => {
+    const results: BatchResult[] = variants.map((variant) => ({
+      key: variant.key,
+      label: `${variant.productTitle} · Biến thể ${variant.variantIndex}`,
+      status: variant.ready ? 'queued' : 'skipped'
+    }));
+    setBatchResults(results);
+    let saved = 0;
+    for (const [index, variant] of variants.entries()) {
+      if (!variant.ready) continue;
+      const item = results[index];
+      results[index] = { ...item, status: 'exporting' };
+      setBatchResults([...results]);
+      try {
+        const { clips } = getMergeClipSelection(scenes, capturedClips, variant.sceneIds);
+        const video = await renderMerge(clips, variant, mergeConfigFor(variant));
+        results[index] = { ...item, status: 'saved', detail: video.path };
+        saved++;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : 'Không xuất được MP4.';
+        results[index] = { ...item, status: 'failed', detail };
+        addLog(`[Xuất biến thể] ${item.label} · ${detail}`, 'error');
+      }
+      setBatchResults([...results]);
+    }
+    addLog(`[Xuất biến thể] Đã xuất ${saved}/${readyCount} biến thể đủ clip.`, saved === readyCount ? 'info' : 'warning');
+  });
 
   return (
     <div>
@@ -549,6 +608,16 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
           </option>)}
           <option value="all">Ghép nhiều cảnh theo lựa chọn</option>
         </select>
+        <button type="button" className="btn" style={{ marginTop: 8 }} disabled={rendering || loadingCover || !readyCount} onClick={handleBatchExport}>
+          Xuất {readyCount} biến thể đủ clip
+        </button>
+        {batchResults.length > 0 && <ul aria-label="Kết quả xuất hàng loạt" aria-live="polite">
+          {batchResults.map((item) => <li key={item.key}>
+            <strong>{item.label}</strong> · {{ queued: 'Chờ xuất', exporting: 'Đang xuất', saved: 'Đã lưu MP4', failed: 'Lỗi xuất', skipped: 'Thiếu clip' }[item.status]}
+            {item.status === 'saved' && <button type="button" className="btn" onClick={() => api.openPath(item.detail)}>Mở MP4</button>}
+            {item.status === 'failed' && item.detail && <div>{item.detail}</div>}
+          </li>)}
+        </ul>}
       </div>}
 
       {renderProgress && (
