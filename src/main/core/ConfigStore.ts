@@ -63,6 +63,12 @@ export class ConfigStore {
     return this.data[key] as T | undefined;
   }
 
+  readSavedProject(projectId: string): unknown {
+    const snapshot = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+    const projects = snapshot?.['projects:list'];
+    return Array.isArray(projects) ? projects.find((project) => project?.id === projectId) : undefined;
+  }
+
   set(key: string, value: any): boolean {
     const prev = this.data[key];
     const hadKey = Object.prototype.hasOwnProperty.call(this.data, key);

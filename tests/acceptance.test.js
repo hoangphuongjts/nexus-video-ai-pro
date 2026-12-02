@@ -273,6 +273,10 @@ test('3. Production projectState + ConfigStore two-project persistence, async ro
   store1.set('projects:list', projects);
   store1.set('projects:activeId', activeProjectId);
 
+  const diskSnapshot = JSON.parse(fs.readFileSync(path.join(userDataDir, 'config.json'), 'utf8'));
+  assert.deepEqual(store1.readSavedProject('proj-A'), diskSnapshot['projects:list'].find((project) => project.id === 'proj-A'));
+  assert.equal(store1.readSavedProject('nonexistent'), undefined);
+
   // Simulate app restart: new ConfigStore instance reads from disk + production restoreProjectsState
   const store2 = new ConfigStore(userDataDir);
   const restored = restoreProjectsState(store2.get('projects:list'), store2.get('projects:activeId'));

@@ -371,6 +371,7 @@ interface AppContextValue {
   navigateToStep: (step: string, targetProjectId?: string) => { ok: boolean; reason?: string };
   saveStatus: 'saved' | 'saving' | 'error';
   saveErrorMsg: string;
+  reloadProject: (id: string) => Promise<{ ok: boolean; error?: string }>;
   canAccessTab: (id: string) => { allowed: boolean; reason?: string };
   sysInfo: any;
   outputFolder: string;
@@ -551,16 +552,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setSaveStatus('error');
         setSaveErrorMsg('Không thể lưu dự án xuống đĩa');
         addLog('Cảnh báo: Không thể lưu dữ liệu dự án xuống ổ đĩa.', 'error');
+        return false;
       } else {
         setSaveStatus('saved');
         setSaveErrorMsg('');
+        return Boolean(api?.store?.set);
       }
     } catch (err: any) {
       setSaveStatus('error');
       setSaveErrorMsg(err?.message || 'I/O error');
       addLog(`Lỗi lưu dữ liệu dự án: ${err?.message || 'I/O error'}`, 'error');
+      return false;
     }
   }, [addLog]);
+
+  const reloadProject = useCallback(async (id: string) => {
+    const before = projectsRef.current;
+    const current = before.find((project) => project.id === id);
+    if (!current) return { ok: false, error: 'Dự án đã đóng.' };
+    if (!await persistProjects(before)) return { ok: false, error: 'Chưa lưu được thay đổi. Dự án vẫn đang mở.' };
+
+    try {
+      const api = (window as any).api;
+      const result = await api.reloadProject(id);
+      const saved = result?.project as ProjectData | undefined;
+      if (!result?.ok || !saved || saved.id !== id || !Array.isArray(saved.scenes) || !Array.isArray(saved.quickJobs)) {
+        return { ok: false, error: result?.error || 'Dữ liệu dự án đã lưu không hợp lệ.' };
+      }
+
+      // Media or job status can arrive while the disk read is in flight.
+      setProjects((latest) => latest.map((project) => project === current ? saved : project));
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Không tải lại được dự án.' };
+    }
+  }, [persistProjects]);
 
   const updateProjectById = useCallback(
     (targetProjectId: string, updater: (p: ProjectData) => ProjectData) => {
@@ -1152,6 +1178,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         navigateToStep,
         saveStatus,
         saveErrorMsg,
+        reloadProject,
         canAccessTab,
         sysInfo,
         outputFolder,

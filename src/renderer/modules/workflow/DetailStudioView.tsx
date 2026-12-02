@@ -90,6 +90,7 @@ export default function DetailStudioView() {
     setStudioStep,
     selectedSceneId,
     setSelectedSceneId,
+    reloadProject,
     navigateToStep,
     pendingAiAction,
     setPendingAiAction,
@@ -157,6 +158,9 @@ export default function DetailStudioView() {
 
   // Preview video & inline TTS states
   const [previewSrc, setPreviewSrc] = useState('');
+  const [reloading, setReloading] = useState(false);
+  const [reloadFeedback, setReloadFeedback] = useState<{ projectId: string; text: string; ok: boolean }>();
+  const [mediaReload, setMediaReload] = useState(0);
   const [previewDuration, setPreviewDuration] = useState<number | null>(null);
   const [previewError, setPreviewError] = useState('');
   const [sceneTtsState, setSceneTtsState] = useState<Record<string, {
@@ -264,6 +268,19 @@ export default function DetailStudioView() {
     })();
     return () => { cancelled = true; };
   }, [activeProject.id, selectedSceneId, scenes]);
+
+  const handleReloadProject = async () => {
+    const { id } = activeProject;
+    setReloading(true);
+    setReloadFeedback(undefined);
+    try {
+      const result = await reloadProject(id);
+      if (result.ok) setMediaReload((value) => value + 1);
+      setReloadFeedback({ projectId: id, ok: result.ok, text: result.ok ? 'Đã tải lại dự án.' : result.error || 'Không tải lại được dự án.' });
+    } finally {
+      setReloading(false);
+    }
+  };
 
   const handlePlaySceneTts = async (scene: SceneItem, customText?: string, speakerId?: string) => {
     stopSceneVoice();
@@ -758,7 +775,11 @@ export default function DetailStudioView() {
               <button className="btn" style={{ fontSize: 11, padding: '4px 10px' }} onClick={() => createNewProject('detail')}>
                 DỰ ÁN MỚI (TAB MỚI)
               </button>
-              <button className="btn" style={{ fontSize: 11, padding: '4px 10px' }} onClick={() => {
+              <button className="btn" style={{ fontSize: 11, padding: '4px 10px' }} disabled={reloading}
+                onClick={() => void handleReloadProject()}>
+                {reloading ? 'Đang tải lại…' : 'Tải lại dự án này'}
+              </button>
+              <button className="btn btn-danger" style={{ fontSize: 11, padding: '4px 10px' }} onClick={() => {
                 if (!window.confirm('Xóa toàn bộ cảnh của dự án này? Hành động này không thể hoàn tác.')) return;
                 setScenes([]);
                 addLog('[Studio] Đã xóa toàn bộ cảnh của dự án (đã xác nhận).', 'warning');
@@ -766,6 +787,9 @@ export default function DetailStudioView() {
                 Xóa cảnh
               </button>
             </div>
+            {reloadFeedback?.projectId === activeProject.id && (
+              <p role={reloadFeedback.ok ? 'status' : 'alert'} style={{ fontSize: 12 }}>{reloadFeedback.text}</p>
+            )}
           </div>
 
           {/* Tài khoản Muse */}
@@ -1425,7 +1449,7 @@ export default function DetailStudioView() {
                         </span>
                       </div>
                       <div style={{ height: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: 6 }}>
-                        {scene.imageUrl ? <img src={scene.imageUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <ImageIcon size={24} color="#4b5563" />}
+                        {scene.imageUrl ? <img key={mediaReload} src={scene.imageUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <ImageIcon size={24} color="#4b5563" />}
                       </div>
                     </div>
 
@@ -1437,7 +1461,7 @@ export default function DetailStudioView() {
                       <div style={{ height: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 4, overflow: 'hidden', borderRadius: 6, background: '#000' }}>
                         {scene.videoWorkName || scene.videoMediaId ? (
                           <video
-                            key={`${scene.id}-${scene.videoMediaId || scene.videoWorkName}`}
+                            key={`${scene.id}-${scene.videoMediaId || scene.videoWorkName}-${mediaReload}`}
                             src={
                               scene.videoMediaId
                                 ? `nexus-media://media/${encodeURIComponent(scene.videoMediaId)}`
@@ -1751,7 +1775,7 @@ export default function DetailStudioView() {
                       {previewSrc ? (
                         <div style={{ marginBottom: 8 }}>
                           <video
-                            key={`${activeProject.id}-${sel.id}-${previewSrc}`}
+                            key={`${activeProject.id}-${sel.id}-${previewSrc}-${mediaReload}`}
                             src={previewSrc}
                             controls
                             preload="metadata"

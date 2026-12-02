@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Tải lại dự án từ Studio.** Lưu dữ liệu, đọc lại đúng dự án và mở lại vùng xem media. Đã thử khi dự án khác đang chạy Muse. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Chuyển từng việc Muse sang Tự động.** Tác vụ đang ghim có thể chuyển sang điều phối tự động ngay trong hàng đợi. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Lý do chờ của từng việc Muse.** Studio và Làm nhanh hiển thị lý do theo trạng thái hàng đợi hiện tại. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

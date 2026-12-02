@@ -91,6 +91,15 @@ function registerCoreIpc(
   );
   ipcMain.handle('media:resolve', (_e, mediaId: string) => mediaStore.resolveMedia(mediaId));
   ipcMain.handle('store:get', (_e, key: string) => store.get(key));
+  ipcMain.handle('projects:reload', (_e, id: string) => {
+    if (typeof id !== 'string' || !id) return { ok: false, error: 'Thiếu mã dự án.' };
+    try {
+      const project = store.readSavedProject(id);
+      return project ? { ok: true, project } : { ok: false, error: 'Không tìm thấy dự án đã lưu.' };
+    } catch {
+      return { ok: false, error: 'Không đọc được dữ liệu dự án đã lưu.' };
+    }
+  });
   ipcMain.handle('store:set', (_e, key: string, val: unknown) => {
     const previous = key === 'projects:list' ? store.get(key) : undefined;
     const saved = store.set(key, val);
