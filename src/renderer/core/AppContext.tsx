@@ -154,6 +154,16 @@ export interface QuickProduct {
   note: string;
 }
 
+interface MuseQueueWait {
+  jobId: string;
+  projectId: string;
+  runId?: string;
+  pinned: boolean;
+  reason: string;
+}
+
+type MuseQueueSnapshot = { waitingJobs?: MuseQueueWait[] };
+
 export interface QuickJob {
   id: string;
   runId?: string;
@@ -432,7 +442,7 @@ interface AppContextValue {
   completedVideos: CompletedVideoItem[];
   addCompletedVideo: (item: CompletedVideoItem) => void;
 
-  museQueueWaitByJobId: ReadonlyMap<string, string>;
+  museQueueWaitByJobId: ReadonlyMap<string, MuseQueueWait>;
   unassignedClips: UnassignedClip[];
   assignUnassignedClip: (clipId: string, targetProjectId: string) => void;
   assignUnassignedClipToJob: (clipId: string, jobId: string, runId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -631,7 +641,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [activeProjectId, updateProjectById]
   );
 
-  const [museQueueWaitByJobId, setMuseQueueWaitByJobId] = useState<ReadonlyMap<string, string>>(new Map());
+  const [museQueueWaitByJobId, setMuseQueueWaitByJobId] = useState<ReadonlyMap<string, MuseQueueWait>>(new Map());
   const [unassignedClips, setUnassignedClips] = useState<UnassignedClip[]>([]);
   const [unassignedImages, setUnassignedImages] = useState<UnassignedImage[]>([]);
   const activeProjectIdRef = useRef(activeProjectId);
@@ -812,19 +822,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const u5b = api.ai?.onPromptStatus?.((st: any) => {
       if (st) setAiPromptStatus(st);
     });
-    const updateMuseWaits = (state: { waitingJobs?: { jobId: string; reason: string }[] }) => {
+    const updateMuseWaits = (state: MuseQueueSnapshot) => {
       if (!Array.isArray(state?.waitingJobs)) return;
-      const waits = new Map(state.waitingJobs.map(({ jobId, reason }) => [jobId, reason]));
+      const waits = new Map(state.waitingJobs.map((job) => [job.jobId, job]));
       setMuseQueueWaitByJobId((previous) => previous.size === waits.size &&
-        Array.from(waits).every(([jobId, reason]) => previous.get(jobId) === reason) ? previous : waits);
+        Array.from(waits).every(([jobId, job]) => {
+          const old = previous.get(jobId);
+          return old?.reason === job.reason && old.projectId === job.projectId && old.runId === job.runId && old.pinned === job.pinned;
+        }) ? previous : waits);
     };
     let receivedMuseState = false;
-    const unsubscribeMuseState = api.museAccounts?.onChanged?.((state: { waitingJobs?: { jobId: string; reason: string }[] }) => {
+    const unsubscribeMuseState = api.museAccounts?.onChanged?.((state: MuseQueueSnapshot) => {
       if (!Array.isArray(state?.waitingJobs)) return;
       receivedMuseState = true;
       updateMuseWaits(state);
     });
-    api.museAccounts?.getState?.().then((state: { waitingJobs?: { jobId: string; reason: string }[] }) => {
+    api.museAccounts?.getState?.().then((state: MuseQueueSnapshot) => {
       if (!receivedMuseState) updateMuseWaits(state);
     }).catch(() => {});
     const u6 = api.onMuseJobStatus?.((st: any) => {

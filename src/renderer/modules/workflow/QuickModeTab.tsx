@@ -442,8 +442,8 @@ export default function QuickModeTab() {
                       {(j.status === 'failed' || j.status === 'interrupted') && (
                         <button className="btn btn-warning" disabled={submitting} onClick={() => handleRetryJob(j)}><RotateCw size={13} /> Thử lại</button>
                       )}
-                      {j.status === 'interrupted' && <MuseJobActions job={j} />}
-                      {(j.status === 'queued' || j.status === 'running') && (
+                      {(j.status === 'interrupted' || j.status === 'queued') && <MuseJobActions job={j} />}
+                      {j.status === 'running' && (
                         <button className="btn" onClick={() => api.museCancelJob(j.id)}>Hủy</button>
                       )}
                       <button className="btn" onClick={() => api.museShow(j.laneId || 'lane-1', true)}><Eye size={13} /> Mở</button>
@@ -451,7 +451,7 @@ export default function QuickModeTab() {
                     </div>
                   </div>
                   <div style={{ fontSize: 12, color: j.error ? 'var(--danger)' : 'var(--muted)', marginTop: 4 }}>
-                    {j.error ? `${j.stepText}: ${j.error}` : j.status === 'queued' ? museQueueWaitByJobId.get(j.id) || j.stepText : j.stepText}
+                    {j.error ? `${j.stepText}: ${j.error}` : j.status === 'queued' ? museQueueWaitByJobId.get(j.id)?.reason || j.stepText : j.stepText}
                   </div>
                 </div>
               );

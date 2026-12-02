@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('api', {
   museRestoredQueue: () => ipcRenderer.invoke('muse:restoredQueue'),
   museResumeRestoredQueue: () => ipcRenderer.invoke('muse:resumeRestoredQueue'),
   museEnqueueBatch: (jobs: unknown[]) => ipcRenderer.invoke('muse:enqueueBatch', jobs),
+  museUnpinQueuedJob: (projectId: string, jobId: string, runId: string) => ipcRenderer.invoke('muse:unpinQueuedJob', projectId, jobId, runId),
   museCancelJob: (jobId: string) => ipcRenderer.invoke('muse:cancelJob', jobId),
   museImportInterruptedResult: (projectId: string, jobId: string, runId: string) => ipcRenderer.invoke('muse:importInterruptedResult', projectId, jobId, runId),
   museImportResult: (jobId: string, runId: string) => ipcRenderer.invoke('muse:importResult', jobId, runId),

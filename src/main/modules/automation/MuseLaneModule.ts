@@ -259,6 +259,8 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:restoredQueue', () => this.restoredQueue());
     ipcMain.handle('muse:resumeRestoredQueue', () => this.resumeRestoredQueue());
     ipcMain.handle('muse:enqueueBatch', (_e, jobs: BatchJobInput[]) => this.enqueueBatch(jobs));
+    ipcMain.handle('muse:unpinQueuedJob', (_e, projectId: string, jobId: string, runId: string) =>
+      this.unpinQueuedJob(projectId, jobId, runId));
     ipcMain.handle('muse:cancelJob', (_e, jobId: string) => this.cancelJob(jobId));
     ipcMain.handle('muse:importResult', (_e, jobId: string, runId: string) => this.importResult(jobId, runId));
     ipcMain.handle('muse:importInterruptedResult', (_e, projectId: string, jobId: string, runId: string) =>
@@ -974,6 +976,18 @@ export class MuseLaneModule implements AppModule {
     return { ok: true };
   }
 
+  unpinQueuedJob(projectId: string, jobId: string, runId: string) {
+    const queued = this.batchQueue.find((job) => job.projectId === projectId && job.jobId === jobId && job.runId === runId);
+    if (!queued || !runId) return { ok: false, error: 'Tác vụ đã rời hàng đợi hoặc lần chạy đã đổi.' };
+    if (!queued.preferredAccountId || queued.preferredAccountId === 'auto') return { ok: true };
+    const next = this.batchQueue.map((job) => job === queued ? { ...job, preferredAccountId: 'auto' } : job);
+    if (!this.replaceBatchQueue(next)) return { ok: false, error: 'Không lưu được thay đổi tài khoản cho tác vụ.' };
+    this.emitToRenderer('muse:jobStatus', { projectId, jobId, runId, status: 'queued', stepText: 'Đã chuyển sang Tự động' });
+    this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
+    void this._dispatchAvailableLanes();
+    return { ok: true };
+  }
+
   private replaceBatchQueue(next: BatchJobInput[]): boolean {
     if (typeof this.store?.set === 'function' && this.store.set('muse:pendingQueue', next) === false) return false;
     this.batchQueue = next;
@@ -1085,7 +1099,8 @@ export class MuseLaneModule implements AppModule {
             if (!this.batchQueue.includes(headJob)) {
               if (this.activeTaskByLane.get(laneId)?.runId === headJob.runId) {
                 this.flagWorkerUnavailable(laneId, error);
-              } else if (!this.canceledJobIds.has(headJob.jobId)) {
+              } else if (!this.canceledJobIds.has(headJob.jobId) &&
+                  !this.batchQueue.some((job) => job.jobId === headJob.jobId && job.runId === headJob.runId)) {
                 this.emitToRenderer('muse:jobStatus', {
                   jobId: headJob.jobId, runId: headJob.runId, projectId: headJob.projectId,
                   status: 'failed', error, stepText: 'Không xác nhận được việc gửi Muse'
@@ -1370,7 +1385,11 @@ export class MuseLaneModule implements AppModule {
       activeRunningCount: running,
       awaitingReconcileCount: tasks.length - running,
       queuedCount: this.batchQueue.length,
-      waitingJobs: this.batchQueue.map((job) => ({ jobId: job.jobId, reason: this.queueWaitReason(job, agentId, running) }))
+      waitingJobs: this.batchQueue.map((job) => ({
+        jobId: job.jobId, projectId: job.projectId, runId: job.runId,
+        pinned: Boolean(job.preferredAccountId && job.preferredAccountId !== 'auto'),
+        reason: this.queueWaitReason(job, agentId, running)
+      }))
     };
   }
 

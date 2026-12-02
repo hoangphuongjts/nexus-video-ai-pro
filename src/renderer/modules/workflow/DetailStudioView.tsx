@@ -1841,7 +1841,7 @@ export default function DetailStudioView() {
                 (activeProject.mode === 'clone' && job.productId && job.kind === 'video' && ['queued', 'failed', 'interrupted', 'done'].includes(job.status))
               ).map((job) => (
                 <div className="row" key={job.id}>
-                  <span>{job.title} — {job.status === 'queued' && !job.error ? museQueueWaitByJobId.get(job.id) || job.stepText : job.stepText}{job.error ? ' · ' + job.error : ''}</span>
+                  <span>{job.title} — {job.status === 'queued' && !job.error ? museQueueWaitByJobId.get(job.id)?.reason || job.stepText : job.stepText}{job.error ? ' · ' + job.error : ''}</span>
                   {activeProject.mode === 'clone' && job.productId && ['failed', 'interrupted'].includes(job.status) && (
                     <button className="btn" disabled={cloneSending || !cloneProducts.some((item) => item.id === job.productId && canQueueCloneProduct(item))}
                       onClick={() => void enqueueCloneVideos(job)}>Thử lại</button>

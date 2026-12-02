@@ -857,8 +857,18 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
     mod.updateAccount('lane-2', { status: 'ready' });
     mod.updateAccount('lane-2', { status: 'need_login' });
     assert.match(mod.getAccountsState().waitingJobs[0].reason, /cần đăng nhập/);
-    mod.cancelJob('offline-pinned');
+    const wait = mod.getAccountsState().waitingJobs[0];
+    assert.equal(wait.pinned, true);
+    assert.equal(mod.unpinQueuedJob('other-project', wait.jobId, wait.runId).ok, false);
+    assert.equal(mod.unpinQueuedJob('proj-Q', wait.jobId, 'old-run').ok, false);
+    assert.equal(mod.unpinQueuedJob('proj-Q', wait.jobId, wait.runId).ok, true);
+    assert.equal(mod.getAccountsState().waitingJobs[0].pinned, false);
     mod.cancelJob('next-auto');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(mod.activeTaskByLane.get('lane-1').jobId, 'offline-pinned');
+    assert.equal(mod.activeTaskByLane.get('lane-1').runId, wait.runId);
+    assert.equal(mod.unpinQueuedJob('proj-Q', wait.jobId, wait.runId).ok, false);
+    mod.cancelJob('offline-pinned');
     mod.updateAccount('lane-2', { status: 'ready' });
 
     // New account workers use the same partition but must never accept another worker's result.
@@ -1218,11 +1228,15 @@ test('13. Concurrent enqueueBatch with slow controllable ensure() loses zero job
         projectId: 'proj-restart', preferredAccountId: 'lane-1', prompt: 'Prompt ' + jobId })));
     assert.deepEqual(handedOff, ['delivered']);
     failQueueWrite = true;
+    assert.equal(initial.unpinQueuedJob('proj-restart', 'pending', 'pending-run').ok, false);
+    assert.equal(savedState.get('muse:pendingQueue').find((job) => job.jobId === 'pending').preferredAccountId, 'lane-1');
     assert.equal(initial.cancelJob('cancel-me').ok, false);
     assert.equal(savedState.get('muse:pendingQueue').some((job) => job.jobId === 'cancel-me'), true);
     failQueueWrite = false;
     assert.equal(initial.cancelJob('cancel-me').ok, true);
+    assert.equal(initial.unpinQueuedJob('proj-restart', 'pending', 'pending-run').ok, true);
     const restarted = init();
+    assert.equal(restarted.getAccountsState().waitingJobs.find(({ jobId }) => jobId === 'pending').pinned, false);
     assert.deepEqual(restarted.restoredQueue(), [{ projectId: 'proj-restart', jobId: 'pending', runId: 'pending-run' }]);
     assert.deepEqual(handedOff, ['delivered']);
     failQueueWrite = true;

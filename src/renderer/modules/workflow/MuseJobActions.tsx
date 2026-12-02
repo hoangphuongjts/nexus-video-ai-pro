@@ -3,7 +3,10 @@ import { useApp, type QuickJob } from '../../core/AppContext';
 
 export default function MuseJobActions({ job, imageMediaId }: { job: QuickJob; imageMediaId?: string }) {
   const api = (window as any).api;
-  const { activeProject } = useApp();
+  const { activeProject, museQueueWaitByJobId } = useApp();
+  const waiting = museQueueWaitByJobId.get(job.id);
+  const canUnpin = job.status === 'queued' && job.runId && waiting?.pinned &&
+    waiting.projectId === activeProject.id && waiting.runId === job.runId;
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -40,6 +43,10 @@ export default function MuseJobActions({ job, imageMediaId }: { job: QuickJob; i
       const result = await api.museImportInterruptedResult(activeProject.id, job.id, job.runId);
       if (!result.ok && !result.canceled) throw new Error(result.error || 'Không nạp được kết quả đã tải.');
     })}>Nạp kết quả đã tải</button>}
+    {canUnpin && <button disabled={loading} className="btn" onClick={() => perform(async () => {
+      const result = await api.museUnpinQueuedJob(activeProject.id, job.id, job.runId);
+      if (!result.ok) throw new Error(result.error || 'Không chuyển được việc sang Tự động.');
+    })}>Chuyển sang Tự động</button>}
     {(job.status === 'queued' || job.status === 'running') && <button disabled={loading} className="btn" onClick={() =>
       perform(async () => {
         const result = await api.museCancelJob(job.id);
