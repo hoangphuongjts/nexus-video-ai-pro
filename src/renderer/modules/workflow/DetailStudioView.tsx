@@ -70,7 +70,7 @@ interface ScriptDraft {
   status?: { ok: boolean; requestId: string; projectId: string; provider: string; message: string };
 }
 
-export default function DetailStudioView() {
+export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: () => void }) {
   const {
     activeProject,
     updateProjectById,
@@ -832,7 +832,14 @@ export default function DetailStudioView() {
 
           {activeProject.mode === 'quick' && (
             <div className="card" style={{ padding: 10, marginBottom: 10, borderColor: '#38bdf8' }}>
-              <div style={{ fontSize: 11.5, fontWeight: 800, color: '#38bdf8', marginBottom: 6 }}>CHẾ ĐỘ LÀM NHANH</div>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 800, color: '#38bdf8' }}>CHẾ ĐỘ LÀM NHANH</div>
+                {onBackToQuick && (
+                  <button className="btn" style={{ padding: '3px 8px', fontSize: 11 }} onClick={onBackToQuick} title="Quay lại tab Làm nhanh đầy đủ (dán link, đọc link, tạo video)">
+                    Mở tab Làm nhanh
+                  </button>
+                )}
+              </div>
               <label className="label" style={{ fontSize: 11 }}>Danh sách sản phẩm (mỗi dòng 1 SP)</label>
               <textarea
                 className="textarea"

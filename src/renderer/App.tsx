@@ -184,7 +184,7 @@ function NewProjectModal() {
           <div className="mode-card" style={{ borderColor: '#eab308', background: 'rgba(234,179,8,0.06)' }} onClick={() => createNewProject('quick')}>
             <div className="row" style={{ marginBottom: 8, color: '#facc15' }}><Zap size={17} /><strong>Làm nhanh</strong></div>
             <div style={{ fontSize: 13, lineHeight: 1.5, marginBottom: 8 }}>
-              Dán tối đa 10 link Shopee / TikTok Shop. Tool tự đọc sản phẩm, viết kịch bản, tạo video, ghép phim, viết caption cho từng sản phẩm.
+              Dán link Shopee / TikTok Shop (không giới hạn số link). Tool tự đọc sản phẩm, viết kịch bản, tạo video, ghép phim, viết caption cho từng sản phẩm.
             </div>
             <div style={{ fontSize: 12, color: 'var(--muted)' }}>Hợp làm số lượng nhiều. Cần nhiều tài khoản Muse cho nhanh.</div>
           </div>
@@ -214,6 +214,13 @@ function ShellContent() {
   const { activeTab, activeProject } = useApp();
   const [showWizard, setShowWizard] = React.useState(false);
   const [showUpdateModal, setShowUpdateModal] = React.useState(false);
+  // Dự án Làm nhanh mặc định mở tab đầy đủ (QuickModeTab); bấm "Mở Studio"
+  // mới chuyển sang Studio (ghép/xuất, luồng bản nháp cũ). Đổi dự án thì về lại tab đầy đủ.
+  const [quickStudioOpen, setQuickStudioOpen] = React.useState(false);
+  const activeProjectId = activeProject.id;
+  React.useEffect(() => {
+    setQuickStudioOpen(false);
+  }, [activeProjectId]);
 
   // Wizard lần đầu: hiện khi mở app nếu chưa từng bấm "Vào app" ở bước 5.
   React.useEffect(() => {
@@ -241,8 +248,14 @@ function ShellContent() {
     if (activeTab === 'proxy') return <div className="main-content"><ProxySettingsTab /></div>;
     if (activeTab === 'logs') return <div className="main-content"><LogsTab /></div>;
 
+    // Dự án Làm nhanh mở tab đầy đủ (dán link, đọc link, tạo video) thay cho
+    // khung rút gọn trong Studio — đúng luồng Vanzo 1.4.29 (02/12/2026).
+    if (activeProject.mode === 'quick' && !quickStudioOpen) {
+      return <div className="main-content"><QuickModeTab onOpenStudio={() => setQuickStudioOpen(true)} /></div>;
+    }
+
     // Unified Studio for all 3 modes (detail, quick, clone)
-    return <DetailStudioView />;
+    return <DetailStudioView onBackToQuick={activeProject.mode === 'quick' ? () => setQuickStudioOpen(false) : undefined} />;
   };
 
   return (

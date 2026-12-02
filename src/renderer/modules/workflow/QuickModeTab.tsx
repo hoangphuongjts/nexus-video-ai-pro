@@ -6,7 +6,7 @@ import UnassignedClipTray from './UnassignedClipTray';
 import MuseJobActions from './MuseJobActions';
 import { markUnacknowledgedQuickJobs } from '../../../shared/projectState';
 
-export default function QuickModeTab() {
+export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => void }) {
   const {
     activeProject,
     updateProjectById,
@@ -17,7 +17,11 @@ export default function QuickModeTab() {
     scriptCfg,
     setScriptCfg,
     museQueueWaitByJobId,
-    addLog
+    addLog,
+    bgMode,
+    setBgMode,
+    bgImage,
+    setBgImage
   } = useApp();
   const api = (window as any).api;
 
@@ -30,6 +34,7 @@ export default function QuickModeTab() {
 
   const [linksText, setLinksText] = useState('');
   const [reading, setReading] = useState(false);
+  const [rereadingId, setRereadingId] = useState<string | null>(null);
   const [noPriceMention, setNoPriceMention] = useState(true);
   const [variantsPerProd, setVariantsPerProd] = useState(1);
   const [showCharModal, setShowCharModal] = useState(false);
@@ -49,8 +54,9 @@ export default function QuickModeTab() {
     const urls = linksText
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter((l) => /^https?:\/\//i.test(l))
-      .slice(0, 10);
+      .filter((l) => /^https?:\/\//i.test(l));
+    // Không giới hạn số link (quyết định 02/12/2026): Vanzo khóa tối đa 10 link,
+    // Nexus đọc lần lượt bao nhiêu link cũng được, lỗi từng link báo từng link.
     if (!urls.length) return addLog('Hãy dán ít nhất 1 link Shopee / TikTok Shop hợp lệ.', 'warning');
 
     setReading(true);
@@ -80,7 +86,6 @@ export default function QuickModeTab() {
   };
 
   const handleAddManual = () => {
-    if (products.length >= 10) return;
     setProducts((prev) => [
       ...prev,
       {
@@ -94,6 +99,50 @@ export default function QuickModeTab() {
         note: ''
       }
     ]);
+  };
+
+  // Đọc lại 1 sản phẩm đã có link (như Vanzo): cập nhật tên/giá/mô tả/ảnh mới nhất,
+  // giữ nguyên ghi chú của người dùng; ảnh đã chọn tay giữ lại nếu vẫn còn trong danh sách mới.
+  const handleRereadProduct = async (prod: QuickProduct) => {
+    if (!prod.url || rereadingId) return;
+    setRereadingId(prod.id);
+    addLog(`[Làm nhanh] Đang đọc lại link: ${prod.url}`);
+    try {
+      const res = await api.shopRead(prod.url);
+      if (res?.ok && res.product) {
+        const p = res.product;
+        const images: string[] = p.images || [];
+        setProducts((prev) =>
+          prev.map((x) =>
+            x.id === prod.id
+              ? {
+                  ...x,
+                  title: p.title || x.title,
+                  price: p.price || x.price,
+                  description: p.description || x.description,
+                  images,
+                  selectedImages: x.selectedImages.filter((img) => images.includes(img)).slice(0, 5)
+                }
+              : x
+          )
+        );
+        addLog(`[Làm nhanh] Đã đọc lại: ${p.title || prod.title}`);
+      } else {
+        addLog(`[Làm nhanh] Lỗi đọc lại link ${prod.url}: ${res?.error}`, 'error');
+      }
+    } finally {
+      setRereadingId(null);
+    }
+  };
+
+  const handleUploadBg = (file?: File) => {
+    if (!file) return;
+    const r = new FileReader();
+    r.onload = () => {
+      setBgImage(String(r.result || ''));
+      setBgMode('reference');
+    };
+    r.readAsDataURL(file);
   };
 
   const toggleImage = (prodId: string, img: string) => {
@@ -141,7 +190,7 @@ export default function QuickModeTab() {
     slotId: `${product.id}-v${job.variantIndex || 1}`,
     aspectRatio: scriptCfg.aspectRatio,
     preferredAccountId: scriptCfg.preferredAccountId || 'auto',
-    prompt: `Review sản phẩm: ${product.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${product.price}.`} ${product.note}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
+    prompt: `Review sản phẩm: ${product.title}. ${product.description ? `Mô tả: ${product.description.slice(0, 500)} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${product.price}.`} ${product.note}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
     backgroundRef: activeProject.bgMode === 'reference' ? { image: activeProject.bgImage, mediaId: activeProject.bgMediaId } : undefined,
     lockedCharacters: cast,
     lockedProductImages: product.selectedImages
@@ -229,7 +278,16 @@ export default function QuickModeTab() {
 
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '300px 1fr', gap: 16, alignItems: 'start' }}>
+    <>
+      {onOpenStudio && (
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+          <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+            Dán link sản phẩm, đọc link rồi tạo video hàng loạt — giống Vanzo.
+          </span>
+          <button className="btn" onClick={onOpenStudio}>Mở Studio (ghép / xuất)</button>
+        </div>
+      )}
+      <div style={{ display: 'grid', gridTemplateColumns: '300px 1fr', gap: 16, alignItems: 'start' }}>
       {/* Cột trái Làm nhanh */}
       <div className="card" style={{ marginBottom: 0 }}>
         <div style={{ textAlign: 'center', fontWeight: 800, color: '#f472b6', fontSize: 16, marginBottom: 4 }}>LÀM NHANH</div>
@@ -238,9 +296,20 @@ export default function QuickModeTab() {
         </div>
 
         <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>TRANG SÀN</div>
-        <div className="row" style={{ marginBottom: 14 }}>
+        <div className="row" style={{ marginBottom: 6 }}>
           <button className="btn" style={{ flex: 1, fontSize: 11.5 }} onClick={() => api.shopShow(true, 'https://shopee.vn/buyer/login')}>Đăng nhập Shopee</button>
           <button className="btn" style={{ flex: 1, fontSize: 11.5 }} onClick={() => api.shopShow(true, 'https://www.tiktok.com/login')}>Đăng nhập TikTok</button>
+        </div>
+        <div className="row" style={{ marginBottom: 14 }}>
+          <button
+            className="btn"
+            style={{ flex: 1, fontSize: 11.5 }}
+            title="Mở cửa sổ trình duyệt trang sản (cùng cửa sổ dùng để đăng nhập shop / xác minh captcha)"
+            onClick={() => api.shopShow(true, products.find((p) => p.url)?.url || 'https://shopee.vn/')}
+          >
+            Mở trang sản
+          </button>
+          <button className="btn" style={{ flex: 1, fontSize: 11.5 }} onClick={() => api.shopShow(false)}>Ẩn trang sản</button>
         </div>
 
         <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>CƠ BẢN • NHÂN VẬT</div>
@@ -262,6 +331,26 @@ export default function QuickModeTab() {
             ))
           )}
           <button className="btn" onClick={() => setShowCharModal(true)}>Thư viện</button>
+        </div>
+
+        <div style={{ marginBottom: 10 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>BỐI CẢNH</div>
+          <div className="row" style={{ marginBottom: 6 }}>
+            <button className={`btn ${bgMode === 'ai' ? 'btn-primary' : ''}`} style={{ flex: 1, fontSize: 11.5 }} onClick={() => setBgMode('ai')}>
+              Bối cảnh: AI tự chọn
+            </button>
+            <label className={`btn ${bgMode === 'reference' ? 'btn-success' : ''}`} style={{ flex: 1, fontSize: 11.5, cursor: 'pointer', justifyContent: 'center' }}>
+              + Bối cảnh (Chọn ảnh)
+              <input type="file" accept="image/*" hidden onChange={(e) => handleUploadBg(e.target.files?.[0])} />
+            </label>
+          </div>
+          {bgMode === 'reference' && bgImage ? (
+            <img src={bgImage} alt="Bối cảnh tham chiếu" style={{ width: '100%', maxHeight: 110, objectFit: 'cover', borderRadius: 8 }} />
+          ) : (
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+              Chọn "AI tự chọn" để dựng môi trường theo nội dung, hoặc tải ảnh bối cảnh để giữ không gian cố định.
+            </div>
+          )}
         </div>
 
         <label className="label">MẪU KỊCH BẢN</label>
@@ -304,7 +393,7 @@ export default function QuickModeTab() {
       {/* Cột phải Làm nhanh */}
       <div>
         <div className="card">
-          <div className="card-title" style={{ color: '#facc15' }}>1. DÁN LINK SẢN PHẨM (SHOPEE / TIKTOK SHOP, TỐI ĐA 10)</div>
+          <div className="card-title" style={{ color: '#facc15' }}>1. DÁN LINK SẢN PHẨM (SHOPEE / TIKTOK SHOP — KHÔNG GIỚI HẠN SỐ LINK)</div>
           <textarea
             className="textarea"
             style={{ marginBottom: 10 }}
@@ -318,7 +407,7 @@ export default function QuickModeTab() {
               {reading && <button className="btn btn-danger" onClick={() => { api.shopStop(); setReading(false); }}><Square size={14} /> Dừng đọc link</button>}
               <button className="btn" onClick={handleAddManual}><Plus size={14} /> Nhập tay 1 sản phẩm</button>
             </div>
-            <span style={{ fontSize: 12, color: 'var(--muted)' }}>{products.length}/10 sản phẩm</span>
+            <span style={{ fontSize: 12, color: 'var(--muted)' }}>{products.length} sản phẩm</span>
           </div>
         </div>
 
@@ -330,6 +419,16 @@ export default function QuickModeTab() {
                 <span className="badge" style={{ background: '#eab308', color: '#000', fontWeight: 700 }}>{idx + 1}</span>
                 <input className="input" style={{ flex: 1 }} placeholder="Tên sản phẩm" value={prod.title} onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, title: e.target.value } : x))} />
                 <input className="input" style={{ width: 130 }} placeholder="Giá" value={prod.price} onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, price: e.target.value } : x))} />
+                {prod.url ? (
+                  <>
+                    <button className="btn" title="Đọc lại link để cập nhật tên/giá/mô tả/ảnh mới nhất" disabled={rereadingId === prod.id} onClick={() => void handleRereadProduct(prod)}>
+                      <RotateCw size={13} /> {rereadingId === prod.id ? 'Đang đọc…' : 'Đọc lại'}
+                    </button>
+                    <button className="btn" title="Mở link sản phẩm trên cửa sổ trang sản" onClick={() => api.shopShow(true, prod.url)}>
+                      <Eye size={13} /> Xem
+                    </button>
+                  </>
+                ) : null}
                 <button className="btn btn-danger" onClick={() => setProducts((p) => p.filter((x) => x.id !== prod.id))}><Trash2 size={13} /></button>
               </div>
 
@@ -373,6 +472,17 @@ export default function QuickModeTab() {
                 placeholder="Lưu ý cho Muse (không bắt buộc), VD: chỉ quay màu hồng, nhấn mạnh freeship..."
                 value={prod.note}
                 onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, note: e.target.value } : x))}
+              />
+              <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8, marginBottom: 4 }}>
+                Mô tả đọc được từ shop (sửa được, tối đa 1500 ký tự) — gửi kèm cho Muse khi tạo video
+              </div>
+              <textarea
+                className="textarea"
+                style={{ minHeight: 52, fontSize: 12, marginBottom: 0 }}
+                placeholder="Mô tả đọc được từ shop…"
+                maxLength={1500}
+                value={prod.description}
+                onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, description: e.target.value } : x))}
               />
             </div>
           ))}
@@ -461,6 +571,7 @@ export default function QuickModeTab() {
       </div>
 
       <CharacterLibraryModal open={showCharModal} onClose={() => setShowCharModal(false)} />
-    </div>
+      </div>
+    </>
   );
 }

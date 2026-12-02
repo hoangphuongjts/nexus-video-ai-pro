@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Làm nhanh đầy đủ giống Vanzo 1.4.29.** Dự án quick mở lại tab dán link/đọc link/tạo video (không giới hạn số link theo quyết định của anh), thêm "Đọc lại"/"Xem" từng sản phẩm, ô "Mô tả đọc được", chọn bối cảnh và nút "Mở trang sản"/"Ẩn trang sản". Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Dùng lại clip cảnh theo mã media.** Tự động tạo mở Ghép phim khi cảnh đã có clip lưu. Đã xuất MP4 từ dữ liệu chỉ còn mã media. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Tách phản hồi kịch bản theo dự án.** Đã thử hai yêu cầu song song, mỗi dự án một đề xuất, kết quả muộn giữ cảnh đang sửa. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
