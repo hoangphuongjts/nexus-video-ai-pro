@@ -144,7 +144,7 @@ const DEFAULT_VOICES: VoicePreset[] = [
   }))
 ];
 
-export default function VoiceLibraryModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boolean; onClose: () => void; onPick?: (voice: VoicePreset) => void }) {
   const { scriptCfg, setScriptCfg, addLog } = useApp();
   const api = (window as any).api;
 
@@ -291,6 +291,7 @@ export default function VoiceLibraryModal({ open, onClose }: { open: boolean; on
   };
 
   const handleSelectVoice = async (v: VoicePreset) => {
+    if (onPick) { onPick(v); onClose(); return; }
     const ttsCfg = (await api?.store?.get?.('ttsCfg')) || {};
     const fieldMap: Record<string, string> = {
       elevenlabs: 'elevenlabsVoice',
@@ -402,7 +403,7 @@ export default function VoiceLibraryModal({ open, onClose }: { open: boolean; on
         {/* Danh sách giọng */}
         <div>
           {visibleVoices.map((v) => {
-            const isActive = scriptCfg.ttsProvider === v.provider && scriptCfg.voiceName === v.name;
+            const isActive = !onPick && scriptCfg.ttsProvider === v.provider && scriptCfg.voiceName === v.name;
             return (
               <div key={v.id} style={{ border: `1px solid ${isActive ? '#eab308' : 'var(--border)'}`, borderRadius: 8, padding: 10, marginBottom: 8, background: 'var(--bg)' }}>
                 <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -421,7 +422,7 @@ export default function VoiceLibraryModal({ open, onClose }: { open: boolean; on
                       <Volume2 size={13} /> {testingId === v.id ? 'Đang thử...' : 'Nghe thử'}
                     </button>
                     <button className="btn btn-yellow" onClick={() => handleSelectVoice(v)}>
-                      <CheckCircle2 size={13} /> {isActive ? 'Đang dùng' : 'Chọn giọng'}
+                      <CheckCircle2 size={13} /> {onPick ? 'Khóa cho nhân vật' : isActive ? 'Đang dùng' : 'Chọn giọng'}
                     </button>
                     {v.id.startsWith('vp-custom-') && (
                       <button className="btn btn-danger" onClick={() => persistVoices(voices.filter((x) => x.id !== v.id))}>

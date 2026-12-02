@@ -5,8 +5,7 @@ import { getMergeClipSelection, getQuickMergeVariants } from './mergeClipSelecti
 import { fitVoiceToScene, probeMergeInput } from './mergeMedia';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { buildMergeFfmpegArgs, buildSrtContent, buildVoicePreparationArgs, mergeClipDuration, type ClipInputSpec, type SubtitleCue, type VoiceSegmentSpec } from '../../../shared/ffmpegPipeline';
-import { resolvePresetForVoiceName, isKnownBrokenVoiceId, DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
-import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
+import { resolveStudioDialogue } from './studioDialogueVoice';
 
 type MergeVariant = ReturnType<typeof getQuickMergeVariants>[number];
 type BatchResult = { key: string; label: string; status: 'queued' | 'exporting' | 'saved' | 'failed' | 'skipped'; detail?: string };
@@ -165,36 +164,20 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     return () => { unsub?.(); };
   }, []);
 
-  const resolveVoiceId = (provider: string, ttsCfg: any): string => {
-    // 1. voiceId đã lưu theo dự án mà dùng được thì giữ (preset thư viện đã chọn).
-    // Loại voiceId hỏng của bản cũ ('vieneu-hn-nu'...) và trường hợp voiceId vô tình
-    // là tên hiển thị — gửi tên hiển thị cho VieNeu/CIT sẽ lỗi "Voice not found".
-    if (scriptCfg.voiceId && !isKnownBrokenVoiceId(scriptCfg.voiceId) && scriptCfg.voiceId !== scriptCfg.voiceName) {
-      return scriptCfg.voiceId;
-    }
-    // 2. Tra map tên giọng vùng miền -> preset thật (VieNeu/CIT dùng chung engine VieNeu).
-    const mapped = resolvePresetForVoiceName(scriptCfg.voiceName, provider);
-    if (mapped) return mapped;
-    // 3. Fallback global ttsCfg của dự án cũ (bỏ qua voiceId hỏng đã lưu trước đây).
-    const globalVoice =
-      provider === 'elevenlabs' ? ttsCfg.elevenlabsVoice
-      : provider === 'cit' ? ttsCfg.citVoice
-      : provider === 'vieneu' ? ttsCfg.vieneuVoice
-      : ttsCfg.windowsVoice;
-    if (globalVoice && !isKnownBrokenVoiceId(globalVoice)) return globalVoice;
-    return '';
-  };
-
   const handleTestVoice = async () => {
     setTestingTts(true);
     setRenderError('');
     try {
       const ttsCfg = (await api.store.get('ttsCfg')) || {};
+      const text = 'Xin chào, đây là giọng đọc thử nghiệm từ Nexus Video AI Pro.';
+      const voice = resolveStudioDialogue(scriptCfg, ttsCfg, [], undefined, text);
       const res = await api.ttsSynthesize({
-        provider: scriptCfg.ttsProvider,
-        text: 'Xin chào, đây là giọng đọc thử nghiệm từ Nexus Video AI Pro.',
-        voiceId: resolveVoiceId(scriptCfg.ttsProvider, ttsCfg),
-        endpoint: scriptCfg.ttsProvider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
+        provider: voice.provider,
+        text,
+        voiceId: voice.voiceId,
+        language: voice.languageCode,
+        endpoint: voice.endpoint,
+        fallbackVoiceId: voice.fallbackVoiceId || undefined,
         fileName: `tts-test-${Date.now()}`
       });
       if (!res?.ok) {
@@ -327,35 +310,6 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       if (!voiceFile && scriptCfg.hasDialogue) {
         const ttsCfg = (await api.store.get('ttsCfg')) || {};
         const voiceLib: any[] = (await api.store.get('voiceLibrary')) || [];
-        const defaultVoiceId = resolveVoiceId(scriptCfg.ttsProvider, ttsCfg);
-
-        const resolveSpeakerTts = (speakerId?: string): { provider: string; voiceId: string; label: string } => {
-          if (speakerId) {
-            const ch = characters.find((c) => c.id === speakerId);
-            if (ch?.voice) {
-              const matchedPreset = voiceLib.find(
-                (v) => v.voiceId === ch.voice || v.name === ch.voice || ch.voice.includes(v.name)
-              );
-              if (matchedPreset) {
-                return { provider: matchedPreset.provider, voiceId: matchedPreset.voiceId, label: ch.name };
-              }
-              // Không gửi tên hiển thị của nhân vật làm voiceId (VieNeu/CIT trả lỗi
-              // "Voice not found" — báo cáo test giọng 30/11/2026 §2): tra map tên
-              // vùng miền -> preset thật; không có thì dùng giọng mặc định + cảnh báo.
-              const mapped = resolvePresetForVoiceName(ch.voice, scriptCfg.ttsProvider);
-              if (mapped) {
-                return { provider: scriptCfg.ttsProvider, voiceId: mapped, label: ch.name };
-              }
-              addLog(`Cảnh báo: giọng nhân vật "${ch.voice}" chưa có ở Engine ${scriptCfg.ttsProvider}, dùng giọng mặc định của dự án cho ${ch.name}.`, 'warning');
-              return { provider: scriptCfg.ttsProvider, voiceId: defaultVoiceId, label: ch.name };
-            }
-          }
-          return { provider: scriptCfg.ttsProvider, voiceId: defaultVoiceId, label: scriptCfg.voiceName || 'Mặc định' };
-        };
-
-        // Tự chọn giọng theo ngôn ngữ thoại (Kokoro): điểm nối duy nhất — giọng cuối
-        // cùng + mã language + preset Việt dự phòng đều đi qua đây. Ghi chú/cảnh báo
-        // chỉ log một lần cho mỗi giọng (không spam theo từng lượt thoại).
         const loggedDialogueVoiceNotes = new Set<string>();
         const logDialogueVoiceOnce = (dlg: { note: string | null; warning: string | null; voiceId: string }) => {
           if (dlg.note) {
@@ -376,42 +330,28 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
             let lineCursor = startSec;
             for (let li = 0; li < lines.length; li++) {
               const ln = lines[li];
-              const spec = resolveSpeakerTts(ln.speakerId);
-              const dlg = resolveDialogueVoice({
-                language: scriptCfg.language,
-                voiceName: scriptCfg.voiceName,
-                voiceId: spec.voiceId,
-                provider: spec.provider,
-                sampleText: ln.text,
-                defaultVoiceId: defaultVoiceId || DEFAULT_VOICE_ID
-              });
+              const speaker = characters.find((character) => character.id === ln.speakerId);
+              const dlg = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, speaker, ln.text);
               logDialogueVoiceOnce(dlg);
-              setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'} (${spec.label})...`);
+              setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'} (${dlg.label})...`);
               const ttsRes = await api.ttsSynthesize({
                 provider: dlg.provider,
                 text: ln.text,
                 voiceId: dlg.voiceId,
                 language: dlg.languageCode,
                 fallbackVoiceId: dlg.fallbackVoiceId || undefined,
-                endpoint: dlg.provider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
+                endpoint: dlg.endpoint,
                 fileName: `voice-${jobId}-${++segCounter}`
               });
               if (ttsRes?.note) addLog(`[Giọng thoại] ${ttsRes.note}`, 'warning');
               if (!ttsRes?.ok || !ttsRes.fileName) {
-                throw new Error(`Lỗi tạo giọng ở Cảnh #${item.sceneIndex || '?'} lượt #${li + 1} (${spec.label}): ${ttsRes?.error || 'Không tạo được âm thanh'}`);
+                throw new Error(`Lỗi tạo giọng ở Cảnh #${item.sceneIndex || '?'} lượt #${li + 1} (${dlg.label}): ${ttsRes?.error || 'Không tạo được âm thanh'}`);
               }
               lineCursor = await addVoiceLine(ttsRes.fileName, ln.text, lineCursor, startSec + effDur, `${item.label} · lượt thoại ${li + 1}`);
             }
           } else if (item.dialogue?.trim()) {
             setRenderProgress(`Đang tạo giọng Cảnh #${item.sceneIndex || '?'}...`);
-            const dlg = resolveDialogueVoice({
-              language: scriptCfg.language,
-              voiceName: scriptCfg.voiceName,
-              voiceId: defaultVoiceId,
-              provider: scriptCfg.ttsProvider,
-              sampleText: item.dialogue,
-              defaultVoiceId: defaultVoiceId || DEFAULT_VOICE_ID
-            });
+            const dlg = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, undefined, item.dialogue);
             logDialogueVoiceOnce(dlg);
             const ttsRes = await api.ttsSynthesize({
               provider: dlg.provider,
@@ -419,7 +359,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
               voiceId: dlg.voiceId,
               language: dlg.languageCode,
               fallbackVoiceId: dlg.fallbackVoiceId || undefined,
-              endpoint: dlg.provider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsCfg.citEndpoint,
+              endpoint: dlg.endpoint,
               fileName: `voice-${jobId}-${++segCounter}`
             });
             if (ttsRes?.note) addLog(`[Giọng thoại] ${ttsRes.note}`, 'warning');

@@ -51,6 +51,7 @@ export class WindowsSapiProvider implements TtsProvider {
     const safeVoice = String(req.voiceId || '').replace(/'/g, "''");
 
     const ps = [
+      "$ErrorActionPreference = 'Stop';",
       'Add-Type -AssemblyName System.Speech;',
       '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;',
       safeVoice ? `$s.SelectVoice('${safeVoice}');` : '',
@@ -63,7 +64,7 @@ export class WindowsSapiProvider implements TtsProvider {
     return new Promise((resolve) => {
       execFile('powershell.exe', ['-NoProfile', '-Command', ps], { timeout: 30000 }, (err) => {
         if (err || !fs.existsSync(outPath)) {
-          return resolve({ ok: false, error: err?.message || 'Không tạo được file TTS Windows' });
+          return resolve({ ok: false, error: err?.killed ? 'Windows SAPI tạo giọng quá thời gian chờ.' : 'Windows SAPI không tạo được âm thanh. Hãy kiểm tra giọng đã chọn trên máy.' });
         }
         const buf = fs.readFileSync(outPath);
         resolve({

@@ -23,8 +23,9 @@ import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
 import { dialogueReviewInstruction, validateCreateScenesPayload } from '../../../shared/projectState';
-import { resolvePresetForVoiceName, isKnownBrokenVoiceId, DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
+import { DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
 import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
+import { resolveStudioDialogue } from './studioDialogueVoice';
 
 const TEMPLATES = [
   'Review sản phẩm',
@@ -227,69 +228,20 @@ export default function DetailStudioView() {
       setSceneTtsState((prev) => ({ ...prev, [scene.id]: { status: 'Lỗi', error: 'Cảnh chưa có lời thoại.', lineId } }));
       return;
     }
-    const ttsCfg = (await api?.store?.get?.('ttsCfg')) || {};
-    const voiceLib: any[] = (await api?.store?.get?.('voiceLibrary')) || [];
-    let provider = scriptCfg.ttsProvider;
-    let voiceId = scriptCfg.voiceId || '';
-    if (speakerId) {
-      const ch = characters.find((c) => c.id === speakerId);
-      if (ch?.voice) {
-        const matched = voiceLib.find((v) => v.voiceId === ch.voice || v.name === ch.voice || ch.voice.includes(v.name));
-        if (matched) {
-          provider = matched.provider;
-          voiceId = matched.voiceId;
-        } else {
-          // Không gửi tên hiển thị của nhân vật làm voiceId (VieNeu/CIT trả lỗi
-          // "Voice not found"): tra map tên vùng miền -> preset thật; không có
-          // thì giữ giọng của dự án.
-          const mapped = resolvePresetForVoiceName(ch.voice, scriptCfg.ttsProvider);
-          if (mapped) voiceId = mapped;
-        }
-      }
-    }
-    // voiceId đã lưu mà hỏng (vd 'vieneu-hn-nu' của dự án cũ) thì tra map theo tên giọng.
-    if ((!voiceId || isKnownBrokenVoiceId(voiceId)) && (provider === 'vieneu' || provider === 'cit')) {
-      voiceId = resolvePresetForVoiceName(scriptCfg.voiceName, provider) || '';
-    }
-    if (!provider || !voiceId) {
-      setSceneTtsState((prev) => ({
-        ...prev,
-        [scene.id]: { status: 'Thiếu cấu hình', error: 'Thiếu cấu hình nhà cung cấp hoặc Voice ID.', lineId }
-      }));
-      return;
-    }
-    // Tự chọn giọng theo ngôn ngữ thoại (Kokoro): không bao giờ gửi văn bản tiếng
-    // Việt sang giọng Kokoro; ngôn ngữ nước ngoài + Engine CIT thì tự dùng giọng
-    // Kokoro của tiếng đó. Ghi chú/cảnh báo log ra để người dùng biết giọng đã đổi.
-    const dlg = resolveDialogueVoice({
-      language: scriptCfg.language,
-      voiceName: scriptCfg.voiceName,
-      voiceId,
-      provider,
-      sampleText: textToSpeak,
-      defaultVoiceId: DEFAULT_VOICE_ID
-    });
-    if (dlg.note) addLog(`[Giọng thoại] ${dlg.note}`, 'info');
-    if (dlg.warning) addLog(`[Giọng thoại] ${dlg.warning}`, 'warning');
-    // dlg.provider chỉ có thể là provider đã chọn hoặc 'cit' (giọng Kokoro chỉ có
-    // ở CIT) nên ép kiểu về union của scriptCfg.ttsProvider là an toàn.
-    provider = dlg.provider as typeof provider;
-    voiceId = dlg.voiceId;
     setSceneTtsState({ [scene.id]: { status: 'Đang tạo âm thanh...', lineId } });
     try {
-      const endpoint =
-        provider === 'vieneu'
-          ? ttsCfg.vieneuEndpoint
-          : provider === 'cit'
-            ? ttsCfg.citEndpoint
-            : undefined;
+      const ttsCfg = (await api?.store?.get?.('ttsCfg')) || {};
+      const voiceLib = (await api?.store?.get?.('voiceLibrary')) || [];
+      const voice = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, characters.find((character) => character.id === speakerId), textToSpeak);
+      if (voice.note) addLog('[Giọng thoại] ' + voice.note);
+      if (voice.warning) addLog('[Giọng thoại] ' + voice.warning, 'warning');
       const res = await api.ttsSynthesize({
-        provider,
-        voiceId,
+        provider: voice.provider,
+        voiceId: voice.voiceId,
         text: textToSpeak,
-        language: dlg.languageCode,
-        fallbackVoiceId: dlg.fallbackVoiceId || undefined,
-        endpoint,
+        language: voice.languageCode,
+        fallbackVoiceId: voice.fallbackVoiceId || undefined,
+        endpoint: voice.endpoint,
         fileName: `scene-tts-${activeProject.id}-${scene.id}-${Date.now()}`
       });
       if (res?.note) addLog(`[Giọng thoại] ${res.note}`, 'warning');
@@ -1536,7 +1488,7 @@ export default function DetailStudioView() {
                       className="btn btn-yellow"
                       style={{ fontSize: 11.5, padding: '6px 9px', whiteSpace: 'nowrap' }}
                       onClick={() => handlePlaySceneTts(scene)}
-                      title={`Nghe thử bằng ${scriptCfg.ttsProvider} (${scriptCfg.voiceId || 'chưa chọn'})`}
+                      title="Nghe lời thoại trong ô này bằng giọng mặc định của dự án"
                     >
                       Nghe thoại cảnh
                     </button>

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, Upload, Plus, Trash2, Lock, Unlock, Sparkles } from 'lucide-react';
 import { useApp, type CharacterRef } from '../core/AppContext';
 import { resolveCastIds } from '../../shared/projectState';
+import VoiceLibraryModal from './VoiceLibraryModal';
 
 export function generateCharacterFromIdea(ideaRaw: string, indexOffset = 1): CharacterRef {
   const idea = ideaRaw.trim();
@@ -66,6 +67,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
   const [ideaInput, setIdeaInput] = useState('');
   const [draftChar, setDraftChar] = useState<CharacterRef | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
+  const [pickingVoice, setPickingVoice] = useState(false);
   // Bản nháp sửa nhân vật: sửa trong form chỉ đổi bản nháp, chỉ khi bấm
   // "Lưu nhân vật" (hoặc "Xong") mới ghi vào thư viện — giống form Vanzo.
   // Trước đây mọi ô nhập gọi updateChar → setCharacters ngay, không có nút
@@ -191,7 +193,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
   };
 
   return (
-    <div className="modal-backdrop" onClick={handleSaveAndClose}>
+    <><div className="modal-backdrop" onClick={handleSaveAndClose}>
       <div className="modal-card" style={{ width: 820 }} onClick={(e) => e.stopPropagation()}>
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
           <div style={{ fontSize: 15, fontWeight: 800, color: '#facc15' }}>THƯ VIỆN NHÂN VẬT ({characters.length})</div>
@@ -326,7 +328,13 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                 </div>
                 <div>
                   <label className="label">GIỌNG</label>
-                  <input className="input" value={shown.voice} onChange={(e) => patchDraft({ voice: e.target.value })} />
+                  <input className="input" aria-label="Giọng nhân vật" value={shown.voice} readOnly={Boolean(shown.voiceBinding)}
+                    onChange={(e) => patchDraft({ voice: e.target.value })} />
+                  <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                    <button className="btn" onClick={() => setPickingVoice(true)}>{shown.voiceBinding ? 'Đổi giọng đã khóa' : 'Chọn & khóa giọng'}</button>
+                    {shown.voiceBinding && <button className="btn" onClick={() => patchDraft({ voiceBinding: undefined })}>Bỏ khóa giọng</button>}
+                  </div>
+                  {shown.voiceBinding && <small>{shown.voiceBinding.provider} · {shown.voiceBinding.voiceId}</small>}
                 </div>
               </div>
               <label className="label">TRANG PHỤC, PHONG CÁCH</label>
@@ -373,5 +381,8 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
         )}
       </div>
     </div>
+    <VoiceLibraryModal open={pickingVoice} onClose={() => setPickingVoice(false)} onPick={(voice) =>
+      patchDraft({ voice: voice.name, voiceBinding: { provider: voice.provider, voiceId: voice.voiceId, name: voice.name } })} />
+    </>
   );
 }

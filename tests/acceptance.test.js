@@ -3123,3 +3123,34 @@ test('35. Thống kê dùng ngày địa phương và chỉ đo lượt Muse ho�
     for (const item of [stats, state]) fs.rmSync(item.tmpDir, { recursive: true, force: true });
   }
 });
+
+test('36. Giọng nhân vật đã khóa dùng đúng nhà cung cấp và mã ở mọi lượt thoại', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/studioDialogueVoice.ts', 'StudioDialogueVoice');
+  try {
+    const { resolveStudioDialogue } = require(outFile);
+    const cfg = { ttsProvider: 'vieneu', voiceName: 'Nữ Hà Nội (Chuẩn)', voiceId: 'Trúc Ly', language: 'Tiếng Việt' };
+    const voices = [
+      { provider: 'vieneu', voiceId: 'Hải Đăng', name: 'Hải Đăng' },
+      { provider: 'cit', voiceId: 'Hải Đăng', name: 'Hải Đăng bản CIT' }
+    ];
+    const character = { name: 'An', voice: 'Hải Đăng', voiceBinding: { provider: 'cit', voiceId: 'Hải Đăng', name: 'Hải Đăng bản CIT' } };
+    const ttsCfg = { citEndpoint: 'http://127.0.0.1:8001/api/tts/generate' };
+    const locked = resolveStudioDialogue(cfg, ttsCfg, voices, character, 'Xin chào!');
+    assert.equal(locked.provider, 'cit');
+    assert.equal(locked.voiceId, 'Hải Đăng');
+    assert.equal(locked.endpoint, ttsCfg.citEndpoint);
+    assert.equal(locked.fallbackVoiceId, null);
+    assert.equal(resolveStudioDialogue({ ...cfg, ttsProvider: 'windows' }, ttsCfg, [], character, 'Chào bạn').voiceId, 'Hải Đăng');
+    const legacy = resolveStudioDialogue(cfg, ttsCfg, voices, { name: 'An', voice: 'Hải Đăng' }, 'Xin chào!');
+    assert.equal(legacy.provider, 'vieneu');
+    const ambiguousName = resolveStudioDialogue(cfg, ttsCfg, voices, { name: 'An', voice: 'Hải Đăng lấy cảm hứng' }, 'Xin chào!');
+    assert.equal(ambiguousName.voiceId, 'Trúc Ly');
+    assert.match(ambiguousName.warning, /Dùng giọng dự án/);
+    const kokoro = { name: 'An', voiceBinding: { provider: 'cit', voiceId: 'af_heart' } };
+    assert.throws(() => resolveStudioDialogue(cfg, ttsCfg, voices, kokoro, 'Tiếng Việt'), /chỉ đọc tiếng Anh/);
+    assert.equal(resolveStudioDialogue({ ...cfg, language: 'English' }, ttsCfg, voices, kokoro, 'Hello').voiceId, 'af_heart');
+    assert.equal(resolveStudioDialogue({ ...cfg, ttsProvider: 'windows', voiceId: '', voiceName: '' }, {}, [], undefined, 'Hello').voiceId, '');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

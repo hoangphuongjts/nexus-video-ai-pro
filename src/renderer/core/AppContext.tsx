@@ -38,6 +38,7 @@ export interface CharacterRef {
   age: string;
   region: 'Miền Bắc (Hà Nội)' | 'Miền Nam (Sài Gòn)' | 'Miền Tây';
   voice: string;
+  voiceBinding?: { provider: ScriptConfig['ttsProvider']; voiceId: string; name: string };
   mood: string;
   appearance: string;
   faceDescription: string;
