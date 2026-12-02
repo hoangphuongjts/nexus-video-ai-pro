@@ -2660,4 +2660,41 @@ test('28. MuseLaneModule: làm sạch token/credentials/JSON nhạy cảm trong 
   }
 });
 
+test('29. Tự động tạo Studio: chờ duyệt, nối bước theo từng dự án và dừng khi job lỗi', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/studioAutoCreate.ts', 'StudioAutoCreate');
+  try {
+    const { nextStudioAutoStep, startStudioAutoRun, studioAutoStatus } = require(outFile);
+    const run = { id: 'run', status: 'running', ignoredJobIds: [] };
+    const projectA = { scenes: [], quickJobs: [] };
+    const projectB = { scenes: [{ id: 'b', index: 1, imageApproved: true }], quickJobs: [] };
+    assert.equal(nextStudioAutoStep(projectA, run).type, 'script');
+    assert.equal(nextStudioAutoStep(projectB, run).kind, 'image', 'Cờ duyệt cũ không thay thế được tệp ảnh');
 
+    const scene = { id: 'a', index: 1, imageApproved: false };
+    projectA.scenes = [scene];
+    assert.deepEqual(nextStudioAutoStep(projectA, run), { type: 'queue', kind: 'image', scenes: [scene] });
+    projectA.quickJobs = [{ id: 'a-image', sceneId: 'a', kind: 'image', status: 'running' }];
+    assert.deepEqual(nextStudioAutoStep(projectA, run), { type: 'waiting', kind: 'image' });
+    assert.equal(nextStudioAutoStep(projectB, run).type, 'queue');
+
+    scene.imageMediaId = 'a-media';
+    assert.equal(nextStudioAutoStep(projectA, run).type, 'approve');
+    assert.match(studioAutoStatus(projectA, run), /Chờ duyệt/);
+    scene.imageApproved = true;
+    assert.deepEqual(nextStudioAutoStep(projectA, run), { type: 'queue', kind: 'video', scenes: [scene] });
+    const clip = { id: 'a-video', sceneId: 'a', kind: 'video', status: 'interrupted' };
+    projectA.quickJobs.push(clip);
+    assert.equal(nextStudioAutoStep(projectA, run).type, 'pause');
+    const resumed = startStudioAutoRun('retry', projectA.quickJobs);
+    assert.equal(nextStudioAutoStep(projectA, resumed).type, 'queue');
+    clip.status = 'running';
+    assert.equal(nextStudioAutoStep(projectA, resumed).type, 'waiting', 'Tiếp tục không gửi trùng job còn chạy');
+    const joined = startStudioAutoRun('join', projectA.quickJobs);
+    clip.status = 'failed';
+    assert.equal(nextStudioAutoStep(projectA, joined).type, 'pause', 'Job đang chạy khi tham gia mà lỗi thì dừng luồng');
+    scene.videoWorkName = 'a.mp4';
+    assert.equal(nextStudioAutoStep(projectA, resumed).type, 'ready');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

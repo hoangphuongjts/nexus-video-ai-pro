@@ -12,6 +12,8 @@ import {
 import type { MarketingRoomState } from '../../shared/marketingRoom';
 import { completeTask, createEmptyRoom, mergeRooms, normalizeRoom, reconcileRoomOnRestart } from '../../shared/marketingRoom';
 import { applyMuseJobStatusToRooms } from '../modules/ai/marketingExecutor';
+import { queueMuseScenes } from '../modules/workflow/museSceneJobs';
+import { nextStudioAutoStep, type StudioAutoRun } from '../modules/workflow/studioAutoCreate';
 
 export type ProjectMode = 'quick' | 'detail' | 'clone';
 
@@ -203,6 +205,7 @@ export interface ProjectData {
   bgMediaId?: string;
   studioStep?: 'step1' | 'step2' | 'step3' | 'step4';
   studioView?: 'scenes' | 'merge';
+  studioAutoRun?: StudioAutoRun;
   commonStylePrompt?: string;
   agentMessages?: Array<{ role: 'user' | 'assistant'; text: string }>;
   agentWork?: { id: string; brief: string; proposal?: unknown; baseline?: string; error?: string; sceneIds?: string[]; output?: string };
@@ -510,6 +513,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [persistProjects]
   );
+
+  const studioAutoSubmissions = useRef(new Set<string>());
+  const [studioAutoSubmissionVersion, setStudioAutoSubmissionVersion] = useState(0);
+  useEffect(() => {
+    const api = (window as any).api;
+    for (const project of projects) {
+      const run = project.studioAutoRun;
+      if (!run || run.status !== 'running' || studioAutoSubmissions.current.has(project.id)) continue;
+      const step = nextStudioAutoStep(project, run);
+      const updateRun = (patch: Partial<ProjectData>) => updateProjectById(project.id, (current) =>
+        current.studioAutoRun?.id === run.id && current.studioAutoRun.status === 'running' ? { ...current, ...patch } : current
+      );
+      const pause = (reason: string) => {
+        updateRun({ studioAutoRun: { ...run, status: 'paused', reason } });
+        addLog('[Tự động tạo] ' + project.name + ': ' + reason, 'warning');
+      };
+      if (step.type === 'pause') pause(step.reason);
+      if (step.type === 'ready') {
+        updateRun({ studioAutoRun: { ...run, status: 'ready' }, studioStep: 'step4', studioView: 'merge' });
+        addLog('[Tự động tạo] ' + project.name + ' đã có đủ clip để ghép và xuất.');
+      }
+      if (step.type !== 'queue') continue;
+      if (!api?.museEnqueueBatch) {
+        pause('Hàng đợi Muse chưa sẵn sàng.');
+        continue;
+      }
+      studioAutoSubmissions.current.add(project.id);
+      updateRun({ studioView: 'scenes', studioStep: step.kind === 'image' ? 'step2' : 'step3' });
+      void queueMuseScenes(api, project, characters, step.scenes, step.kind, updateProjectById)
+        .catch((error) => pause(error instanceof Error ? error.message : 'Không xếp được hàng đợi Muse.'))
+        .finally(() => {
+          studioAutoSubmissions.current.delete(project.id);
+          setStudioAutoSubmissionVersion((version) => version + 1);
+        });
+    }
+  }, [projects, characters, updateProjectById, addLog, studioAutoSubmissionVersion]);
 
   // --- Phòng Marketing chung (1 phòng, 10 agent, mọi dự án) ---
   const [marketingRoom, setMarketingRoomState] = useState<MarketingRoomState>(() => createEmptyRoom());

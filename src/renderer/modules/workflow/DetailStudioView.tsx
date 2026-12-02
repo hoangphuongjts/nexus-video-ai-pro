@@ -19,6 +19,7 @@ import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { BackgroundLibraryModal, PresetLibraryModal } from '../../components/BackgroundAndPresetModals';
 import Step4MergeExportTab from './Step4MergeExportTab';
 import { queueMuseScenes } from './museSceneJobs';
+import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
 import { validateCreateScenesPayload } from '../../../shared/projectState';
@@ -117,7 +118,7 @@ export default function DetailStudioView() {
   const [pastedAiJson, setPastedAiJson] = useState('');
   const [aiValidationErrors, setAiValidationErrors] = useState<string[]>([]);
   const [lastAiPromptText, setLastAiPromptText] = useState('');
-  const [autoPauseReason, setAutoPauseReason] = useState('');
+  const autoRun = activeProject.studioAutoRun;
   const [museAccountsList, setMuseAccountsList] = useState<any[]>([]);
   const [castPickerId, setCastPickerId] = useState('');
 
@@ -340,9 +341,12 @@ export default function DetailStudioView() {
       });
       if (!res?.ok) {
         setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: aiProvider, message: res?.error || 'Không gửi được sang AI.' });
+        return false;
       }
+      return true;
     } catch (err: any) {
       setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: aiProvider, message: err?.message || 'Lỗi kết nối AI.' });
+      return false;
     }
   };
 
@@ -546,24 +550,28 @@ export default function DetailStudioView() {
   };
 
   const handleAutoCreate = async () => {
-    if (!canStep2) {
-      return addLog('[Tự động tạo] Dừng: Thiếu tên/ảnh sản phẩm hoặc ý tưởng.', 'warning');
+    const projectId = activeProject.id;
+    if (autoRun?.status === 'running') {
+      updateProjectById(projectId, (project) => ({
+        ...project, studioAutoRun: { ...autoRun, status: 'paused', reason: 'Đã tạm dừng. Tác vụ Muse đã gửi vẫn tiếp tục.' }
+      }));
+      return;
     }
+    if (!canStep2) return;
+    const id = crypto.randomUUID();
+    updateProjectById(projectId, (project) => ({
+      ...project,
+      studioAutoRun: startStudioAutoRun(id, project.quickJobs)
+    }));
     if (scenes.length === 0) {
-      await handleSendIdeaToAi();
-      addLog('[Tự động tạo] Chờ lập và duyệt kịch bản trước khi tạo ảnh.', 'info');
-      return;
+      setInspectorTab('ai');
+      if (pendingAiAction?.action === 'create_scenes' && pendingAiAction.targetProjectId === projectId) return;
+      if (!(await handleSendIdeaToAi())) {
+        updateProjectById(projectId, (project) => project.studioAutoRun?.id === id && project.studioAutoRun.status === 'running'
+          ? { ...project, studioAutoRun: { ...project.studioAutoRun, status: 'paused', reason: 'Không gửi được kịch bản sang AI. Kiểm tra kết nối rồi thử lại.' } }
+          : project);
+      }
     }
-    if (doneImages < scenes.length) {
-      await handleGenerateAllImages();
-      addLog('[Tự động tạo] Đã xếp hàng tạo ảnh và dừng tại cổng chờ duyệt ảnh.', 'info');
-      return;
-    }
-    if (doneVideos < scenes.length) {
-      await handleGenerateAllVideos();
-      return;
-    }
-    navigateToStep('step4', activeProject.id);
   };
 
   const doneImages = (scenes || []).filter((s) => s.imageApproved).length;
@@ -1023,11 +1031,14 @@ export default function DetailStudioView() {
           <button
             className="btn btn-auto-create"
             style={{ width: '100%', justifyContent: 'center', marginBottom: 8, padding: '10px 14px' }}
-            disabled={!canStep2}
+            disabled={!canStep2 && autoRun?.status !== 'running'}
             onClick={handleAutoCreate}
           >
-            <Zap size={15} /> TỰ ĐỘNG TẠO
+            <Zap size={15} /> {autoRun?.status === 'running' ? 'TẠM DỪNG TỰ ĐỘNG' : autoRun?.status === 'paused' ? 'TIẾP TỤC TỰ ĐỘNG' : 'TỰ ĐỘNG TẠO'}
           </button>
+          {autoRun && <div role="status" className="muted" style={{ fontSize: 11.5, marginBottom: 8 }}>
+            {studioAutoStatus(activeProject, autoRun)}
+          </div>}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <button

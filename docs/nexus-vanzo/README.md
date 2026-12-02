@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Tự động tạo trong Studio.** Tiếp tục theo từng dự án từ kịch bản qua hàng đợi ảnh, cổng duyệt và hàng đợi clip. Khi đủ clip, dự án mở Ghép phim để người dùng xuất. Có tạm dừng và tiếp tục. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Kiểm chứng bổ sung log Muse.** Đã che cookie có dấu ngoặc vuông, dữ liệu nhiều dòng và URL tương đối. Console Muse chỉ giữ thông tin chẩn đoán cần thiết. Typecheck, 38/38 test và build đạt trên Windows. Ca A/B trên Muse thật vẫn cần đăng nhập. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **01/12/2026 (chiều) · Nghiệm thu MP4 2 giọng Việt qua CIT thật & che log Muse.** Đã kiểm thử **CIT Voice Studio** (`127.0.0.1:8001`, 26 giọng) với 2 preset `Trúc Ly` & `Hải Đăng`, bấm **GHÉP LẠI & XUẤT MP4** từ giao diện Nexus dev xuất thành công MP4 `1080x1920` dài `6s` (`C:\Users\hoang\Videos\NexusVideoAIPro\Sản phẩm Test CIT\nexus-9x16-1796108597684.mp4`). `redactUrl`/`redactText` che dứt điểm Cookie/Set-Cookie nhiều cặp và đường dẫn URL (`38/38` test pass, `typecheck` & `build` đạt). Ca A/B trên phiên Muse thật chờ anh đăng nhập Muse trong UI. Xem [biên bản cập nhật](sua-loi-p0-20261130.md#cập-nhật-sửa-dứt-điểm-che-log-muse--01122026-chiều-muộn).
