@@ -1108,34 +1108,21 @@ export class MuseLaneModule implements AppModule {
     const raw = String(rawUrl || '').trim();
     if (!raw) return '';
     try {
-      const u = new URL(raw);
-      if (u.origin && u.origin !== 'null') {
-        return u.origin.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
-      }
-      if (u.protocol && u.host) {
-        return `${u.protocol}//${u.host}`.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
-      }
-      return u.protocol || '[url-redacted]';
+      const url = new URL(raw);
+      return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : '[url-redacted]';
     } catch {
-      const m = raw.match(/^([a-z][a-z0-9+.-]*:\/\/)(?:[^@\s/]+@)?([^/?#\s]+)/i);
-      if (m) return `${m[1]}${m[2]}`;
-      return raw
-        .replace(/[?#][^\s"'<>]*/g, '')
-        .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '***@***');
+      return '[url-redacted]';
     }
   }
 
   private redactText(text: string): string {
     const raw = String(text || '');
     if (!raw) return '';
-    let sanitized = raw
+    // Chuỗi tự do chứa cookie có thể gồm nhiều dòng hoặc dấu phân cách.
+    if (/\b(?:set-cookie|cookie)["']?\s*[:=]/i.test(raw)) return '[structured-redacted]';
+    const sanitized = raw
       // 1. URL trong văn bản: chỉ giữ giao thức + tên máy chủ (bỏ credentials, path, query, fragment)
       .replace(/(?:https?|wss?):\/\/[^\s"'<>`]+/gi, (m) => this.redactUrl(m))
-      // 2. Che JSON Cookie / Set-Cookie dạng mảng hoặc chuỗi (kể cả nhiều cặp)
-      .replace(/("(?:set-cookie|cookie)"\s*:\s*)\[[^\]]*\]/gi, '$1["***"]')
-      .replace(/("(?:set-cookie|cookie)"\s*:\s*)"[^"]*"/gi, '$1"***"')
-      // 3. Che Cookie / Set-Cookie nhiều cặp trên một dòng hoặc nhiều header
-      .replace(/\b(set-cookie|cookie)\b(\s*[:=]\s*)([^\r\n}\]]+)/gi, '$1$2***')
       // 4. Che Authorization headers & Bearer/Basic tokens
       .replace(/(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)[^\s"',;}\]]+/gi, '$1***')
       .replace(/\b(bearer|basic)\s+[A-Za-z0-9\-._~+/=]{8,}/gi, '$1 ***')
@@ -1174,18 +1161,17 @@ export class MuseLaneModule implements AppModule {
     wc.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return; // -3 is ERR_ABORTED (normal redirect)
       const safeUrl = this.redactUrl(validatedURL);
-      const safeDesc = this.redactText(errorDescription || '');
+      const safeDesc = (errorDescription || '').match(/^(?:net::)?(ERR_[A-Z0-9_]{1,64})\b/)?.[1] || 'Không có mô tả lỗi';
       const msg = `Lỗi tải trang Muse (${errorCode}: ${safeDesc}) tại ${safeUrl}`;
       console.warn(`[Muse ${laneId}] ${msg}`);
       this.updateAccount(accountId, { status: 'error', lastError: msg });
       this.emitToRenderer('muse:event', { laneId, type: 'page_error', error: msg, url: safeUrl });
     });
 
-    wc.on('console-message', (_e, level, message, line, sourceId) => {
+    wc.on('console-message', (_e, level, _message, line, sourceId) => {
       if (level < 2) return;
-      const safeMsg = this.redactText(message);
       const safeSrc = this.redactUrl(sourceId || '');
-      console.warn(`[Muse ${laneId}] renderer console(${level}) ${safeSrc}:${line} -> ${safeMsg}`);
+      console.warn(`[Muse ${laneId}] renderer console(${level}) ${safeSrc}:${line}`);
     });
 
     wc.on('did-finish-load', () => {
@@ -1194,13 +1180,12 @@ export class MuseLaneModule implements AppModule {
       setTimeout(() => {
         if (win.isDestroyed()) return;
         wc.executeJavaScript(`(() => ({
-          title: document.title || '',
           textLen: document.body ? (document.body.innerText || '').trim().length : 0,
           htmlLen: document.body ? document.body.innerHTML.length : 0,
           bg: document.body ? getComputedStyle(document.body).backgroundColor : ''
         }))()`)
           .then((info: any) => {
-            console.log(`[Muse ${laneId}] did-finish-load url=${currentUrl} title="${this.redactText(info?.title)}" textLen=${info?.textLen} htmlLen=${info?.htmlLen} bg=${info?.bg}`);
+            console.log(`[Muse ${laneId}] did-finish-load url=${currentUrl} textLen=${info?.textLen} htmlLen=${info?.htmlLen} bg=${info?.bg}`);
             if (info && info.textLen === 0) {
               const msg = `Trang Muse tải xong nhưng nội dung trống (nền trắng) tại ${currentUrl}. Kiểm tra Proxy, mạng hoặc bấm Tải lại.`;
               this.updateAccount(accountId, { lastError: msg });

@@ -2589,7 +2589,12 @@ test('28. MuseLaneModule: làm sạch token/credentials/JSON nhạy cảm trong 
         'fake_json_cookie_670',
         'fake_json_setcookie_671',
         'fake_sess_777',
-        'fake_multiline_888'
+        'fake_multiline_888',
+        'fake_bracket_cookie_889',
+        'fake_folded_cookie_890',
+        'fake_relative_path_891',
+        'fake_opaque_scheme_892',
+        'fake_freeform_value_893'
       ];
 
       // 1. did-fail-load với URL có user:pass + token trong đường dẫn + query + fragment và câu lỗi chứa Bearer
@@ -2624,15 +2629,23 @@ test('28. MuseLaneModule: làm sạch token/credentials/JSON nhạy cảm trong 
         'https://muse.ai/oauth/fake_path_token_999/chunk.js'
       );
 
+      const bracketCookie = 'Cookie: first=a]b; second=fake_bracket_cookie_889\n\tthird=fake_folded_cookie_890';
+      listeners['console-message']({}, 3, bracketCookie, 100, '/reset/fake_relative_path_891');
+      listeners['console-message']({}, 3, 'Lỗi trang fake_freeform_value_893', 101, 'data:text/plain,fake_opaque_scheme_892');
+      mod.emitToRenderer('muse:event', { type: 'page_error', error: bracketCookie, url: '/reset/fake_relative_path_891' });
+      mod.updateAccount('lane-2', { lastError: bracketCookie });
+
       // 3. Kiểm tra toàn bộ console.warn, lastError và muse:event không chứa secret gốc hay path URL
       const state = mod.getAccountsState();
       const acc1 = state.accounts.find((a) => a.id === 'lane-1');
       const allMuseEvents = sentEvents.filter((e) => e.channel === 'muse:event');
-      const dump = JSON.stringify({ warnings, lastError: acc1?.lastError, allMuseEvents });
+      const dump = JSON.stringify({ warnings, lastErrors: state.accounts.map((a) => a.lastError), allMuseEvents });
 
       for (const s of secrets) {
         assert.equal(dump.includes(s), false, `Không được để lộ giá trị nhạy cảm: ${s}`);
       }
+      assert.ok(warnings.some((line) => line.includes('renderer console(3) [url-redacted]:100')));
+      assert.ok(allMuseEvents.some((event) => event.payload?.url === '[url-redacted]'));
       assert.equal(dump.includes('/callback'), false, 'URL chẩn đoán không được giữ đường dẫn /callback');
       assert.equal(dump.includes('/chunk.js'), false, 'URL chẩn đoán không được giữ đường dẫn /chunk.js');
       assert.ok(acc1?.lastError?.includes('-105'), 'Phải giữ lại mã lỗi -105 trong lastError');

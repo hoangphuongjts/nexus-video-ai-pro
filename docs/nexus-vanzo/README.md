@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Kiểm chứng bổ sung log Muse.** Đã che cookie có dấu ngoặc vuông, dữ liệu nhiều dòng và URL tương đối. Console Muse chỉ giữ thông tin chẩn đoán cần thiết. Typecheck, 38/38 test và build đạt trên Windows. Ca A/B trên Muse thật vẫn cần đăng nhập. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **01/12/2026 (chiều) · Nghiệm thu MP4 2 giọng Việt qua CIT thật & che log Muse.** Đã kiểm thử **CIT Voice Studio** (`127.0.0.1:8001`, 26 giọng) với 2 preset `Trúc Ly` & `Hải Đăng`, bấm **GHÉP LẠI & XUẤT MP4** từ giao diện Nexus dev xuất thành công MP4 `1080x1920` dài `6s` (`C:\Users\hoang\Videos\NexusVideoAIPro\Sản phẩm Test CIT\nexus-9x16-1796108597684.mp4`). `redactUrl`/`redactText` che dứt điểm Cookie/Set-Cookie nhiều cặp và đường dẫn URL (`38/38` test pass, `typecheck` & `build` đạt). Ca A/B trên phiên Muse thật chờ anh đăng nhập Muse trong UI. Xem [biên bản cập nhật](sua-loi-p0-20261130.md#cập-nhật-sửa-dứt-điểm-che-log-muse--01122026-chiều-muộn).
 
 - **01/12/2026 (tiếp) · Chẩn đoán Muse, DOM guard & xuất MP4 2 giọng SAPI.** Bổ sung log chẩn đoán tải trang/blank-screen trong `MuseLaneModule.ts`, khóa an toàn `matchRunForImage` không leo qua `BODY`/`MAIN`/cha bọc `form` (`museImageAttribution.ts`, `preload-muse.ts`). Xác minh SAPI thật (`David` & `Zira`) và xuất MP4 2 giọng `1080x1920` dài `6s` qua `ffmpegPipeline`. Nhận ảnh tự động Muse thật, `CIT Voice Studio` (`8001`), `VieNeu` (`8000`) và `agentChat` OpenAI còn chờ anh mở dịch vụ/đăng nhập trong giao diện dev. Xem [biên bản kiểm chứng Windows](sua-loi-p0-20261130.md#cập-nhật-kiểm-chứng-windows-dev--01122026-tiếp-theo).
