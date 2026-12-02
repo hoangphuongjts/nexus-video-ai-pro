@@ -728,7 +728,7 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
     mod.cancelAll();
     assert.equal(mod.setGlobalConcurrency(1).ok, true);
     for (const outage of ['unresponsive', 'quota']) {
-      const jobA = { jobId: 'held-' + outage, projectId: 'proj-A', sceneId: 'scene-A', kind: 'image', prompt: 'Ảnh A' };
+      const jobA = { jobId: 'held-' + outage, projectId: 'proj-A', sceneId: 'scene-A', kind: 'image', preferredAccountId: 'lane-1', prompt: 'Ảnh A' };
       const jobB = { jobId: 'next-' + outage, projectId: 'proj-B', sceneId: 'scene-B', prompt: 'Video B' };
       await mod.enqueueBatch([jobA, jobB]);
       const held = mod.activeTaskByLane.get('lane-1');
@@ -817,6 +817,44 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
       mod.cancelJob(job.jobId);
       mod.updateAccount('lane-1', { enabled: true, status: 'ready' });
     }
+
+    // Older runnable pinned jobs stay ahead of new automatic jobs, regardless of account order.
+    await mod.enqueueBatch([{ jobId: 'first-pinned', projectId: 'proj-Q', preferredAccountId: 'lane-1', prompt: 'A' }]);
+    await mod.enqueueBatch([
+      { jobId: 'second-pinned', projectId: 'proj-Q', preferredAccountId: 'lane-2', prompt: 'B' },
+      { jobId: 'later-auto', projectId: 'proj-Q', prompt: 'C' }
+    ]);
+    mod.cancelJob('first-pinned');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(mod.activeTaskByLane.get('lane-2').jobId, 'second-pinned');
+    mod.cancelJob('second-pinned');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(mod.activeTaskByLane.get('lane-1').jobId, 'later-auto');
+    mod.cancelJob('later-auto');
+
+    // With both accounts idle and a shared limit of one, automatic work alternates accounts.
+    const alternated = [];
+    for (let i = 0; i < 6; i++) {
+      const jobId = 'fair-auto-' + i;
+      await mod.enqueueBatch([{ jobId, projectId: 'proj-Q', prompt: 'Auto' }]);
+      const [lane, task] = [...mod.activeTaskByLane][0];
+      assert.equal(task.jobId, jobId);
+      alternated.push(lane);
+      mod.cancelJob(jobId);
+    }
+    assert.deepEqual(alternated, ['lane-2', 'lane-1', 'lane-2', 'lane-1', 'lane-2', 'lane-1']);
+
+    // An older pinned job must not block independent work while its account is unavailable.
+    mod.updateAccount('lane-2', { status: 'quota' });
+    await mod.enqueueBatch([
+      { jobId: 'offline-pinned', projectId: 'proj-Q', preferredAccountId: 'lane-2', prompt: 'D' },
+      { jobId: 'next-auto', projectId: 'proj-Q', prompt: 'E' }
+    ]);
+    assert.equal(mod.activeTaskByLane.get('lane-1').jobId, 'next-auto');
+    assert.equal(mod.batchQueue[0].jobId, 'offline-pinned');
+    mod.cancelJob('offline-pinned');
+    mod.cancelJob('next-auto');
+    mod.updateAccount('lane-2', { status: 'ready' });
 
     // New account workers use the same partition but must never accept another worker's result.
     assert.equal(mod.setGlobalConcurrency(null).ok, true);

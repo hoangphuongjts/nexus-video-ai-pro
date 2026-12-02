@@ -149,9 +149,10 @@ export class MuseLaneModule implements AppModule {
   private canceledJobIds = new Set<string>();
   private canceledRunIds = new Set<string>();
   private failedRunIds = new Set<string>();
-  private laneIds = ['lane-1', 'lane-2'];
   private isDispatching = false;
   private dispatchRequested = false;
+  private dispatchOrder = 0;
+  private lastDispatchByAccount = new Map<string, number>();
   private accountRecovery = new Map<string, { nextAt: number; delay: number }>();
   private accountRecoveryTimer?: ReturnType<typeof setTimeout>;
   private accountRecoveryRunning = false;
@@ -185,7 +186,6 @@ export class MuseLaneModule implements AppModule {
         maxConcurrent: a.maxConcurrent === null ? null : Number.isSafeInteger(a.maxConcurrent) && (a.maxConcurrent ?? 0) > 0 ? a.maxConcurrent : 1,
         todayCount: Number(a.todayCount) || 0
       }));
-      this.laneIds = this.accounts.map((a) => a.id);
     }
     const savedConc = typeof this.store?.get === 'function' ? this.store.get<number | null>('muse:globalConcurrency') : undefined;
     if (savedConc === null || (typeof savedConc === 'number' && Number.isSafeInteger(savedConc) && savedConc > 0)) {
@@ -1034,25 +1034,8 @@ export class MuseLaneModule implements AppModule {
     try {
       do {
         this.dispatchRequested = false;
-        for (const laneId of this.availableWorkers()) {
+        for (const { laneId, accountId, headJob } of this.availableWorkers()) {
           if (this.runningTaskCount() + this.reservingLanes.size >= (this.globalConcurrency ?? Infinity)) break;
-          if (this.activeTaskByLane.has(laneId) || this.reservingLanes.has(laneId)) continue;
-          const accountId = this.accountForWorker(laneId);
-          const acc = this.accounts.find((a) => a.id === accountId);
-          if (acc && (!acc.enabled || ['paused', 'quota', 'need_login', 'error'].includes(acc.status))) {
-            continue;
-          }
-
-          if (acc?.maxConcurrent != null && this.runningTaskCount(accountId) >= acc.maxConcurrent) continue;
-
-          if (this.batchQueue.length === 0) break;
-
-          const matchIdx = this.batchQueue.findIndex(
-            (q) => !q.preferredAccountId || q.preferredAccountId === 'auto' || q.preferredAccountId === accountId
-          );
-          if (matchIdx === -1) continue;
-
-          const headJob = this.batchQueue[matchIdx];
           this.reservingLanes.add(laneId);
           try {
             const prepared = await this.ensure(laneId);
@@ -1061,7 +1044,7 @@ export class MuseLaneModule implements AppModule {
             if (!this.batchQueue.includes(headJob) || this.activeTaskByLane.has(laneId)) continue;
 
             const refreshed = this.accounts.find((item) => item.id === accountId);
-            if (this.runningTaskCount() >= (this.globalConcurrency ?? Infinity) ||
+            if (this.agentAccountId() === accountId || this.runningTaskCount() >= (this.globalConcurrency ?? Infinity) ||
                 (refreshed && (!refreshed.enabled || ['paused', 'quota', 'need_login', 'error'].includes(refreshed.status) ||
                   this.runningTaskCount(accountId) >= (refreshed.maxConcurrent ?? Infinity)))) continue;
             // Commit the handoff before sending so a crash cannot replay an uncertain job.
@@ -1075,6 +1058,7 @@ export class MuseLaneModule implements AppModule {
             }
             const sent = this.send(laneId, headJob);
             if (sent.ok) {
+              this.lastDispatchByAccount.set(accountId, ++this.dispatchOrder);
               this.emitToRenderer('muse:jobStatus', {
                 jobId: headJob.jobId,
                 runId: sent.runId,
@@ -1135,7 +1119,8 @@ export class MuseLaneModule implements AppModule {
     if (this.accountRecoveryTimer) clearTimeout(this.accountRecoveryTimer);
     this.accountRecoveryTimer = undefined;
 
-    const eligible = this.accounts.filter((account) => account.enabled && account.status === 'error' &&
+    const agentId = this.agentAccountId();
+    const eligible = this.accounts.filter((account) => account.id !== agentId && account.enabled && account.status === 'error' &&
       this.batchQueue.some((job) => !job.preferredAccountId || job.preferredAccountId === 'auto' || job.preferredAccountId === account.id));
     for (const id of this.accountRecovery.keys()) {
       if (!eligible.some((account) => account.id === id)) this.accountRecovery.delete(id);
@@ -1201,16 +1186,33 @@ export class MuseLaneModule implements AppModule {
     return count;
   }
 
-  private *availableWorkers(): Generator<string> {
-    const rounds = this.batchQueue.length + this.activeTaskByLane.size;
+  private *availableWorkers(): Generator<{ laneId: string; accountId: string; headJob: BatchJobInput }> {
     const agentId = this.agentAccountId();
-    for (let slot = 1; slot <= rounds; slot++) {
-      for (const accountId of this.laneIds) {
-        if (accountId === agentId) continue;
-        const account = this.accounts.find((item) => item.id === accountId);
-        const limit = account ? account.maxConcurrent ?? Infinity : 1;
-        if (slot <= limit) yield slot === 1 ? accountId : accountId + '~' + slot;
+    const attempted = new Set<string>();
+    const maxSlots = this.batchQueue.length + this.activeTaskByLane.size;
+    while (this.batchQueue.length) {
+      const candidates = [];
+      for (const account of this.accounts) {
+        const accountId = account.id;
+        if (accountId === agentId || !account.enabled || ['paused', 'quota', 'need_login', 'error'].includes(account.status)) continue;
+        const load = this.runningTaskCount(accountId);
+        const limit = account.maxConcurrent ?? Infinity;
+        if (load >= limit) continue;
+        const index = this.batchQueue.findIndex(({ preferredAccountId }) =>
+          !preferredAccountId || preferredAccountId === 'auto' || preferredAccountId === accountId);
+        if (index < 0) continue;
+        for (let slot = 1; slot <= Math.min(limit, maxSlots); slot++) {
+          const laneId = slot === 1 ? accountId : accountId + '~' + slot;
+          if (attempted.has(laneId) || this.activeTaskByLane.has(laneId) || this.reservingLanes.has(laneId)) continue;
+          candidates.push({ laneId, accountId, headJob: this.batchQueue[index], index, load, last: this.lastDispatchByAccount.get(accountId) ?? 0 });
+          break;
+        }
       }
+      candidates.sort((a, b) => a.index - b.index || a.load - b.load || a.last - b.last);
+      const next = candidates[0];
+      if (!next) return;
+      attempted.add(next.laneId);
+      yield next;
     }
   }
 
@@ -1316,7 +1318,6 @@ export class MuseLaneModule implements AppModule {
   }
 
   private persistAccounts(): void {
-    this.laneIds = this.accounts.map((a) => a.id);
     if (typeof this.store?.set === 'function') {
       this.store.set('muse:accounts', this.accounts);
       this.store.set('muse:globalConcurrency', this.globalConcurrency);
