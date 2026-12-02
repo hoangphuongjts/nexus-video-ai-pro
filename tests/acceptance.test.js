@@ -2726,12 +2726,15 @@ test('30. Ghép phim chỉ lấy clip đúng cảnh và clip bổ sung đã ch�
   }
 });
 
-test('31. Xuất bộ tệp MP4, caption và ảnh bìa PNG theo tùy chọn thư mục con', () => {
+test('31. Kiểm tra đầu vào Ghép phim và xuất MP4, caption, ảnh bìa PNG đúng thư mục', async () => {
   const Module = require('node:module');
   const originalLoad = Module._load;
   const { outFile, tmpDir } = compileTsToTemp('src/main/modules/media/FfmpegModule.ts', 'FfmpegExportFiles');
+  const media = compileTsToTemp('src/renderer/modules/workflow/mergeMedia.ts', 'MergeMediaChecks');
   Module._load = function (request, ...args) {
-    return request === 'electron' ? { app: { getPath: () => tmpDir } } : originalLoad.call(this, request, ...args);
+    if (request === 'electron') return { app: { getPath: () => tmpDir } };
+    if (request === 'ffmpeg-static') return ffmpegPath;
+    return originalLoad.call(this, request, ...args);
   };
   try {
     const { FfmpegModule } = require(outFile);
@@ -2740,6 +2743,17 @@ test('31. Xuất bộ tệp MP4, caption và ảnh bìa PNG theo tùy chọn th�
     const source = 'video-test.mp4';
     const rendered = runFfmpeg(['-f', 'lavfi', '-i', 'color=black:s=64x96:d=0.2', '-c:v', 'libx264', source], ffmpeg.workDir);
     assert.equal(rendered.code, 0, rendered.stderr);
+    const { probeMergeInput } = require(media.outFile);
+    const video = await probeMergeInput(ffmpeg, source, 'Cảnh 1', 'video');
+    assert.equal(video.durationSec, 0.2);
+    assert.equal(video.hasAudio, false);
+    await assert.rejects(probeMergeInput(ffmpeg, source, 'Giọng thoại thủ công', 'audio'), /Giọng thoại thủ công.*âm thanh/);
+    await assert.rejects(probeMergeInput(ffmpeg, 'da-xoa.mp4', 'Cảnh 2', 'video'), /Cảnh 2.*Không tìm thấy/);
+    const audioName = 'giong.wav';
+    const audio = runFfmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', audioName], ffmpeg.workDir);
+    assert.equal(audio.code, 0, audio.stderr);
+    assert.equal((await probeMergeInput(ffmpeg, audioName, 'Giọng thoại', 'audio')).hasAudio, true);
+    await assert.rejects(probeMergeInput(ffmpeg, audioName, 'Cảnh 3', 'video'), /Cảnh 3.*hình ảnh video/);
     const root = path.join(tmpDir, 'Video xuất thử');
     const project = 'Dự án giọng Việt';
     const caption = 'Video thử hai cảnh';
@@ -2762,5 +2776,6 @@ test('31. Xuất bộ tệp MP4, caption và ảnh bìa PNG theo tùy chọn th�
   } finally {
     Module._load = originalLoad;
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(media.tmpDir, { recursive: true, force: true });
   }
 });

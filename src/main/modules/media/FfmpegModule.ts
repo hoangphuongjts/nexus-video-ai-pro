@@ -110,7 +110,7 @@ export class FfmpegModule implements AppModule {
     });
   }
 
-  probeDuration(target: string): Promise<{ ok: boolean; durationSec?: number; hasAudio?: boolean; error?: string }> {
+  probeDuration(target: string): Promise<{ ok: boolean; durationSec?: number; hasAudio?: boolean; hasVideo?: boolean; error?: string }> {
     const ffmpegBin = getFfmpegPath();
     if (!ffmpegBin || !fs.existsSync(ffmpegBin)) {
       return Promise.resolve({ ok: false, error: 'Không tìm thấy ffmpeg.exe' });
@@ -135,7 +135,8 @@ export class FfmpegModule implements AppModule {
         const secs = Number(match[3]);
         const durationSec = Number((hours * 3600 + mins * 60 + secs).toFixed(2));
         const hasAudio = /Stream #\d+:\d+.*Audio:/i.test(stderr);
-        resolve({ ok: true, durationSec, hasAudio });
+        const hasVideo = stderr.split(/\r?\n/).some((line) => /Stream #\d+:\d+.*Video:/i.test(line) && !/\(attached pic\)/i.test(line));
+        resolve({ ok: true, durationSec, hasAudio, hasVideo });
       });
       proc.on('error', (err) => resolve({ ok: false, error: err.message }));
     });

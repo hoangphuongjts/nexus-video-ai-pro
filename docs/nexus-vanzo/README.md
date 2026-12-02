@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Ghép phim kiểm tra tệp đầu vào.** Tệp mất, không đọc được hoặc sai loại báo đúng cảnh và dừng trước khi ghép. Tiến độ FFmpeg được lọc theo từng lần xuất. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Ghép phim và tệp xuất.** Hiển thị đúng thứ tự clip, cảnh thiếu và clip bổ sung. Lưu tùy chọn thư mục con, có thể chọn ảnh bìa và mở MP4, caption, ảnh bìa từ Kho video. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Tự động tạo trong Studio.** Tiếp tục theo từng dự án từ kịch bản qua hàng đợi ảnh, cổng duyệt và hàng đợi clip. Khi đủ clip, dự án mở Ghép phim để người dùng xuất. Có tạm dừng và tiếp tục. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

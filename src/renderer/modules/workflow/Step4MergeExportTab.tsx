@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Film, Music, Image as ImageIcon, Play, FolderOpen, Download, Upload, Sparkles, Volume2, AlertCircle } from 'lucide-react';
 import { useApp, type CompletedVideoItem, type MergeConfig } from '../../core/AppContext';
 import { getMergeClipSelection } from './mergeClipSelection';
+import { probeMergeInput } from './mergeMedia';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { buildMergeFfmpegArgs, buildSrtContent, type ClipInputSpec, type SubtitleCue } from '../../../shared/ffmpegPipeline';
 import { resolvePresetForVoiceName, isKnownBrokenVoiceId, DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
@@ -87,6 +88,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   const setCaption = (v: string) => patchMerge({ caption: v });
 
   const [rendering, setRendering] = useState(false);
+  const renderingJobId = useRef<string | null>(null);
   const [loadingCover, setLoadingCover] = useState(false);
   const [renderProgress, setRenderProgress] = useState('');
   const [renderError, setRenderError] = useState('');
@@ -113,7 +115,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   useEffect(() => {
     api.ttsStatus?.().then((s: any) => { if (s) setTtsStatusMap(s); }).catch(() => {});
     const unsub = api.onFfmpegProgress?.((p: any) => {
-      if (p?.time) setRenderProgress(`Đang render... (${p.time})`);
+      if (renderingJobId.current && p?.jobId === renderingJobId.current && p.time) setRenderProgress(`Đang render... (${p.time})`);
     });
     return () => { unsub?.(); };
   }, []);
@@ -225,6 +227,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   };
 
   const handleMergeExport = async () => {
+    if (renderingJobId.current) return;
     if (!orderedClips.length) {
       return addLog('Chưa có clip được chọn để ghép.', 'warning');
     }
@@ -232,7 +235,8 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     setRendering(true);
     setRenderError('');
     setRenderProgress('Đang kiểm tra các clip đầu vào...');
-    const jobId = `merge-${Date.now()}`;
+    const jobId = 'merge-' + crypto.randomUUID();
+    renderingJobId.current = jobId;
     const speedFactor = Number(playbackSpeed) || 1;
 
     try {
@@ -242,12 +246,11 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       let cursorSec = 0;
 
       for (const item of orderedClips) {
-        const probe = await api.ffmpeg.probeDuration(`@work/${item.workName}`);
-        const dur = probe?.ok && probe.durationSec ? probe.durationSec : 5;
+        const { durationSec: dur, hasAudio } = await probeMergeInput(api.ffmpeg, item.workName, item.label, 'video');
         clipSpecs.push({
           workName: item.workName,
           durationSec: dur,
-          hasAudio: Boolean(probe?.hasAudio),
+          hasAudio,
           muteOnMerge: item.muteOnMerge
         });
         const effDur = dur / speedFactor;
@@ -256,7 +259,9 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       }
 
       // Tạo giọng TTS (hỗ trợ nhiều giọng theo phân vai từng lượt thoại) hoặc dùng giọng thoại thủ công
-      let voiceFile = manualVoiceFile;
+      const voiceFile = manualVoiceFile;
+      if (voiceFile) await probeMergeInput(api.ffmpeg, voiceFile, 'Giọng thoại thủ công', 'audio');
+      if (bgm.fileName) await probeMergeInput(api.ffmpeg, bgm.fileName, 'Nhạc nền', 'audio');
       const voiceSegments: Array<{ workName: string; startSec: number; durationSec?: number }> = [];
       if (!voiceFile && scriptCfg.hasDialogue) {
         const ttsCfg = (await api.store.get('ttsCfg')) || {};
@@ -335,8 +340,8 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
               if (!ttsRes?.ok || !ttsRes.fileName) {
                 throw new Error(`Lỗi tạo giọng ở Cảnh #${item.sceneIndex || '?'} lượt #${li + 1} (${spec.label}): ${ttsRes?.error || 'Không tạo được âm thanh'}`);
               }
-              const vProbe = await api.ffmpeg.probeDuration(`@work/${ttsRes.fileName}`);
-              const vDur = (vProbe?.ok && vProbe.durationSec ? vProbe.durationSec : 2.0) / speedFactor;
+              const voice = await probeMergeInput(api.ffmpeg, ttsRes.fileName, `${item.label} · lượt thoại ${li + 1}`, 'audio');
+              const vDur = voice.durationSec / speedFactor;
               voiceSegments.push({ workName: ttsRes.fileName, startSec: lineCursor, durationSec: vDur });
               cues.push({ startSec: lineCursor + 0.05, endSec: Math.max(lineCursor + 0.4, lineCursor + vDur), text: ln.text });
               lineCursor += vDur;
@@ -369,8 +374,8 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
             if (!ttsRes?.ok || !ttsRes.fileName) {
               throw new Error(`Lỗi tạo giọng Cảnh #${item.sceneIndex || '?'}: ${ttsRes?.error || 'Không tạo được âm thanh'}`);
             }
-            const vProbe = await api.ffmpeg.probeDuration(`@work/${ttsRes.fileName}`);
-            const vDur = (vProbe?.ok && vProbe.durationSec ? vProbe.durationSec : effDur) / speedFactor;
+            const voice = await probeMergeInput(api.ffmpeg, ttsRes.fileName, `${item.label} · giọng thoại`, 'audio');
+            const vDur = voice.durationSec / speedFactor;
             voiceSegments.push({ workName: ttsRes.fileName, startSec, durationSec: vDur });
             cues.push({ startSec: startSec + 0.1, endSec: Math.max(startSec + 0.5, startSec + Math.min(effDur, vDur)), text: item.dialogue });
           }
@@ -402,7 +407,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
 
       const fontPath = endCardText.trim() ? await api.systemFont() : '';
       const finalWork = `final-${jobId}.mp4`;
-      const { args, expectedDurationSec } = buildMergeFfmpegArgs({
+      const { args } = buildMergeFfmpegArgs({
         clips: clipSpecs,
         aspectRatio: scriptCfg.aspectRatio,
         playbackSpeed: speedFactor,
@@ -426,8 +431,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       const finRes = await api.ffmpeg.run(args, jobId);
       if (!finRes.ok) throw new Error(finRes.error || 'FFmpeg render thất bại');
 
-      const outProbe = await api.ffmpeg.probeDuration(`@work/${finalWork}`);
-      const realDurationSec = outProbe?.ok && outProbe.durationSec ? outProbe.durationSec : expectedDurationSec;
+      const { durationSec: realDurationSec } = await probeMergeInput(api.ffmpeg, finalWork, 'Bản ghép cuối', 'video');
 
       const targetLufs = audioProfile === 'whiteboard' ? -16 : -14;
       const loudRes = await api.ffmpeg.measureLoudness(`@work/${finalWork}`, targetLufs);
@@ -437,7 +441,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         addLog(`Cảnh báo âm thanh lệch chuẩn (${lufs} LUFS, TP ${truePeak} dBTP; mục tiêu ${targetLufs} LUFS)`, 'warning');
       }
 
-      const outName = `nexus-${scriptCfg.aspectRatio.replace(':', 'x')}-${Date.now()}.mp4`;
+      const outName = `nexus-${scriptCfg.aspectRatio.replace(':', 'x')}-${Date.now()}-${jobId.slice(6, 14)}.mp4`;
       const exportRes = await api.ffmpeg.exportToFolder(finalWork, outputFolder, outName, {
         projectSubfolder: useProjectSubfolder ? (product.title || activeProject.name) : undefined,
         caption: caption.trim() || undefined,
@@ -469,6 +473,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       setRenderError(msg);
       addLog(`Lỗi ghép phim: ${msg}`, 'error');
     } finally {
+      renderingJobId.current = null;
       setRendering(false);
       setRenderProgress('');
     }
