@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import type { QuickJob } from '../../core/AppContext';
+import { useApp, type QuickJob } from '../../core/AppContext';
 
 export default function MuseJobActions({ job, imageMediaId }: { job: QuickJob; imageMediaId?: string }) {
   const api = (window as any).api;
+  const { activeProject } = useApp();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -35,6 +36,10 @@ export default function MuseJobActions({ job, imageMediaId }: { job: QuickJob; i
         if (!result.ok && !result.canceled) throw new Error(result.error || 'Không nạp được kết quả Muse.');
       })}>{job.kind === 'image' ? 'Nạp ảnh kết quả Muse' : 'Nạp kết quả Muse'}</button>
     </>}
+    {job.status === 'interrupted' && job.runId && <button disabled={loading} className="btn" onClick={() => perform(async () => {
+      const result = await api.museImportInterruptedResult(activeProject.id, job.id, job.runId);
+      if (!result.ok && !result.canceled) throw new Error(result.error || 'Không nạp được kết quả đã tải.');
+    })}>Nạp kết quả đã tải</button>}
     {(job.status === 'queued' || job.status === 'running') && <button disabled={loading} className="btn" onClick={() =>
       perform(async () => {
         const result = await api.museCancelJob(job.id);

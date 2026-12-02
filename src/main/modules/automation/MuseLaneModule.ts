@@ -107,6 +107,12 @@ interface PendingMuseImage {
   base64?: string;
 }
 
+interface SavedMuseProject {
+  id: string;
+  scenes?: { id: string }[];
+  quickJobs?: { id: string; runId?: string; status: string; kind?: 'image' | 'video'; sceneId?: string }[];
+}
+
 interface LaneState {
   win: BrowserWindow;
   partition: string;
@@ -135,6 +141,8 @@ export class MuseLaneModule implements AppModule {
   private runCountByJobId = new Map<string, number>();
   private batchQueue: BatchJobInput[] = [];
   private waitingForProjectRestore = false;
+  private interruptedRuns = new Map<string, TaskTriple>();
+  private importingInterruptedRuns = new Set<string>();
   private completedJobIds = new Set<string>();
   private completedRunIds = new Set<string>();
   private canceledJobIds = new Set<string>();
@@ -203,7 +211,7 @@ export class MuseLaneModule implements AppModule {
       }
     }
     const pendingQueue = this.store?.get?.<BatchJobInput[]>('muse:pendingQueue');
-    const projects = this.store?.get?.<{ id: string; scenes?: { id: string }[]; quickJobs?: { id: string; runId?: string; status: string }[] }[]>('projects:list');
+    const projects = this.store?.get?.<SavedMuseProject[]>('projects:list');
     if (Array.isArray(pendingQueue) && Array.isArray(projects)) {
       const seen = new Set<string>();
       this.batchQueue = pendingQueue.filter((entry) => {
@@ -217,6 +225,20 @@ export class MuseLaneModule implements AppModule {
         return true;
       });
       this.waitingForProjectRestore = this.batchQueue.length > 0;
+    }
+    if (Array.isArray(projects)) {
+      const queued = new Set(this.batchQueue.map(({ jobId }) => jobId));
+      for (const project of projects) {
+        if (!project?.id || !Array.isArray(project.quickJobs)) continue;
+        for (const job of project.quickJobs) {
+          if (!job?.id || !job.runId || queued.has(job.id) || !['interrupted', 'running', 'queued'].includes(job.status)) continue;
+          if (job.kind === 'image' && !job.sceneId) continue;
+          const kind = job.kind || 'video';
+          this.interruptedRuns.set(job.runId, {
+            projectId: project.id, jobId: job.id, runId: job.runId, sceneId: job.sceneId, kind
+          });
+        }
+      }
     }
     container.register('museModule', this);
   }
@@ -238,6 +260,8 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:enqueueBatch', (_e, jobs: BatchJobInput[]) => this.enqueueBatch(jobs));
     ipcMain.handle('muse:cancelJob', (_e, jobId: string) => this.cancelJob(jobId));
     ipcMain.handle('muse:importResult', (_e, jobId: string, runId: string) => this.importResult(jobId, runId));
+    ipcMain.handle('muse:importInterruptedResult', (_e, projectId: string, jobId: string, runId: string) =>
+      this.importInterruptedResult(projectId, jobId, runId));
     ipcMain.handle('muse:listUnassignedClips', () => this.listUnassignedClips());
     ipcMain.handle('muse:assignUnassignedClip', (_e, clipId: string, jobId: string, runId: string) =>
       this.assignUnassignedClip(clipId, jobId, runId));
@@ -309,7 +333,50 @@ export class MuseLaneModule implements AppModule {
       return { ok: false, error: 'Tác vụ này đã kết thúc hoặc không còn đúng lần chạy.' };
     }
     const laneId = task.workerId;
-    const isImage = task.kind === 'image';
+    return this.pickMuseResult(task.kind === 'image', () => this.activeTaskByLane.get(laneId)?.runId === runId, (data) =>
+      task.kind === 'image' ? this.handleCapturedImage(laneId, { ...data, jobId, runId })
+        : this.handleCapturedVideo(laneId, { ...data, jobId, runId }));
+  }
+
+  private canImportInterruptedResult(task: TaskTriple) {
+    if (this.completedJobIds.has(task.jobId) || this.canceledJobIds.has(task.jobId) ||
+        this.activeRunIdByJobId.has(task.jobId) || this.batchQueue.some((job) => job.jobId === task.jobId)) return false;
+    const list = this.store?.get?.<SavedMuseProject[]>('projects:list');
+    const project = Array.isArray(list) ? list.find((item) => item?.id === task.projectId) : undefined;
+    const jobs = Array.isArray(project?.quickJobs) ? project.quickJobs : [];
+    const index = jobs.findIndex((item) => item?.id === task.jobId);
+    const job = jobs[index];
+    if (!job || job.runId !== task.runId || (job.kind || 'video') !== task.kind || job.sceneId !== task.sceneId) return false;
+    if (task.sceneId) {
+      if (!Array.isArray(project?.scenes) || !project.scenes.some((scene) => scene?.id === task.sceneId)) return false;
+      const sameScene = (item: { sceneId?: string; kind?: 'image' | 'video' }) =>
+        item.sceneId === task.sceneId && (item.kind || 'video') === task.kind;
+      if (jobs.slice(index + 1).some((item) => item && sameScene(item) && ['queued', 'running', 'done'].includes(item.status)) ||
+          [...this.batchQueue, ...this.activeTaskByLane.values()].some((item) => item.projectId === task.projectId && sameScene(item))) return false;
+    }
+    return ['interrupted', 'running', 'queued'].includes(job.status);
+  }
+
+  async importInterruptedResult(projectId: string, jobId: string, runId: string) {
+    const task = this.interruptedRuns.get(runId);
+    if (!task || task.projectId !== projectId || task.jobId !== jobId || !this.canImportInterruptedResult(task)) {
+      return { ok: false, error: 'Không còn đúng tác vụ Muse bị gián đoạn.' };
+    }
+    if (this.importingInterruptedRuns.has(runId)) return { ok: false, error: 'Đang chọn tệp cho tác vụ này.' };
+    this.importingInterruptedRuns.add(runId);
+    try {
+      return await this.pickMuseResult(task.kind === 'image', () => this.canImportInterruptedResult(task), (data) =>
+        task.kind === 'image' ? this.saveCapturedImage(task, 'nạp tay', data, undefined, true)
+          : this.saveCapturedVideo(task, 'imported', data, undefined, true));
+    } finally {
+      this.importingInterruptedRuns.delete(runId);
+    }
+  }
+
+  private async pickMuseResult<T>(
+    isImage: boolean, stillCurrent: () => boolean,
+    apply: (data: { base64: string; width: number; height: number; mimeType?: string }) => T
+  ) {
     try {
       const pick = await dialog.showOpenDialog({
         title: isImage ? 'Chọn ảnh kết quả Muse' : 'Chọn clip MP4 kết quả Muse',
@@ -323,18 +390,16 @@ export class MuseLaneModule implements AppModule {
         return { ok: false, error: 'Tệp trống, không hợp lệ hoặc vượt 150 MB.' };
       }
       const bytes = await fs.readFile(file);
-      if (this.activeTaskByLane.get(laneId)?.runId !== runId) {
+      if (!stillCurrent()) {
         return { ok: false, error: 'Tác vụ đã đổi trong lúc chọn tệp.' };
       }
       if (isImage) {
         const image = nativeImage.createFromBuffer(bytes);
         if (image.isEmpty()) return { ok: false, error: 'Không đọc được ảnh đã chọn.' };
-        return this.handleCapturedImage(laneId, {
-          jobId, runId, ...image.getSize(), mimeType: 'image/png', base64: image.toPNG().toString('base64')
-        });
+        return apply({ ...image.getSize(), mimeType: 'image/png', base64: image.toPNG().toString('base64') });
       }
       if (bytes.toString('ascii', 4, 8) !== 'ftyp') return { ok: false, error: 'Tệp đã chọn không phải MP4.' };
-      return this.handleCapturedVideo(laneId, { jobId, runId, width: 0, height: 0, base64: bytes.toString('base64') });
+      return apply({ width: 0, height: 0, base64: bytes.toString('base64') });
     } catch {
       return { ok: false, error: 'Không đọc được tệp kết quả Muse.' };
     }
@@ -461,13 +526,21 @@ export class MuseLaneModule implements AppModule {
       return { ok: true, duplicateIgnored: true, projectId: task.projectId, jobId: task.jobId, runId: task.runId, sceneId: task.sceneId };
     }
 
+    return this.saveCapturedVideo(task, sourceLane, data, held);
+  }
+
+  private saveCapturedVideo(
+    task: TaskTriple, sourceLane: string,
+    data: { base64: string; width: number; height: number }, held?: PendingMuseClip, requireDurable = false
+  ) {
     const workName = held?.workName || `captured-${sourceLane}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.mp4`;
     try {
-      if (!held?.mediaId) this.ffmpegModule.write(workName, data.base64);
+      if (!held?.mediaId && !requireDurable) this.ffmpegModule.write(workName, data.base64);
       const savedMedia = held?.mediaId ? { ok: true, mediaId: held.mediaId, mediaUrl: held.mediaUrl }
         : typeof this.mediaStore?.saveMedia === 'function'
           ? this.mediaStore.saveMedia(task.projectId, 'clip', workName, data.base64)
           : undefined;
+      if (requireDurable && !savedMedia?.ok) return { ok: false, error: 'Không lưu được tệp clip vào dự án.' };
       if (this.activeTaskByLane.get(sourceLane)?.runId === task.runId) {
         this.activeTaskByLane.delete(sourceLane);
       }
@@ -560,6 +633,13 @@ export class MuseLaneModule implements AppModule {
       return { ok: true, duplicateIgnored: true, projectId: task.projectId, jobId: task.jobId, runId: task.runId, sceneId: task.sceneId };
     }
 
+    return this.saveCapturedImage(task, sourceLane, data, held);
+  }
+
+  private saveCapturedImage(
+    task: TaskTriple, sourceLane: string,
+    data: { base64: string; mimeType?: string; width?: number; height?: number }, held?: PendingMuseImage, requireDurable = false
+  ) {
     const mime = String(data.mimeType || 'image/png').toLowerCase();
     const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
     if (!['png', 'jpg', 'webp'].includes(ext)) {
@@ -573,6 +653,7 @@ export class MuseLaneModule implements AppModule {
     const fileName = `img-${task.sceneId || task.jobId}-${Date.now()}.${ext}`;
     const saved = held?.mediaId ? { ok: true, mediaId: held.mediaId, mediaUrl: held.imageUrl }
       : this.mediaStore?.saveMedia?.(task.projectId, 'image', fileName, data.base64);
+    if (requireDurable && !saved?.ok) return { ok: false, error: 'Không lưu được tệp ảnh vào dự án.' };
     const imageUrl = saved?.ok && saved.mediaUrl
       ? saved.mediaUrl
       : `data:image/${ext === 'jpg' ? 'jpeg' : ext};base64,${String(data.base64).replace(/^data:.*;base64,/, '')}`;

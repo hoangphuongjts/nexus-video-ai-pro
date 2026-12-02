@@ -1196,6 +1196,65 @@ test('13. Concurrent enqueueBatch with slow controllable ensure() loses zero job
   }
 });
 
+test('13b. Nạp clip của lần chạy gián đoạn đúng cảnh mà không phát lệnh Muse', async () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  let pick;
+  Module._load = function (request) {
+    if (request === 'electron') return { dialog: { showOpenDialog: () => pick() }, app: { getPath: () => os.tmpdir() } };
+    return originalLoad.apply(this, arguments);
+  };
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseRestoreImport');
+  try {
+    const { MuseLaneModule } = require(outFile);
+    const file = path.join(tmpDir, 'result.mp4');
+    fs.writeFileSync(file, Buffer.from('....ftypisom12345678'));
+    const job = { id: 'old-a', runId: 'run-a', status: 'running', kind: 'video', sceneId: 'same' };
+    const project = { id: 'A', scenes: [{ id: 'same' }], quickJobs: [job] };
+    const projects = [project, { id: 'B', scenes: [{ id: 'same' }], quickJobs: [] }];
+    const events = [];
+    let failSave = false;
+    const mod = new MuseLaneModule();
+    mod.init({
+      resolve: (key) => ({
+        store: { get: (name) => name === 'projects:list' ? projects : undefined },
+        mediaStore: { saveMedia: (id, _kind, name) => failSave ? { ok: false }
+          : { ok: true, mediaId: id + '/' + name, mediaUrl: 'nexus-media://media/' + id + '/' + name } },
+        bus: { emit: (_event, msg) => events.push(msg) }
+      })[key],
+      register() {}
+    });
+    const lastResult = () => events.filter(({ channel }) => channel === 'muse:videoCaptured');
+    assert.equal((await mod.importInterruptedResult('B', job.id, job.runId)).ok, false);
+    pick = async () => ({ canceled: true, filePaths: [] });
+    assert.equal((await mod.importInterruptedResult('A', job.id, job.runId)).canceled, true);
+    let choose;
+    pick = () => new Promise((resolve) => { choose = resolve; });
+    const stale = mod.importInterruptedResult('A', job.id, job.runId);
+    assert.equal((await mod.importInterruptedResult('A', job.id, job.runId)).ok, false);
+    project.quickJobs.push({ ...job, id: 'new-a', runId: 'new-run-a', status: 'queued' });
+    choose({ canceled: false, filePaths: [file] });
+    assert.equal((await stale).ok, false);
+    assert.equal(lastResult().length, 0);
+    project.quickJobs.pop();
+    pick = async () => ({ canceled: false, filePaths: [file] });
+    failSave = true;
+    assert.equal((await mod.importInterruptedResult('A', job.id, job.runId)).ok, false);
+    assert.equal(lastResult().length, 0);
+    failSave = false;
+    assert.equal((await mod.importInterruptedResult('A', job.id, job.runId)).ok, true);
+    assert.equal(mod.lanes.size, 0);
+    assert.equal(mod.activeTaskByLane.size, 0);
+    assert.equal(lastResult()[0].payload.projectId, 'A');
+    assert.equal(lastResult()[0].payload.sceneId, 'same');
+    assert.equal(lastResult()[0].payload.runId, 'run-a');
+    assert.equal((await mod.importInterruptedResult('A', job.id, job.runId)).ok, false);
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('14. Per-project voiceId isolation on same provider & character gender detection ignores miền Nam', () => {
   const { outFile: csFile, tmpDir: csTmp } = compileTsToTemp('src/main/core/ConfigStore.ts', 'ConfigStoreVoice');
   try {

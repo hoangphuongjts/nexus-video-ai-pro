@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Nạp kết quả Muse sau gián đoạn.** Dùng ảnh hoặc MP4 đã tải từ lần chạy cũ để tiếp tục đúng cảnh. Đã kiểm tra trên Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Khôi phục việc Muse chưa gửi.** Mở lại app tiếp tục việc còn chờ và giữ việc đã gửi ở trạng thái gián đoạn. Đã thử trên Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Duyệt media thay thế trong Studio.** Giữ ảnh đã duyệt và clip đang dùng khi nhận bản mới. Đã thử lưu, mở lại và duyệt từ Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

@@ -3,6 +3,7 @@ import { Plus, Trash2, Search, Square, Play, Eye, RotateCw } from 'lucide-react'
 import { useApp, type QuickProduct, type QuickJob } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import UnassignedClipTray from './UnassignedClipTray';
+import MuseJobActions from './MuseJobActions';
 import { markUnacknowledgedQuickJobs } from '../../../shared/projectState';
 
 export default function QuickModeTab() {
@@ -439,6 +440,7 @@ export default function QuickModeTab() {
                       {(j.status === 'failed' || j.status === 'interrupted') && (
                         <button className="btn btn-warning" disabled={submitting} onClick={() => handleRetryJob(j)}><RotateCw size={13} /> Thử lại</button>
                       )}
+                      {j.status === 'interrupted' && <MuseJobActions job={j} />}
                       {(j.status === 'queued' || j.status === 'running') && (
                         <button className="btn" onClick={() => api.museCancelJob(j.id)}>Hủy</button>
                       )}
