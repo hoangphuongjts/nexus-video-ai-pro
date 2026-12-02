@@ -81,11 +81,13 @@ export class AiHubModule implements AppModule {
   private bus!: EventBus;
   private proxyModule!: ProxyModule;
   private secrets?: SecretStore;
+  private container?: Container;
   private windows = new Map<AiProviderId, BrowserWindow>();
   private lastTaskByWebContents = new Map<number, { projectId?: string; jobId?: string; requestId?: string; provider?: AiProviderId }>();
   private requestsById = new Map<string, { requestId: string; projectId?: string; jobId?: string; provider: AiProviderId; webContentsId?: number; createdAt: number; canceled?: boolean }>();
 
   init(container: Container): void {
+    this.container = container;
     this.store = container.resolve<ConfigStore>('store');
     this.bus = container.resolve<EventBus>('bus');
     this.proxyModule = container.resolve<ProxyModule>('proxyModule');
@@ -121,6 +123,13 @@ export class AiHubModule implements AppModule {
     ipcMain.handle('ai:hide', (_e, provider: AiProviderId) => this.hideProvider(provider));
     ipcMain.handle('ai:sendTask', (_e, opts: { provider: AiProviderId; prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string }) =>
       this.sendTask(opts)
+    );
+    // Lập kịch bản trong tab (không mở cửa sổ AI riêng — nguyên tắc
+    // "1 tab = 1 chỗ làm việc" 2/12/2026): chạy qua đường việc chữ đã nối
+    // (tài khoản Muse cho agent trước, OpenAI dự phòng), đọc JSON trả về
+    // và phát 'ai:action' như luồng cửa sổ AI vẫn làm.
+    ipcMain.handle('ai:generateScript', (_e, opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string }) =>
+      this.generateScript(opts)
     );
     ipcMain.handle('ai:cancelTask', (_e, requestId: string) => this.cancelTask(requestId));
     ipcMain.on('ai:promptStatus', (event, statusObj: any) => {
@@ -206,7 +215,7 @@ export class AiHubModule implements AppModule {
     }
   }
 
-  async agentChat(request: AgentChatRequest) {
+  async agentChat(request: AgentChatRequest): Promise<{ ok: boolean; text?: string; error?: string }> {
     const model = String(request?.model || 'gpt-4.1-mini').trim();
     if (!/^[\w.-]{1,100}$/.test(model) || !Array.isArray(request?.messages)) {
       return { ok: false, error: 'Mô hình hoặc hội thoại không hợp lệ.' };
@@ -349,8 +358,17 @@ export class AiHubModule implements AppModule {
       provider: opts.provider
     });
 
-    let finalPrompt = opts.prompt || '';
-    if (opts.includeSkills !== false) {
+    let finalPrompt = this.buildFinalPrompt(opts.prompt || '', opts.includeSkills, requestId);
+
+    win.webContents.send('ai:sendPrompt', { prompt: finalPrompt, requestId });
+    return { ok: true, provider: opts.provider, requestId, promptLength: finalPrompt.length };
+  }
+
+  /** Ghép skill + hướng dẫn requestId vào prompt (dùng chung cho cả đường
+   * cửa sổ AI và đường việc chữ trong tab). */
+  private buildFinalPrompt(prompt: string, includeSkills: boolean | undefined, requestId: string): string {
+    let finalPrompt = prompt || '';
+    if (includeSkills !== false) {
       const activeSkills = this.listSkills().filter((s) => s.enabled);
       if (activeSkills.length > 0) {
         const skillHeader = activeSkills
@@ -362,8 +380,156 @@ export class AiHubModule implements AppModule {
 
     // Mã ngẫu nhiên của yêu cầu giúp nhận lại đúng đề xuất khi nhiều dự án dùng chung cửa sổ AI.
     finalPrompt += '\n\nNếu trả một lệnh JSON để áp dụng trong Nexus, thêm trường requestId với giá trị ' + JSON.stringify(requestId) + ' vào đối tượng JSON.';
-    win.webContents.send('ai:sendPrompt', { prompt: finalPrompt, requestId });
-    return { ok: true, provider: opts.provider, requestId, promptLength: finalPrompt.length };
+    return finalPrompt;
+  }
+
+  /** Client chat chữ của tài khoản Muse cho agent (module riêng, tách khỏi
+   * lane video). Trả undefined khi module chưa đăng ký — đường Muse coi
+   * như chưa sẵn sàng, không tự bịa. */
+  private agentMuseClient(): { chat(prompt: string, opts?: { timeoutMs?: number }): Promise<{ ok: boolean; text?: string; error?: string; needLogin?: boolean; busy?: boolean; timeout?: boolean }> } | undefined {
+    try {
+      const mod = this.container?.resolve<any>('museAgentModule');
+      return mod && typeof mod.chat === 'function' ? mod : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Tách khối JSON kịch bản khỏi câu trả lời (AI có thể kèm lời dẫn hoặc
+   * bọc trong ```json). Trả null khi không có khối JSON hợp lệ. */
+  private extractScriptJson(text: string): any | null {
+    const cleaned = String(text || '').replace(/```(?:json)?\s*/gi, '```').trim();
+    const fenced = cleaned.match(/```\s*([\s\S]*?)\s*```/);
+    const candidate = fenced ? fenced[1] : cleaned;
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    try {
+      return JSON.parse(candidate.slice(start, end + 1));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Chuẩn hóa cảnh như luồng cửa sổ AI vẫn làm (giới hạn 20 cảnh, cắt
+   * ngắn trường dài). Trả null khi không đúng dạng kịch bản. */
+  private normalizeCreateScenes(parsed: any): { scenes: any[]; aspectRatio?: string } | null {
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.action !== 'create_scenes') return null;
+    if (!Array.isArray(parsed.scenes) || parsed.scenes.length === 0 || parsed.scenes.length > 20) return null;
+    const scenes = parsed.scenes.slice(0, 20).map((s: any) => ({
+      visualPrompt: typeof s?.visualPrompt === 'string' ? s.visualPrompt.slice(0, 1000) : '',
+      dialogue: String(s?.dialogue || '').slice(0, 1000),
+      durationSec: typeof s?.durationSec === 'number' ? s.durationSec : undefined,
+      characterIds: Array.isArray(s?.characterIds) ? s.characterIds.map((x: any) => String(x || '')).filter(Boolean) : undefined,
+      dialogueLines: Array.isArray(s?.dialogueLines) ? s.dialogueLines : undefined,
+      hasProduct: s?.hasProduct !== false
+    }));
+    return { scenes, aspectRatio: typeof parsed.aspectRatio === 'string' ? parsed.aspectRatio : undefined };
+  }
+
+  /** Kiểm tra câu trả lời chữ: đúng JSON kịch bản thì phát 'ai:action'
+   * (renderer mở khung xem trước như khi nhận từ cửa sổ AI) và trả lại
+   * JSON đã chuẩn hóa; sai thì trả lỗi rõ ràng, không bịa cảnh. */
+  private tryScriptResult(
+    text: string,
+    requestId: string,
+    opts: { projectId?: string; jobId?: string },
+    startedAt: number
+  ): { ok: boolean; text?: string; error?: string } {
+    // Lưu ý: repo để strict:false nên narrowing trên union phân biệt
+    // (ok: true/false) không hoạt động — dùng mẫu chung của codebase
+    // (ok: boolean + trường tùy chọn) để khỏi cần narrowing.
+    const parsed = this.extractScriptJson(text);
+    if (!parsed) {
+      return { ok: false, error: 'AI trả về nội dung không phải JSON kịch bản — bấm lại "Lập kịch bản bằng AI" hoặc dán JSON thủ công vào ô Kịch bản.' };
+    }
+    const normalized = this.normalizeCreateScenes(parsed);
+    if (!normalized) {
+      return { ok: false, error: 'AI trả về JSON không đúng dạng kịch bản (cần action create_scenes với 1–20 cảnh) — bấm lại "Lập kịch bản bằng AI" hoặc dán JSON thủ công vào ô Kịch bản.' };
+    }
+    this.requestsById.set(requestId, {
+      requestId,
+      projectId: opts.projectId,
+      jobId: opts.jobId,
+      provider: 'muse',
+      createdAt: startedAt,
+      canceled: false
+    });
+    this.bus.emit('renderer:send', {
+      channel: 'ai:action',
+      payload: {
+        action: 'create_scenes',
+        scenes: normalized.scenes,
+        aspectRatio: normalized.aspectRatio,
+        requestId,
+        lockedProjectId: opts.projectId,
+        projectId: opts.projectId,
+        jobId: opts.jobId,
+        responseDurationMs: Math.max(0, Date.now() - startedAt)
+      }
+    });
+    return {
+      ok: true,
+      text: JSON.stringify({ action: 'create_scenes', aspectRatio: normalized.aspectRatio, scenes: normalized.scenes }, null, 2)
+    };
+  }
+
+  /** Lập kịch bản trong tab, qua đường việc chữ đã nối — KHÔNG mở cửa sổ
+   * AI riêng, KHÔNG mở trang đăng nhập riêng (nguyên tắc "1 tab = 1 chỗ
+   * làm việc" 2/12/2026). Định tuyến giống phòng Marketing: ưu tiên tài
+   * khoản Muse cho agent, tự động chuyển sang OpenAI khi Muse không dùng
+   * được; ưu tiên 'muse' thì không chuyển sang OpenAI, ưu tiên 'openai'
+   * thì đi thẳng OpenAI. Trả về JSON kịch bản để hiện ngay trong ô
+   * Kịch bản; đồng thời phát 'ai:action' để mở khung xem trước. */
+  async generateScript(opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string }) {
+    const requestId = opts.requestId || `aireq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const startedAt = Date.now();
+    const pref = this.store.get<string>('agent:providerPreference') || 'auto';
+    const finalPrompt = this.buildFinalPrompt(opts.prompt || '', opts.includeSkills, requestId);
+
+    let museError: string | undefined;
+    if (pref !== 'openai') {
+      const agent = this.agentMuseClient();
+      if (agent) {
+        const res = await agent.chat(finalPrompt);
+        if (res.ok && res.text) {
+          const parsed = this.tryScriptResult(res.text, requestId, opts, startedAt);
+          if (parsed.ok) {
+            return { ok: true, via: 'muse-agent', text: parsed.text, requestId };
+          }
+          museError = parsed.error;
+        } else {
+          museError = res.error || 'Tài khoản Muse cho agent không trả lời được.';
+        }
+      } else {
+        museError = 'Chưa nối tài khoản Muse cho agent trong app.';
+      }
+      if (pref === 'muse') {
+        return { ok: false, via: 'muse-agent', error: museError || 'Tài khoản Muse cho agent không dùng được.', requestId };
+      }
+    }
+
+    // Dự phòng OpenAI: agentChat tự ghép skill + ép JSON (role 'script'),
+    // nên gửi prompt gốc (chưa ghép skill) để khỏi trùng.
+    const model = this.store.get<string>('agent:model') || 'gpt-4.1-mini';
+    const ai = await this.agentChat({ model, role: 'script', messages: [{ role: 'user', text: opts.prompt || '' }] });
+    if (!ai.ok || !ai.text) {
+      const why = ai.error || 'OpenAI chưa trả nội dung.';
+      return {
+        ok: false,
+        via: 'openai',
+        error: pref === 'openai'
+          ? why
+          : `Muse agent không dùng được (${museError || 'chưa rõ lý do'}) và OpenAI cũng lỗi: ${why}`,
+        requestId
+      };
+    }
+    const parsed = this.tryScriptResult(ai.text, requestId, opts, startedAt);
+    if (!parsed.ok) {
+      return { ok: false, via: 'openai', error: parsed.error, requestId };
+    }
+    return { ok: true, via: 'openai', text: parsed.text, requestId };
   }
 
   dispose(): void {

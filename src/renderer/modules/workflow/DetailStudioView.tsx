@@ -156,7 +156,10 @@ export default function DetailStudioView() {
   }, [activeProject.id, studioView, studioStep]);
 
   // AI Scripting from Studio & Muse accounts
-  const [aiProvider, setAiProvider] = useState<'chatgpt' | 'gemini' | 'muse'>('chatgpt');
+  // Nút "Lập kịch bản bằng AI" chạy trong tab qua đường việc chữ đã nối
+  // (tài khoản Muse cho agent / OpenAI) — không mở cửa sổ AI riêng, không
+  // mở trang đăng nhập riêng (nguyên tắc "1 tab = 1 chỗ làm việc"
+  // 2/12/2026). Cửa sổ web ChatGPT/Gemini/Muse vẫn mở được từ tab AI Hub.
   const [aiRequestId, setAiRequestId] = useState('');
   const [pastedAiJson, setPastedAiJson] = useState('');
   const [aiValidationErrors, setAiValidationErrors] = useState<string[]>([]);
@@ -338,30 +341,39 @@ export default function DetailStudioView() {
     setAiValidationErrors([]);
     const reqId = `aireq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setAiRequestId(reqId);
-    setAiPromptStatus({ ok: true, requestId: reqId, projectId: activeProject.id, provider: aiProvider, message: 'Đang mở & điền prompt vào cửa sổ AI...' });
+    setAiPromptStatus({ ok: true, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: 'Đang lập kịch bản trong tab (Muse agent trước, OpenAI dự phòng)…' });
     try {
-      const res = await api?.ai?.sendTask?.({
-        provider: aiProvider,
+      const res = await api?.ai?.generateScript?.({
         prompt,
         includeSkills: true,
         projectId: activeProject.id,
         requestId: reqId
       });
-      if (!res?.ok) {
-        setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: aiProvider, message: res?.error || 'Không gửi được sang AI.' });
+      if (!res?.ok || !res?.text) {
+        setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: res?.error || 'Không lập được kịch bản.' });
         return false;
       }
+      // Kết quả hiện ngay trong ô Kịch bản (cùng tab) + tự kiểm tra để mở
+      // khung xem trước; main cũng đã phát 'ai:action' như luồng cũ.
+      setPastedAiJson(res.text);
+      setAiPromptStatus({
+        ok: true, requestId: reqId, projectId: activeProject.id, provider: 'agent-text',
+        message: res.via === 'muse-agent'
+          ? 'Đã lập kịch bản qua tài khoản Muse cho agent — xem trước ở khung bên phải.'
+          : 'Tài khoản Muse cho agent không dùng được — đã lập kịch bản qua OpenAI, xem trước ở khung bên phải.'
+      });
+      previewAiJsonText(res.text);
       return true;
     } catch (err: any) {
-      setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: aiProvider, message: err?.message || 'Lỗi kết nối AI.' });
+      setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: err?.message || 'Lỗi kết nối AI.' });
       return false;
     }
   };
 
-  const handlePreviewPastedAi = () => {
+  const previewAiJsonText = (text: string) => {
     setAiValidationErrors([]);
     try {
-      const parsed = JSON.parse(pastedAiJson.trim());
+      const parsed = JSON.parse(text.trim());
       const check = validateCreateScenesPayload(parsed, {
         expectedAspectRatio: scriptCfg.aspectRatio,
         hasDialogue: scriptCfg.hasDialogue,
@@ -384,6 +396,10 @@ export default function DetailStudioView() {
     } catch (err: any) {
       setAiValidationErrors([`JSON không hợp lệ: ${err?.message || 'Lỗi cú pháp'}`]);
     }
+  };
+
+  const handlePreviewPastedAi = () => {
+    previewAiJsonText(pastedAiJson);
   };
 
   const setQuickProductImages = (title: string, images: string[]) => {
@@ -1028,11 +1044,6 @@ export default function DetailStudioView() {
             onChange={(e) => updateCfg({ generalIdea: e.target.value })}
           />
           <div className="row" style={{ gap: 6, marginBottom: 6 }}>
-            <select className="select" style={{ width: 108, fontSize: 11.5 }} value={aiProvider} onChange={(e) => setAiProvider(e.target.value as any)}>
-              <option value="chatgpt">ChatGPT</option>
-              <option value="gemini">Gemini</option>
-              <option value="muse">Muse AI</option>
-            </select>
             <button className="btn btn-ruby" style={{ flex: 1, fontSize: 11.5 }} onClick={handleSendIdeaToAi}>
               <Sparkles size={13} /> Lập kịch bản bằng AI
             </button>
@@ -1053,10 +1064,11 @@ export default function DetailStudioView() {
             </div>
           )}
           <div style={{ marginBottom: 10 }}>
+            <label className="label">KỊCH BẢN</label>
             <textarea
               className="textarea"
-              style={{ minHeight: 44, fontSize: 11, marginBottom: 4 }}
-              placeholder='Dán kết quả JSON từ AI ({"action":"create_scenes",...})...'
+              style={{ minHeight: 120, fontSize: 11, marginBottom: 4 }}
+              placeholder='Kịch bản AI sẽ hiện ở đây sau khi bấm "Lập kịch bản bằng AI" — hoặc dán JSON từ AI vào đây ({"action":"create_scenes",...}).'
               value={pastedAiJson}
               onChange={(e) => setPastedAiJson(e.target.value)}
             />

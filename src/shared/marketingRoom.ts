@@ -83,7 +83,7 @@ export type MarketingTaskKind =
   | 'publish-run' // Đăng thật — chỉ khi người dùng xác nhận (api.publish.runNow)
   | 'analytics'; // Báo cáo KPI (việc chữ qua Muse, ghi rõ nguồn còn thiếu)
 
-export type MarketingOutputSource = 'muse' | 'agent' | 'manual' | 'system';
+export type MarketingOutputSource = 'muse' | 'muse-agent' | 'agent' | 'manual' | 'system';
 
 export interface MarketingTaskOutput {
   type: 'text' | 'scenes' | 'image' | 'clip' | 'mp4' | 'publish' | 'report';
@@ -582,8 +582,12 @@ export function reconcileRoomOnRestart(room: MarketingRoomState, liveJobs: LiveJ
 // làm video (ảnh/clip). Hai bên không dùng chung tài khoản/phiên/đường chạy.
 // ---------------------------------------------------------------------------
 export interface CapabilityInput {
+  /** Khóa OpenAI của tab AI Agent (nhà cung cấp dự phòng). */
   agentProviderReady: boolean;
   agentProviderReason?: string;
+  /** Tài khoản Muse RIÊNG cho agent (nhà cung cấp ưu tiên mặc định). */
+  agentMuseReady?: boolean;
+  agentMuseReason?: string;
   museReady: boolean;
   museReason?: string;
   publishReady: boolean;
@@ -597,11 +601,28 @@ export interface CapabilityState {
   label: string;
   state: 'ok' | 'missing' | 'confirm';
   reason?: string;
+  /** Ghi chú khi năng lực vẫn dùng được nhưng thiếu một nhánh (vd: chỉ còn
+   * một trong hai nhà cung cấp chữ) — hiển thị mờ, không chặn việc. */
+  note?: string;
 }
 
 export function detectCapabilities(input: CapabilityInput): CapabilityState[] {
+  // Việc chữ của agent chạy SONG SONG hai nhà cung cấp (quyết định 2/12/2026):
+  // tài khoản Muse riêng cho agent (ưu tiên) + khóa OpenAI (dự phòng).
+  // Chỉ chặn khi CẢ HAI đều thiếu; thiếu một thì ghi chú rõ thiếu cái nào.
+  const museReady = input.agentMuseReady === true;
+  const providerReady = input.agentProviderReady === true;
+  const agentTextOk = museReady || providerReady;
+  const agentTextReason = !agentTextOk
+    ? `Việc chữ của agent chưa có nhà cung cấp nào: ${input.agentMuseReason || 'chưa chọn tài khoản Muse cho agent'}; ${input.agentProviderReason || 'chưa cấu hình khóa OpenAI'}. Chọn một trong hai trong tab AI Agent.`
+    : undefined;
+  const agentTextNote = agentTextOk && (!museReady || !providerReady)
+    ? (!museReady
+      ? `Việc chữ đang chạy bằng khóa OpenAI (dự phòng). ${input.agentMuseReason || 'Tài khoản Muse cho agent chưa sẵn sàng.'}`
+      : `Việc chữ đang chạy bằng tài khoản Muse cho agent. ${input.agentProviderReason || 'Khóa OpenAI chưa cấu hình (dự phòng).'}`)
+    : undefined;
   return [
-    { key: 'agent-provider', label: 'Việc chữ của agent (nghiên cứu, brief, copy, kịch bản) — nhà cung cấp AI của tab AI Agent', state: input.agentProviderReady ? 'ok' : 'missing', reason: input.agentProviderReady ? undefined : (input.agentProviderReason || 'Chưa cấu hình khóa cho nhà cung cấp AI của tab AI Agent.') },
+    { key: 'agent-provider', label: 'Việc chữ của agent (nghiên cứu, brief, copy, kịch bản) — tài khoản Muse cho agent hoặc khóa OpenAI', state: agentTextOk ? 'ok' : 'missing', reason: agentTextReason, note: agentTextNote },
     { key: 'muse-image', label: 'Tạo ảnh qua lane Muse (video)', state: input.museReady ? 'ok' : 'missing', reason: input.museReady ? undefined : (input.museReason || 'Chưa có tài khoản Muse sẵn sàng — mở ngăn Muse và đăng nhập tài khoản.') },
     { key: 'muse-video', label: 'Tạo clip qua lane Muse (video)', state: input.museReady ? 'ok' : 'missing', reason: input.museReady ? undefined : (input.museReason || 'Chưa có tài khoản Muse sẵn sàng — mở ngăn Muse và đăng nhập tài khoản.') },
     { key: 'studio-merge', label: 'Ghép phim & xuất MP4 (Studio + FFmpeg)', state: 'ok' },

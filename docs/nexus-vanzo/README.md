@@ -13,6 +13,14 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Lập kịch bản trong tab, không mở cửa sổ riêng.** Bước 1 Lập kịch bản có ô KỊCH BẢN ngay dưới ô Ý TƯỞNG VIDEO; bấm "Lập kịch bản bằng AI" chạy qua đường việc chữ đã nối (Muse agent trước, OpenAI dự phòng), kết quả JSON hiện ngay trong ô và mở khung xem trước — không mở cửa sổ AI riêng, không mở trang đăng nhập riêng (nguyên tắc "1 tab = 1 chỗ làm việc"). Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
+- **02/12/2026 · Panel Chat Trưởng phòng gọn lại.** Panel chat chỉ giữ hội thoại + ô nhập; form giao chiến dịch chuyển sang hộp thoại mở từ bảng Tiến độ bên trái, cài đặt nhà cung cấp chữ chuyển sang hộp thoại Cài đặt (nút ⚙), trong khung chat chỉ còn chấm trạng thái nhỏ. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
+- **02/12/2026 · Đăng nhập Muse agent tự ẩn như Vanzo.** Cửa sổ đăng nhập tự ẩn ngay khi đăng nhập xong; bước chọn tên lần đầu (Arlo/Pepper/Muse) được tự qua — kể cả trường hợp đã chọn tên mà màn hình vẫn kẹt. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
+- **02/12/2026 · Việc chữ của agent chạy song song tài khoản Muse riêng + khóa OpenAI.** Tài khoản Muse RIÊNG cho agent (tách khỏi tài khoản Muse làm video), thử trước rồi tự động chuyển sang OpenAI khi không dùng được; người dùng chọn ưu tiên Tự động / Chỉ Muse agent / Chỉ OpenAI; banner chỉ chặn khi cả hai đều thiếu. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Tự rà soát kết nối Muse.** Hồ sơ lỗi được rà lại khi có việc phù hợp đang chờ. Ngăn Muse hiện giờ kiểm tra kế tiếp. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Mở phiên Muse đồng thời.** Hàng đợi và nút Mở phiên dùng chung lượt khởi tạo của từng cửa sổ. Lỗi muộn của cửa sổ cũ không ảnh hưởng cửa sổ mới. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

@@ -20,6 +20,7 @@ import { VieNeuProvider, CitVoiceProvider } from './modules/tts/providers/HttpTt
 import { WindowsSapiProvider } from './modules/tts/providers/WindowsSapiProvider';
 import { ShopScraperModule } from './modules/scraper/ShopScraperModule';
 import { MuseLaneModule } from './modules/automation/MuseLaneModule';
+import { MuseAgentModule } from './modules/automation/MuseAgentModule';
 import { AutoVideoModule } from './modules/autovideo/AutoVideoModule';
 import { AutoPublishModule } from './modules/publisher/AutoPublishModule';
 import { AiHubModule } from './modules/ai/AiHubModule';
@@ -151,6 +152,7 @@ app.whenReady().then(async () => {
     )
     .use(new ShopScraperModule())
     .use(new MuseLaneModule())
+    .use(new MuseAgentModule())
     .use(new AutoVideoModule())
     .use(new AutoPublishModule())
     .use(new AiHubModule());

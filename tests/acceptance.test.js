@@ -3327,3 +3327,752 @@ test('36. Giọng nhân vật đã khóa dùng đúng nhà cung cấp và mã �
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('37. Phòng Marketing (song song 2 nhà cung cấp chữ): Muse agent trước, OpenAI dự phòng; cả hai thiếu thì việc ở lại với lý do thật', async () => {
+  const { outFile: exFile } = compileTsToTemp('src/renderer/modules/ai/marketingExecutor.ts', 'marketingExecutor37');
+  const ex = require(exFile);
+  const now = new Date().toISOString();
+  const mkRoom = (task) => {
+    let room = { tasks: [{ ...task, status: 'running', history: [] }], agents: [], handoffs: [], updatedAt: now };
+    return {
+      get: () => room,
+      update: (updater) => { room = updater(room); }
+    };
+  };
+  const mkTask = (over) => ({
+    id: 't1', projectId: 'pA', projectName: 'Dự án A', roleId: 'research', kind: 'research',
+    title: 'Nghiên cứu: Video A', detail: 'Phân tích đối thủ.', priority: 1, dependsOn: [],
+    criteria: 'Có phát hiện kèm nguồn.', status: 'running', source: 'system',
+    createdAt: now, updatedAt: now, history: [], ...over
+  });
+  const project = { id: 'pA', name: 'Dự án A', product: { title: 'Bộ nỉ PLN' }, scriptCfg: { aspectRatio: '9:16', language: 'Tiếng Việt', sceneCount: 6 }, scenes: [], castCharacterIds: [] };
+  const mkCtx = (room, api) => ({
+    api, characters: [], model: 'gpt-4.1-mini',
+    updateProjectById: () => {}, setPendingAiAction: (a) => { room.pending = a; },
+    confirmAiAction: () => {}, addLog: () => {},
+    appendChat: (pid, msg) => { room.chat = [...(room.chat || []), msg]; },
+    getRoom: () => room.get(), updateRoom: (u) => room.update(u),
+    getProjectById: () => project
+  });
+  // api giả: museAgent + OpenAI đều ghi lại lượt gọi để chứng minh đường chạy.
+  const mkApi = (over) => {
+    const calls = { muse: [], openai: [] };
+    return {
+      calls,
+      store: { get: async (k) => (k === 'agent:providerPreference' ? (over.pref || 'auto') : undefined) },
+      museAgent: {
+        getState: async () => (over.museState || { ready: true, account: { name: 'Tài khoản agent' } }),
+        chat: async (prompt) => {
+          calls.muse.push(prompt);
+          return over.museChat ? over.museChat(prompt) : { ok: true, text: '3 phát hiện: đối thủ A, B, C.' };
+        }
+      },
+      secret: { has: async () => (over.hasKey === undefined ? true : over.hasKey) },
+      agentChat: async (req) => {
+        calls.openai.push(req);
+        return over.openai ? over.openai(req) : { ok: true, text: '3 phát hiện: đối thủ A, B, C.' };
+      }
+    };
+  };
+
+  // A. Muse agent sẵn sàng: việc chạy qua Muse, KHÔNG gọi OpenAI, nguồn 'muse-agent'.
+  {
+    const room = mkRoom(mkTask({}));
+    const api = mkApi({});
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, true);
+    assert.equal(api.calls.muse.length, 1, 'Phải gọi tài khoản Muse cho agent');
+    assert.equal(api.calls.openai.length, 0, 'Muse phục vụ được thì không gọi OpenAI');
+    const done = room.get().tasks[0];
+    assert.equal(done.status, 'done');
+    assert.equal(done.output.source, 'muse-agent');
+    assert.equal(done.output.text, '3 phát hiện: đối thủ A, B, C.');
+  }
+  // B. Fallback: Muse agent bận -> OpenAI phục vụ việc, nguồn 'agent'.
+  {
+    const room = mkRoom(mkTask({ id: 't2' }));
+    const api = mkApi({ museChat: async () => ({ ok: false, busy: true, error: 'Tài khoản Muse cho agent đang bận trả lời việc khác.' }) });
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, true);
+    assert.equal(api.calls.muse.length, 1);
+    assert.equal(api.calls.openai.length, 1, 'Muse bận thì phải chuyển sang OpenAI');
+    const done = room.get().tasks[0];
+    assert.equal(done.status, 'done');
+    assert.equal(done.output.source, 'agent');
+  }
+  // C. Ưu tiên 'openai': đi thẳng OpenAI, không gọi Muse agent.
+  {
+    const room = mkRoom(mkTask({ id: 't3' }));
+    const api = mkApi({ pref: 'openai' });
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, true);
+    assert.equal(api.calls.muse.length, 0, 'Chọn chỉ OpenAI thì không gọi Muse agent');
+    assert.equal(api.calls.openai.length, 1);
+  }
+  // D. Ưu tiên 'muse' + Muse lỗi: giữ lý do thật, KHÔNG chuyển sang OpenAI.
+  {
+    const room = mkRoom(mkTask({ id: 't4' }));
+    const api = mkApi({ pref: 'muse', museChat: async () => ({ ok: false, error: 'Hết thời gian chờ Muse agent trả lời (5 phút).' }) });
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, false);
+    assert.equal(api.calls.openai.length, 0, 'Chọn chỉ Muse agent thì không được lén chuyển sang OpenAI');
+    assert.match(res.missing || '', /Muse agent/);
+  }
+  // E. Cả hai đều thiếu: việc ở lại với lý do thật nêu cả hai, không bịa kết quả.
+  {
+    const room = mkRoom(mkTask({ id: 't5' }));
+    const api = mkApi({ hasKey: false, museState: { ready: false, reason: 'Chưa chọn tài khoản Muse cho agent.' } });
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, false);
+    assert.equal(api.calls.openai.length, 0, 'Không có khóa thì không được gọi OpenAI');
+    assert.match(res.missing || '', /Muse/);
+    assert.match(res.missing || '', /OpenAI/);
+    assert.equal(room.get().tasks[0].status, 'running', 'Việc lỗi thiếu năng lực để bộ điều phối trả về Sẵn sàng (không tự đánh lỗi ở đây)');
+  }
+  // F. Kịch bản qua Muse agent: JSON create_scenes -> Chờ duyệt.
+  {
+    const room = mkRoom(mkTask({ id: 't6', roleId: 'copy', kind: 'script', title: 'Kịch bản: Video A' }));
+    const api = mkApi({ museChat: async () => ({ ok: true, text: JSON.stringify({ action: 'create_scenes', aspectRatio: '9:16', scenes: [{ visualPrompt: 'Cận cảnh ốp lưng iPhone 18 Pro Max', dialogue: 'Ốp này cầm chắc tay, chống sốc tốt.', hasProduct: true }] }) }) });
+    const res = await ex.runAgentTextTask(mkCtx(room, api), project, room.get().tasks[0]);
+    assert.equal(res.ok, true);
+    assert.equal(api.calls.openai.length, 0);
+    const t = room.get().tasks[0];
+    assert.equal(t.status, 'waiting_approval');
+    assert.equal(room.pending.marketingTaskId, 't6');
+  }
+  // G. detectCapabilities: chỉ chặn khi cả hai thiếu; thiếu một thì ghi chú rõ.
+  {
+    const { outFile: mrFile } = compileTsToTemp('src/shared/marketingRoom.ts', 'marketingRoom37');
+    const m = require(mrFile);
+    const bothMissing = m.detectCapabilities({
+      agentProviderReady: false, agentProviderReason: 'Chưa cấu hình khóa OpenAI.',
+      agentMuseReady: false, agentMuseReason: 'Chưa chọn tài khoản Muse cho agent.',
+      museReady: false, museReason: 'Chưa có tài khoản Muse sẵn sàng.', publishReady: true, hasMetrics: false
+    });
+    const capBoth = bothMissing.find((c) => c.key === 'agent-provider');
+    assert.equal(capBoth.state, 'missing');
+    assert.match(capBoth.reason || '', /OpenAI/);
+    assert.match(capBoth.reason || '', /Muse/);
+    const museOnly = m.detectCapabilities({
+      agentProviderReady: false, agentProviderReason: 'Chưa cấu hình khóa OpenAI.',
+      agentMuseReady: true, museReady: false, publishReady: true, hasMetrics: false
+    });
+    const capMuse = museOnly.find((c) => c.key === 'agent-provider');
+    assert.equal(capMuse.state, 'ok', 'Còn Muse agent thì việc chữ vẫn chạy được');
+    assert.match(capMuse.note || '', /OpenAI/, 'Thiếu OpenAI thì ghi chú rõ thiếu OpenAI');
+    const openaiOnly = m.detectCapabilities({
+      agentProviderReady: true, agentMuseReady: false,
+      agentMuseReason: 'Chưa chọn tài khoản Muse cho agent.',
+      museReady: false, publishReady: true, hasMetrics: false
+    });
+    const capOpenai = openaiOnly.find((c) => c.key === 'agent-provider');
+    assert.equal(capOpenai.state, 'ok', 'Còn OpenAI thì việc chữ vẫn chạy được');
+    assert.match(capOpenai.note || '', /Muse cho agent/);
+  }
+});
+
+test('38. MuseAgentModule: chat chữ qua tài khoản agent riêng; lane video bỏ qua tài khoản agent', async () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  const fakeWins = [];
+  class FakeWC {
+    constructor() { this.sent = []; this.url = 'https://muse.ai/'; }
+    send(ch, payload) { this.sent.push({ ch, payload }); }
+    getURL() { return this.url; }
+    on() {}
+  }
+  class FakeWin {
+    constructor(opts) {
+      this.opts = opts;
+      this.webContents = new FakeWC();
+      this.destroyed = false;
+      this.shown = false;
+      fakeWins.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    show() { this.shown = true; }
+    hide() {}
+    focus() {}
+    destroy() { this.destroyed = true; }
+    on() {}
+    loadURL() { return Promise.resolve(); }
+  }
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: FakeWin, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile: maFile, tmpDir: maTmp } = compileTsToTemp('src/main/modules/automation/MuseAgentModule.ts', 'MuseAgentModule38');
+  const { outFile: mlFile, tmpDir: mlTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseLaneAgent38');
+  try {
+    const { MuseAgentModule } = require(maFile);
+    const { MuseLaneModule } = require(mlFile);
+    const storeData = new Map();
+    const fakeStore = {
+      get: (k) => storeData.get(k),
+      set: (k, v) => { storeData.set(k, v); return true; },
+      remove: (k) => { storeData.delete(k); return true; }
+    };
+    const accounts = [
+      { id: 'lane-1', name: 'Tài khoản 1', partition: 'persist:muse-lane-lane-1', enabled: true, maxConcurrent: 1, status: 'unchecked', todayCount: 0 },
+      { id: 'lane-2', name: 'Tài khoản agent', partition: 'persist:muse-lane-lane-2', enabled: true, maxConcurrent: 1, status: 'unchecked', todayCount: 0 }
+    ];
+    storeData.set('muse:accounts', accounts);
+    const events = [];
+    const agent = new MuseAgentModule();
+    agent.init({
+      resolve: (k) => {
+        if (k === 'bus') return { emit: (_e, msg) => events.push(msg) };
+        if (k === 'store') return fakeStore;
+        return {};
+      },
+      register: () => {}
+    });
+    const ipcHandlers = new Map();
+    const fakeIpc = {
+      handle: (name, fn) => ipcHandlers.set(name, fn),
+      on: (name, fn) => ipcHandlers.set(`on:${name}`, fn)
+    };
+    agent.registerIpc(fakeIpc);
+    const firePreload = (ev) => ipcHandlers.get('on:muse-agent:event')(null, ev);
+
+    // 1. Chưa chỉ định tài khoản: chat từ chối ngay, không mở cửa sổ.
+    {
+      const res = await agent.chat('Nghiên cứu đối thủ.');
+      assert.equal(res.ok, false);
+      assert.equal(res.needLogin, true);
+      assert.match(res.error || '', /Chưa chọn tài khoản Muse cho agent/);
+      assert.equal(fakeWins.length, 0, 'Chưa có tài khoản thì không được mở cửa sổ');
+    }
+    // 2. Chỉ định tài khoản không tồn tại thì từ chối; chỉ định lane-2 thì nhận.
+    assert.equal(agent.setAccount('lane-9').ok, false);
+    const setRes = agent.setAccount('lane-2');
+    assert.equal(setRes.ok, true);
+    assert.equal(setRes.state.designatedAccountId, 'lane-2');
+    assert.equal(agent.getState().ready, true);
+    assert.equal(agent.getState().account.name, 'Tài khoản agent');
+
+    // 3. Đường chat thật (giả lập preload trả lời): gửi lệnh vào đúng cửa sổ
+    //    partition của tài khoản agent, nhận câu trả lời về.
+    {
+      const p = agent.chat('Viết brief cho video ốp lưng iPhone 18 Pro Max.');
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(fakeWins.length, 1, 'Phải mở đúng 1 cửa sổ agent');
+      assert.equal(fakeWins[0].opts.webPreferences.partition, 'persist:muse-lane-lane-2');
+      assert.equal(fakeWins[0].opts.webPreferences.preload.endsWith('preload-muse-agent.js'), true);
+      const sent = fakeWins[0].webContents.sent.find((s) => s.ch === 'muse-agent:command');
+      assert.ok(sent, 'Phải gửi lệnh muse-agent:command vào cửa sổ agent');
+      assert.match(sent.payload.prompt, /ốp lưng iPhone 18 Pro Max/);
+      firePreload({ requestId: sent.payload.requestId, type: 'prompt_sent' });
+      firePreload({ requestId: sent.payload.requestId, type: 'reply', text: 'Brief: ốp lưng chống sốc, giá tốt cho học sinh.' });
+      const res = await p;
+      assert.equal(res.ok, true);
+      assert.match(res.text || '', /ốp lưng chống sốc/);
+    }
+    // 4. Đang bận: câu hỏi thứ hai trả busy ngay, không chen vào câu đầu.
+    {
+      const p1 = agent.chat('Câu hỏi dài thứ nhất.');
+      await new Promise((r) => setTimeout(r, 10));
+      const busy = await agent.chat('Câu hỏi thứ hai.');
+      assert.equal(busy.ok, false);
+      assert.equal(busy.busy, true);
+      const sent1 = fakeWins[0].webContents.sent.filter((s) => s.ch === 'muse-agent:command').pop();
+      firePreload({ requestId: sent1.payload.requestId, type: 'reply', text: 'Xong câu một.' });
+      assert.equal((await p1).ok, true);
+    }
+    // 5. Timeout: hết hạn thì báo timeout rõ ràng; câu trả lời đến muộn bị bỏ qua.
+    {
+      agent.chatTimeoutMs = 30;
+      const res = await agent.chat('Câu hỏi sẽ timeout.');
+      assert.equal(res.ok, false);
+      assert.equal(res.timeout, true);
+      assert.match(res.error || '', /Hết thời gian chờ/);
+      const sent = fakeWins[0].webContents.sent.filter((s) => s.ch === 'muse-agent:command').pop();
+      assert.doesNotThrow(() => firePreload({ requestId: sent.payload.requestId, type: 'reply', text: 'Trả lời muộn.' }));
+      agent.chatTimeoutMs = 300000;
+    }
+    // 6. Lane video tách riêng: tài khoản agent bị bỏ qua khi điều phối,
+    //    gửi trực tiếp vào lane của nó bị từ chối.
+    {
+      const laneEvents = [];
+      const lane = new MuseLaneModule();
+      lane.init({
+        resolve: (k) => {
+          if (k === 'bus') return { emit: (_e, msg) => laneEvents.push({ ch: msg.channel, p: msg.payload }) };
+          if (k === 'ffmpegModule') return { write: () => ({ ok: true }) };
+          if (k === 'store') return fakeStore;
+          return {};
+        },
+        register: () => {}
+      });
+      const st = lane.getAccountsState();
+      assert.equal(st.accounts.find((a) => a.id === 'lane-2').isAgentAccount, true);
+      assert.equal(st.accounts.find((a) => a.id === 'lane-1').isAgentAccount, false);
+      const direct = lane.send('lane-2', { jobId: 'x1', projectId: 'pA', kind: 'image', prompt: 'Tạo ảnh.' });
+      assert.equal(direct.ok, false);
+      assert.match(direct.error || '', /cho agent/);
+      // Điều phối: 2 job ảnh, chỉ lane-1 (video) được chạy, lane-2 (agent) không.
+      for (const lid of ['lane-1', 'lane-2']) {
+        lane.lanes.set(lid, {
+          win: { isDestroyed: () => false, webContents: { id: lid === 'lane-1' ? 1 : 2, send: () => {} } },
+          partition: `persist:${lid}`,
+          slots: new Set()
+        });
+      }
+      const enq = await lane.enqueueBatch([
+        { jobId: 'img-a', projectId: 'pA', kind: 'image', prompt: 'Ảnh 1.' },
+        { jobId: 'img-b', projectId: 'pA', kind: 'image', prompt: 'Ảnh 2.' }
+      ]);
+      assert.equal(enq.queuedCount, 2);
+      const running = laneEvents.filter((e) => e.ch === 'muse:jobStatus' && e.p.status === 'running');
+      assert.equal(running.length, 1, 'Chỉ còn 1 lane video nên chỉ 1 job chạy');
+      assert.equal(running[0].p.laneId, 'lane-1', 'Job video phải chạy trên lane video, không chạm tài khoản agent');
+      // Gỡ tài khoản agent thì bị chặn khi còn chỉ định.
+      const rm = await lane.removeAccount('lane-2');
+      assert.equal(rm.ok, false);
+      assert.match(rm.error || '', /cho agent/);
+    }
+    agent.dispose();
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(maTmp, { recursive: true, force: true });
+    fs.rmSync(mlTmp, { recursive: true, force: true });
+  }
+});
+
+test('39. Đăng nhập Muse agent tự ẩn như Vanzo; bước chọn tên kẹt sau khi đã chọn vẫn qua được', async () => {
+  // --- Phần A: logic thuần qua bước chọn tên (museAgentLogin, DOM giả) ---
+  const { outFile: lgFile, tmpDir: lgTmp } = compileTsToTemp('src/preload/museAgentLogin.ts', 'museAgentLogin39');
+  try {
+    const lg = require(lgFile);
+    const noSleep = async () => {};
+    const mkBtn = (label, over = {}) => {
+      const b = {
+        label, ariaLabel: over.ariaLabel || '', disabled: Boolean(over.disabled),
+        selected: Boolean(over.selected), clicks: 0,
+        click() { b.clicks++; }
+      };
+      return b;
+    };
+    const mkDom = (over = {}) => {
+      const dom = {
+        href: over.href || 'https://muse.ai/',
+        bodyText: over.bodyText || '',
+        hasPasswordInput: Boolean(over.hasPasswordInput),
+        buttons: over.buttons || [],
+        hasComposer: Boolean(over.hasComposer),
+        refresh: over.refresh || (() => dom)
+      };
+      return dom;
+    };
+    const onboardingText = 'Chọn tên cho trợ lý của bạn — What should we call you?';
+    // A1. Ca anh gặp 2/12 13:55: ĐÃ chọn Pepper mà màn hình vẫn kẹt — phải
+    // giữ lựa chọn của anh (không bấm lại tên), chỉ bấm Tiếp tục để qua.
+    {
+      const pepper = mkBtn('Pepper', { selected: true });
+      const arlo = mkBtn('Arlo');
+      const muse = mkBtn('Muse');
+      const cont = mkBtn('Tiếp tục');
+      const dom = mkDom({ bodyText: onboardingText, buttons: [arlo, pepper, muse, cont] });
+      const res = await lg.advanceOnboarding(dom, noSleep);
+      assert.equal(res.advanced, true, 'Tên đã chọn sẵn thì phải bấm Tiếp tục để qua bước');
+      assert.equal(res.pickedName, undefined, 'Không được chọn lại tên khi anh đã chọn');
+      assert.equal(pepper.clicks, 0, 'Không được bấm lại tên anh đã chọn');
+      assert.equal(arlo.clicks, 0);
+      assert.equal(muse.clicks, 0);
+      assert.equal(cont.clicks, 1, 'Phải bấm đúng nút Tiếp tục');
+    }
+    // A2. Chưa chọn tên: tự chọn tên mặc định 'Muse' rồi bấm Tiếp tục.
+    {
+      const arlo = mkBtn('Arlo');
+      const muse = mkBtn('Muse');
+      const cont = mkBtn('Tiếp tục');
+      const dom = mkDom({ bodyText: onboardingText, buttons: [arlo, muse, cont] });
+      const res = await lg.advanceOnboarding(dom, noSleep);
+      assert.equal(res.advanced, true);
+      assert.equal(res.pickedName, 'Muse');
+      assert.equal(muse.clicks, 1);
+      assert.equal(cont.clicks, 1);
+    }
+    // A3. Đã chọn tên nhưng nút Tiếp tục vẫn tắt sau khi chờ: báo rõ, không bịa là qua được.
+    {
+      const pepper = mkBtn('Pepper', { selected: true });
+      const cont = mkBtn('Tiếp tục', { disabled: true });
+      const dom = mkDom({ bodyText: onboardingText, buttons: [pepper, cont] });
+      const res = await lg.advanceOnboarding(dom, noSleep);
+      assert.equal(res.advanced, false);
+      assert.match(res.reason || '', /Tiếp tục/);
+      assert.equal(cont.clicks, 0, 'Nút đang tắt thì không được bấm');
+    }
+    // A4. Đã chọn tên nhưng không có nút Tiếp tục/Bỏ qua nào: báo rõ lý do.
+    {
+      const arlo = mkBtn('Arlo', { selected: true });
+      const dom = mkDom({ bodyText: onboardingText, buttons: [arlo] });
+      const res = await lg.advanceOnboarding(dom, noSleep);
+      assert.equal(res.advanced, false);
+      assert.match(res.reason || '', /Tiếp tục/);
+    }
+    // A5. Có nút Bỏ qua: bấm Bỏ qua để qua bước (không cần chọn tên lại).
+    {
+      const muse = mkBtn('Muse');
+      const skip = mkBtn('Bỏ qua');
+      const dom = mkDom({ bodyText: onboardingText, buttons: [muse, skip] });
+      const res = await lg.advanceOnboarding(dom, noSleep);
+      assert.equal(res.advanced, true);
+      assert.equal(skip.clicks, 1);
+    }
+    // A6. Nút Tiếp tục chỉ có mũi tên: vẫn nhận ra.
+    {
+      const pepper = mkBtn('Pepper', { selected: true });
+      const arrow = mkBtn('→');
+      const dom = mkDom({ bodyText: onboardingText, buttons: [pepper, arrow] });
+      const res = await lg.advanceOnboarding(dom, noSleep);
+      assert.equal(res.advanced, true);
+      assert.equal(arrow.clicks, 1);
+    }
+    // A7. Nhận diện màn hình: đăng nhập / onboarding / sẵn sàng / khác.
+    assert.equal(lg.detectLoginScreen(mkDom({ href: 'https://muse.ai/login' })), 'login');
+    assert.equal(lg.detectLoginScreen(mkDom({ hasPasswordInput: true })), 'login');
+    assert.equal(lg.detectLoginScreen(mkDom({ bodyText: onboardingText, buttons: [mkBtn('Muse')] })), 'onboarding');
+    assert.equal(lg.detectLoginScreen(mkDom({ hasComposer: true })), 'ready');
+    assert.equal(lg.detectLoginScreen(mkDom({})), 'other');
+    assert.equal(lg.isOnboarding(mkDom({ bodyText: 'Nhắn tin với Muse', buttons: [mkBtn('Muse')] })), false, 'Chỉ có nút tên Muse mà không có chữ chọn tên thì không phải onboarding');
+    const notOnb = await lg.advanceOnboarding(mkDom({ hasComposer: true }), noSleep);
+    assert.equal(notOnb.advanced, false, 'Không phải màn hình chọn tên thì không bấm gì');
+  } finally {
+    fs.rmSync(lgTmp, { recursive: true, force: true });
+  }
+
+  // --- Phần B: main tự ẩn cửa sổ khi đăng nhập xong (chuẩn Vanzo) ---
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  const fakeWins = [];
+  class FakeWC {
+    constructor() { this.sent = []; this.url = 'https://muse.ai/'; }
+    send(ch, payload) { this.sent.push({ ch, payload }); }
+    getURL() { return this.url; }
+    on() {}
+  }
+  class FakeWin {
+    constructor(opts) {
+      this.opts = opts;
+      this.webContents = new FakeWC();
+      this.destroyed = false;
+      this.shown = false;
+      fakeWins.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    show() { this.shown = true; }
+    hide() { this.shown = false; }
+    focus() {}
+    destroy() { this.destroyed = true; }
+    on() {}
+    loadURL() { return Promise.resolve(); }
+  }
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: FakeWin, session: { fromPartition: () => ({}) }, app: { getPath: () => os.tmpdir() } };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const { outFile: maFile, tmpDir: maTmp } = compileTsToTemp('src/main/modules/automation/MuseAgentModule.ts', 'MuseAgentLogin39');
+  try {
+    const { MuseAgentModule } = require(maFile);
+    const storeData = new Map();
+    const fakeStore = {
+      get: (k) => storeData.get(k),
+      set: (k, v) => { storeData.set(k, v); return true; },
+      remove: (k) => { storeData.delete(k); return true; }
+    };
+    storeData.set('muse:accounts', [
+      { id: 'lane-1', name: 'Tài khoản 1', partition: 'persist:muse-lane-lane-1', enabled: true, maxConcurrent: 1, status: 'unchecked', todayCount: 0 },
+      { id: 'lane-2', name: 'Tài khoản agent', partition: 'persist:muse-lane-lane-2', enabled: true, maxConcurrent: 1, status: 'need_login', todayCount: 0 }
+    ]);
+    const events = [];
+    const mkAgent = () => {
+      const agent = new MuseAgentModule();
+      agent.init({
+        resolve: (k) => {
+          if (k === 'bus') return { emit: (_e, msg) => events.push(msg) };
+          if (k === 'store') return fakeStore;
+          return {};
+        },
+        register: () => {}
+      });
+      const ipcHandlers = new Map();
+      agent.registerIpc({
+        handle: (name, fn) => ipcHandlers.set(name, fn),
+        on: (name, fn) => ipcHandlers.set(`on:${name}`, fn)
+      });
+      return { agent, fire: (ev) => ipcHandlers.get('on:muse-agent:event')(null, ev) };
+    };
+    const { agent, fire } = mkAgent();
+
+    // 1. Chưa đăng nhập: chỉ định tài khoản agent, trạng thái chưa sẵn sàng.
+    assert.equal(agent.setAccount('lane-2').ok, true);
+    assert.equal(agent.getState().ready, false);
+    assert.match(agent.getState().reason || '', /chưa đăng nhập/);
+
+    // 2. Trang đăng nhập thật: chat phát hiện URL đăng nhập -> mở cửa sổ,
+    //    canh để tự ẩn (loginWatch bật).
+    storeData.get('muse:accounts').find((a) => a.id === 'lane-2').status = 'unchecked';
+    await agent.ensure();
+    fakeWins[0].webContents.url = 'https://muse.ai/login';
+    const needLogin = await agent.chat('Nghiên cứu đối thủ.');
+    assert.equal(needLogin.ok, false);
+    assert.equal(needLogin.needLogin, true);
+    assert.equal(fakeWins[0].shown, true, 'Cửa sổ đăng nhập phải hiện ra để anh đăng nhập');
+    assert.equal(agent.loginWatch, true, 'Phải bật canh tự ẩn khi mở cửa sổ đăng nhập');
+
+    // 3. Onboarding chưa qua được: báo cho giao diện, cửa sổ Ở LẠI (không kẹt lặng).
+    fire({ type: 'onboarding', handled: false, detail: 'Muse hiện bước chọn tên nhưng chưa qua được.' });
+    assert.equal(events.filter((e) => e.channel === 'muse-agent:onboarding').length, 1);
+    assert.equal(events.find((e) => e.channel === 'muse-agent:onboarding').payload.handled, false);
+    assert.equal(fakeWins[0].shown, true, 'Chưa qua onboarding thì cửa sổ ở lại để anh chọn tay');
+
+    // 4. Onboarding đã tự qua: báo handled=true, cửa sổ vẫn ở lại cho tới khi vào màn hình chính.
+    fire({ type: 'onboarding', handled: true, detail: 'Đã chọn tên mặc định.' });
+    assert.equal(events.filter((e) => e.channel === 'muse-agent:onboarding').length, 2);
+    assert.equal(fakeWins[0].shown, true);
+
+    // 5. Ẩn tay thì tắt canh tự ẩn (người dùng tự quản cửa sổ).
+    await agent.hide();
+    assert.equal(fakeWins[0].shown, false);
+    assert.equal(agent.loginWatch, false);
+
+    // 6. Mở lại để đăng nhập -> đăng nhập xong: cửa sổ TỰ ẨN như Vanzo,
+    //    tài khoản đánh dấu sẵn sàng, giao diện nhận sự kiện loginReady.
+    await agent.ensureAndShow();
+    assert.equal(fakeWins[0].shown, true);
+    assert.equal(agent.loginWatch, true);
+    fire({ type: 'login_ready' });
+    assert.equal(fakeWins[0].shown, false, 'Đăng nhập xong cửa sổ phải TỰ ẨN, không để anh đóng tay');
+    assert.equal(agent.loginWatch, false);
+    assert.equal(storeData.get('muse:accounts').find((a) => a.id === 'lane-2').status, 'ready', 'Tài khoản phải được đánh dấu sẵn sàng sau khi đăng nhập xong');
+    assert.equal(agent.getState().ready, true);
+    assert.equal(events.filter((e) => e.channel === 'muse-agent:loginReady').length, 1, 'Phải báo loginReady cho giao diện');
+    assert.equal(events.find((e) => e.channel === 'muse-agent:loginReady').payload.accountId, 'lane-2');
+
+    // 7. Không canh thì không phát sự kiện tự ẩn (vd: cửa sổ mở để xem, không phải để đăng nhập).
+    const { agent: agent2, fire: fire2 } = mkAgent();
+    const before = events.filter((e) => e.channel === 'muse-agent:loginReady').length;
+    fire2({ type: 'login_ready' });
+    assert.equal(events.filter((e) => e.channel === 'muse-agent:loginReady').length, before, 'Không canh đăng nhập thì không phát loginReady');
+    assert.equal(agent2.getState().ready, true, 'Dù không canh, trạng thái tài khoản vẫn phải cập nhật sẵn sàng');
+    agent.dispose();
+    agent2.dispose();
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(maTmp, { recursive: true, force: true });
+  }
+});
+
+test('40. Panel Chat Trưởng phòng chỉ giữ hội thoại + ô nhập; ô Kịch bản nằm trong tab làm video', () => {
+  // --- AgentWorkspace: 2 mục đã dời khỏi panel chat ---
+  const ws = fs.readFileSync('src/renderer/modules/ai/AgentWorkspace.tsx', 'utf8');
+  const chatStart = ws.indexOf('aria-label="Chat Trưởng phòng"');
+  assert.ok(chatStart > 0, 'Phải có panel Chat Trưởng phòng');
+  const chatEnd = ws.indexOf('</section>', chatStart);
+  assert.ok(chatEnd > chatStart, 'Phải đóng thẻ section của panel chat');
+  const chatPanel = ws.slice(chatStart, chatEnd);
+  assert.ok(!chatPanel.includes('<details'), 'Panel chat không được còn khối <details> nào (Giao chiến dịch / tài khoản Muse / OpenAI đều đã dời ra)');
+  assert.ok(!chatPanel.includes('Giao chiến dịch mới'), 'Panel chat không được còn form "Giao chiến dịch mới"');
+  assert.ok(!chatPanel.includes('Kết nối OpenAI'), 'Panel chat không được còn mục "Kết nối OpenAI"');
+  assert.ok(!chatPanel.includes('Tài khoản Muse chạy agent'), 'Panel chat không được còn mục "Tài khoản Muse chạy agent"');
+  // Chỉ giữ hội thoại + ô nhập (+ nút Giao chiến dịch đã có sẵn dưới ô nhập).
+  assert.ok(chatPanel.includes('agent-messages'), 'Panel chat phải giữ khung hội thoại');
+  assert.ok(chatPanel.includes('agent-composer'), 'Panel chat phải giữ ô nhập');
+  assert.ok(chatPanel.includes('Giao chiến dịch'), 'Ô nhập chat vẫn phải có nút "Giao chiến dịch" để giao việc ngay trong chat');
+  // Chấm trạng thái nhỏ + nút Cài đặt ở đầu khung chat.
+  assert.ok(chatPanel.includes('Cài đặt nhà cung cấp chữ'), 'Đầu khung chat phải có nút Cài đặt nhà cung cấp chữ');
+  assert.ok(chatPanel.includes('role="status"'), 'Đầu khung chat phải có chấm trạng thái nhỏ');
+  // Hộp thoại Cài đặt chứa đủ cả hai mục đã dời.
+  assert.ok(ws.includes('role="dialog" aria-label="Cài đặt nhà cung cấp chữ"'), 'Phải có hộp thoại Cài đặt nhà cung cấp chữ');
+  assert.ok(ws.includes('Tài khoản Muse chạy agent'), 'Hộp thoại Cài đặt phải giữ mục tài khoản Muse cho agent');
+  assert.ok(ws.includes('Kết nối OpenAI'), 'Hộp thoại Cài đặt phải giữ mục kết nối OpenAI');
+  assert.ok(ws.includes('Ưu tiên nhà cung cấp chữ'), 'Hộp thoại Cài đặt phải giữ lựa chọn ưu tiên nhà cung cấp');
+  // Form giao chiến dịch nằm trong hộp thoại riêng, mở từ bảng Tiến độ bên trái.
+  assert.ok(ws.includes('role="dialog" aria-label="Giao chiến dịch mới"'), 'Phải có hộp thoại Giao chiến dịch mới');
+  assert.ok(ws.includes('＋ Giao chiến dịch mới'), 'Bảng Tiến độ bên trái phải có nút mở hộp thoại giao chiến dịch');
+  assert.ok(ws.includes('Lập kế hoạch theo mẫu'), 'Hộp thoại giao chiến dịch phải giữ nút "Lập kế hoạch theo mẫu" (không cần AI)');
+
+  // --- DetailStudioView: ô Kịch bản ngay dưới ô Ý tưởng, trong cùng tab ---
+  const dv = fs.readFileSync('src/renderer/modules/workflow/DetailStudioView.tsx', 'utf8');
+  const ideaAt = dv.indexOf('Ý TƯỞNG VIDEO');
+  const scriptAt = dv.indexOf('KỊCH BẢN');
+  assert.ok(ideaAt > 0 && scriptAt > ideaAt, 'Ô KỊCH BẢN phải nằm ngay dưới ô Ý TƯỞNG VIDEO trong cùng panel');
+  assert.ok(dv.includes('generateScript'), 'Nút "Lập kịch bản bằng AI" phải gọi đường việc chữ trong tab (generateScript), không mở cửa sổ AI riêng');
+  assert.ok(!dv.includes('aiProvider'), 'Panel Studio không còn chọn nhà cung cấp ChatGPT/Gemini/Muse riêng (đường việc chữ đã nối dùng chung ưu tiên ở tab AI Agent)');
+  assert.ok(!dv.includes("api?.ai?.sendTask"), 'Bước Lập kịch bản không còn mở cửa sổ AI riêng qua sendTask (cửa sổ web ChatGPT/Gemini/Muse vẫn mở được từ tab AI Hub)');
+  assert.ok(dv.includes('Kịch bản AI sẽ hiện ở đây'), 'Ô Kịch bản phải nói rõ kết quả AI hiện ngay trong ô, kèm đường dán JSON thủ công');
+  assert.ok(dv.includes('1 tab = 1 chỗ làm việc'), 'Phải ghi rõ nguyên tắc 1 tab = 1 chỗ làm việc, không mở thêm cửa sổ');
+});
+
+test('41. Lập kịch bản trong tab qua đường việc chữ đã nối — không mở cửa sổ AI riêng', async () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return {
+        BrowserWindow: class FakeWin { constructor() { this.webContents = { send() {}, on() {} }; } isDestroyed() { return false; } show() {} hide() {} on() {} loadURL() { return Promise.resolve(); } },
+        session: { fromPartition: () => ({}) },
+        dialog: { showOpenDialog: async () => ({ canceled: true }) },
+        app: { getPath: () => os.tmpdir() }
+      };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  const origFetch = global.fetch;
+  const { outFile: hubFile, tmpDir: hubTmp } = compileTsToTemp('src/main/modules/ai/AiHubModule.ts', 'AiHubGenerateScript41');
+  try {
+    const { AiHubModule } = require(hubFile);
+    const SCRIPT_JSON = JSON.stringify({
+      action: 'create_scenes', aspectRatio: '9:16',
+      scenes: [
+        { visualPrompt: 'Cảnh 1: mở hộp ốp lưng', dialogue: 'Xin chào', durationSec: 10, characterIds: [], hasProduct: true },
+        { visualPrompt: 'Cảnh 2: gắn ốp vào máy', dialogue: 'Tạm biệt', durationSec: 10, characterIds: [], hasProduct: true }
+      ]
+    });
+    const PROMPT = 'Lập kịch bản video 9:16 gồm đúng 2 cảnh (~10 giây/cảnh).';
+
+    const mkHub = (opts = {}) => {
+      const storeData = new Map(Object.entries({
+        'ai:skills': [],
+        'agent:providerPreference': opts.pref || 'auto',
+        'agent:model': 'gpt-4.1-mini'
+      }));
+      const events = [];
+      const agentCalls = [];
+      const agentBehavior = opts.agentBehavior || (async () => ({ ok: true, text: `Đây là kịch bản:\n\`\`\`json\n${SCRIPT_JSON}\n\`\`\`` }));
+      const fakeAgent = opts.noAgent ? undefined : {
+        chat: async (prompt) => { agentCalls.push(prompt); return agentBehavior(prompt); }
+      };
+      const hub = new AiHubModule();
+      hub.init({
+        resolve: (k) => {
+          if (k === 'store') return { get: (key) => storeData.get(key), set: (key, v) => { storeData.set(key, v); return true; }, remove: (key) => { storeData.delete(key); return true; } };
+          if (k === 'bus') return { emit: (ch, payload) => events.push({ ch, payload }) };
+          if (k === 'proxyModule') return {};
+          if (k === 'secrets') return { getSecret: () => (opts.hasOpenAiKey ? 'sk-test' : undefined) };
+          if (k === 'museAgentModule') {
+            if (!fakeAgent) throw new Error('chưa đăng ký');
+            return fakeAgent;
+          }
+          throw new Error(`không có ${k}`);
+        },
+        register: () => {}
+      });
+      return { hub, events, agentCalls, storeData };
+    };
+
+    // 1. Muse agent phục vụ: trả đúng JSON, không mở cửa sổ, không gọi OpenAI.
+    {
+      let fetchCalls = 0;
+      global.fetch = async () => { fetchCalls++; throw new Error('không được gọi OpenAI khi Muse đã phục vụ'); };
+      const { hub, events, agentCalls } = mkHub({ hasOpenAiKey: true });
+      const res = await hub.generateScript({ prompt: PROMPT, includeSkills: true, projectId: 'proj-1', requestId: 'req-1' });
+      assert.equal(res.ok, true);
+      assert.equal(res.via, 'muse-agent');
+      assert.equal(fetchCalls, 0, 'Muse agent đã phục vụ thì không được gọi OpenAI');
+      assert.equal(hub.windows.size, 0, 'Lập kịch bản trong tab không được mở cửa sổ AI riêng');
+      assert.ok(agentCalls.length === 1 && agentCalls[0].includes(PROMPT), 'Phải gửi đúng prompt sang tài khoản Muse cho agent');
+      const action = events.find((e) => e.ch === 'renderer:send' && e.payload.channel === 'ai:action');
+      assert.ok(action, 'Phải phát ai:action để mở khung xem trước như luồng cũ');
+      assert.equal(action.payload.payload.action, 'create_scenes');
+      assert.equal(action.payload.payload.scenes.length, 2);
+      assert.equal(action.payload.payload.requestId, 'req-1');
+      assert.equal(action.payload.payload.lockedProjectId, 'proj-1');
+      const parsed = JSON.parse(res.text);
+      assert.equal(parsed.scenes[0].visualPrompt, 'Cảnh 1: mở hộp ốp lưng', 'JSON hiện trong ô Kịch bản phải đúng nội dung AI trả');
+    }
+
+    // 2. Muse agent bận -> tự chuyển sang OpenAI (ca fallback).
+    {
+      let fetchCalls = 0;
+      global.fetch = async () => {
+        fetchCalls++;
+        return { ok: true, json: async () => ({ output: [{ content: [{ type: 'output_text', text: SCRIPT_JSON }] }] }) };
+      };
+      const { hub, events } = mkHub({
+        hasOpenAiKey: true,
+        agentBehavior: async () => ({ ok: false, busy: true, error: 'Tài khoản Muse cho agent đang bận trả lời việc khác.' })
+      });
+      const res = await hub.generateScript({ prompt: PROMPT, includeSkills: true, projectId: 'proj-1' });
+      assert.equal(res.ok, true);
+      assert.equal(res.via, 'openai', 'Muse bận thì OpenAI phải phục vụ thay');
+      assert.equal(fetchCalls, 1);
+      assert.equal(hub.windows.size, 0, 'Fallback sang OpenAI cũng không được mở cửa sổ');
+      assert.ok(events.some((e) => e.ch === 'renderer:send' && e.payload.channel === 'ai:action'), 'Fallback vẫn phải phát ai:action');
+    }
+
+    // 3. Muse trả nội dung không phải JSON -> coi như lỗi, chuyển sang OpenAI.
+    {
+      global.fetch = async () => ({ ok: true, json: async () => ({ output: [{ content: [{ type: 'output_text', text: SCRIPT_JSON }] }] }) });
+      const { hub } = mkHub({
+        hasOpenAiKey: true,
+        agentBehavior: async () => ({ ok: true, text: 'Mình chưa hiểu yêu cầu, anh nói rõ hơn nhé.' })
+      });
+      const res = await hub.generateScript({ prompt: PROMPT, projectId: 'proj-1' });
+      assert.equal(res.ok, true);
+      assert.equal(res.via, 'openai', 'Muse trả nội dung không phải JSON thì OpenAI phải phục vụ thay');
+    }
+
+    // 4. Ưu tiên 'muse' + Muse lỗi -> KHÔNG chuyển sang OpenAI, không bịa kết quả.
+    {
+      let fetchCalls = 0;
+      global.fetch = async () => { fetchCalls++; return { ok: true, json: async () => ({}) }; };
+      const { hub, events } = mkHub({
+        pref: 'muse',
+        hasOpenAiKey: true,
+        agentBehavior: async () => ({ ok: false, needLogin: true, error: 'Tài khoản Muse cho agent chưa đăng nhập.' })
+      });
+      const res = await hub.generateScript({ prompt: PROMPT, projectId: 'proj-1' });
+      assert.equal(res.ok, false);
+      assert.equal(res.via, 'muse-agent');
+      assert.match(res.error || '', /chưa đăng nhập/);
+      assert.equal(fetchCalls, 0, 'Ưu tiên chỉ Muse thì không được gọi OpenAI');
+      assert.equal(res.text, undefined, 'Lỗi thì không được trả JSON giả');
+      assert.ok(!events.some((e) => e.payload.channel === 'ai:action'), 'Lỗi thì không được phát ai:action giả');
+    }
+
+    // 5. Ưu tiên 'openai' -> đi thẳng OpenAI, không hỏi Muse agent.
+    {
+      let fetchCalls = 0;
+      global.fetch = async () => {
+        fetchCalls++;
+        return { ok: true, json: async () => ({ output: [{ content: [{ type: 'output_text', text: SCRIPT_JSON }] }] }) };
+      };
+      const { hub, agentCalls } = mkHub({ pref: 'openai', hasOpenAiKey: true });
+      const res = await hub.generateScript({ prompt: PROMPT, projectId: 'proj-1' });
+      assert.equal(res.ok, true);
+      assert.equal(res.via, 'openai');
+      assert.equal(agentCalls.length, 0, 'Ưu tiên chỉ OpenAI thì không được hỏi Muse agent');
+      assert.equal(fetchCalls, 1);
+    }
+
+    // 6. Cả hai đều thiếu -> việc ở lại với lý do thật, không bịa kết quả.
+    {
+      const savedKey = process.env.OPENAI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      let fetchCalls = 0;
+      global.fetch = async () => { fetchCalls++; return { ok: false, status: 401, json: async () => ({}) }; };
+      try {
+        const { hub, events } = mkHub({ noAgent: true, hasOpenAiKey: false });
+        const res = await hub.generateScript({ prompt: PROMPT, projectId: 'proj-1' });
+        assert.equal(res.ok, false);
+        assert.match(res.error || '', /Muse agent/, 'Lý do phải nói rõ thiếu tài khoản Muse cho agent');
+        assert.match(res.error || '', /OpenAI/, 'Lý do phải nói rõ thiếu khóa OpenAI');
+        assert.equal(res.text, undefined, 'Cả hai đều thiếu thì không được trả JSON giả');
+        assert.ok(!events.some((e) => e.payload.channel === 'ai:action'), 'Cả hai đều thiếu thì không được phát ai:action giả');
+        assert.equal(hub.windows.size, 0, 'Cả hai đều thiếu cũng không được mở cửa sổ đăng nhập riêng');
+      } finally {
+        if (savedKey !== undefined) process.env.OPENAI_API_KEY = savedKey;
+      }
+    }
+  } finally {
+    Module._load = origLoad;
+    global.fetch = origFetch;
+    fs.rmSync(hubTmp, { recursive: true, force: true });
+  }
+});

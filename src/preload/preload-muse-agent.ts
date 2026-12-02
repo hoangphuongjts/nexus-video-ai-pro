@@ -1,0 +1,268 @@
+// Preload cho cửa sổ Muse agent (việc chữ) — RIÊNG với preload-muse.ts
+// của lane làm video (ảnh/clip). Chỉ làm việc chữ: điền câu hỏi, bấm Gửi,
+// đọc câu trả lời bằng chữ.
+//
+// Cách đọc câu trả lời (không dựa vào class/selector riêng của Muse vì
+// giao diện web bên thứ ba có thể đổi):
+//   - Trước khi gửi: chụp nhanh toàn bộ văn bản trang (baseline).
+//   - Sau khi gửi: thăm dò mỗi giây, lấy phần văn bản mới xuất hiện sau
+//     tiền tố chung với baseline (câu trả lời), bỏ phần câu hỏi được
+//     hiển thị lại và các dòng giao diện (nút Dừng, thời gian…).
+//   - Coi là xong khi phần mới không đổi trong 4 lần thăm dò liên tiếp
+//     (4 giây) và không còn dấu hiệu đang trả lời (nút Dừng/Stop).
+// Nếu không tự bấm Gửi được thì báo manual_required để main mở cửa sổ cho
+// người dùng bấm Gửi tay, rồi vẫn chờ câu trả lời về.
+// Giới hạn đã biết (CHƯA xác minh trên phiên Muse thật): nếu trang đổi
+// cấu trúc khiến không đối chiếu được văn bản, câu hỏi sẽ chờ tới hết
+// timeout ở main và báo lỗi rõ ràng thay vì bịa kết quả.
+
+import { ipcRenderer } from 'electron';
+
+interface ActiveWatch {
+  requestId: string;
+  prompt: string;
+  baseline: string;
+  lastTail: string;
+  stablePolls: number;
+  timer: ReturnType<typeof setInterval> | null;
+}
+
+let active: ActiveWatch | null = null;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function bodyText(): string {
+  return (document.body?.innerText || '').replace(/\r/g, '');
+}
+
+function commonPrefixLen(a: string, b: string): number {
+  const n = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+  return i;
+}
+
+function findComposer(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    'textarea:not([disabled]), [contenteditable="true"][role="textbox"]'
+  );
+}
+
+function findSendButton(composer: HTMLElement | null): HTMLButtonElement | null {
+  const scope = composer?.closest('form') || document;
+  const submit = scope.querySelector<HTMLButtonElement>('button[type="submit"]:not([disabled])');
+  if (submit) return submit;
+  const labelled = Array.from(scope.querySelectorAll<HTMLButtonElement>('button:not([disabled])'))
+    .find((b) => /gửi|send/i.test(b.getAttribute('aria-label') || ''));
+  return labelled || null;
+}
+
+function isStreaming(): boolean {
+  return Array.from(document.querySelectorAll('button')).some((b) => {
+    const label = `${b.getAttribute('aria-label') || ''} ${(b.textContent || '').trim()}`;
+    if (!/^(dừng|stop|cancel|hủy)/i.test(label.trim())) return false;
+    return (b as HTMLElement).offsetParent !== null;
+  });
+}
+
+const CHROME_LINE_RE = /^(dừng|stop|đang (nhập|trả lời|tạo)|thinking|đã gửi|gửi|copy|sao chép|thích|không thích|regenerate|tạo lại|chia sẻ|share|muse|nexus ai studio)$/i;
+
+// Bỏ phần câu hỏi được hiển thị lại và các dòng giao diện khỏi đuôi văn bản.
+function cleanTail(tail: string, prompt: string): string {
+  let text = tail.trim();
+  const promptHead = prompt.trim().slice(0, 120);
+  if (promptHead && text.startsWith(prompt.trim())) {
+    text = text.slice(prompt.trim().length).trim();
+  } else if (promptHead) {
+    const idx = text.indexOf(promptHead);
+    if (idx >= 0 && idx < 500) text = text.slice(idx + promptHead.length).trim();
+  }
+  const lines = text.split('\n').map((s) => s.trim()).filter(Boolean);
+  while (lines.length > 0 && CHROME_LINE_RE.test(lines[0])) lines.shift();
+  while (lines.length > 0 && CHROME_LINE_RE.test(lines[lines.length - 1])) lines.pop();
+  return lines.join('\n').trim();
+}
+
+function stopWatch() {
+  if (active?.timer) clearInterval(active.timer);
+  active = null;
+}
+
+function startWatch(requestId: string, prompt: string, baseline: string) {
+  stopWatch();
+  const watch: ActiveWatch = {
+    requestId, prompt, baseline, lastTail: '', stablePolls: 0, timer: null
+  };
+  active = watch;
+  watch.timer = setInterval(() => {
+    if (!active || active.requestId !== requestId) return;
+    const current = bodyText();
+    const cut = commonPrefixLen(watch.baseline, current);
+    const tailRaw = current.slice(cut);
+    // Trang đổi cấu trúc lớn (đuôi quá dài) thì không đối chiếu được —
+    // cứ chờ, main sẽ báo timeout rõ ràng thay vì trả văn bản rác.
+    if (tailRaw.length > 20000) return;
+    const tail = cleanTail(tailRaw, watch.prompt);
+    if (tail.length < 10) {
+      // Chưa có câu trả lời (hoặc chỉ có câu hỏi hiển thị lại): chờ tiếp.
+      watch.lastTail = '';
+      watch.stablePolls = 0;
+      return;
+    }
+    if (tail === watch.lastTail) watch.stablePolls += 1;
+    else {
+      watch.lastTail = tail;
+      watch.stablePolls = 0;
+    }
+    if (watch.stablePolls >= 4 && !isStreaming()) {
+      const text = watch.lastTail.slice(0, 200000);
+      stopWatch();
+      ipcRenderer.send('muse-agent:event', { requestId, type: 'reply', text });
+    }
+  }, 1000);
+}
+
+async function handleAgentCommand(req: any) {
+  const requestId = String(req?.requestId || '');
+  const prompt = String(req?.prompt || '');
+  if (!requestId || !prompt.trim()) {
+    ipcRenderer.send('muse-agent:event', { requestId, type: 'error', error: 'Câu hỏi trống.' });
+    return;
+  }
+  const composer = findComposer();
+  if (!composer) {
+    ipcRenderer.send('muse-agent:event', {
+      requestId, type: 'error',
+      error: 'Không tìm thấy ô soạn của Muse — mở cửa sổ agent kiểm tra giao diện.'
+    });
+    return;
+  }
+  const baseline = bodyText();
+
+  // 1. Điền câu hỏi vào ô soạn.
+  if (composer instanceof HTMLTextAreaElement) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    setter ? setter.call(composer, prompt) : (composer.value = prompt);
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+  } else {
+    composer.textContent = prompt;
+    composer.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  }
+  await sleep(400);
+
+  // 2. Thử bấm Gửi: nút submit / nút có nhãn Gửi, rồi thử phím Enter.
+  let sent = false;
+  const sendBtn = findSendButton(composer);
+  if (sendBtn) {
+    sendBtn.click();
+    sent = true;
+  } else {
+    composer.focus();
+    composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    composer.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+    await sleep(800);
+    const left = composer instanceof HTMLTextAreaElement ? composer.value : composer.textContent || '';
+    if (!left || left.trim().length === 0) sent = true;
+  }
+
+  ipcRenderer.send('muse-agent:event', {
+    requestId, type: sent ? 'prompt_sent' : 'manual_required'
+  });
+
+  // 3. Chờ câu trả lời về (kể cả khi phải bấm Gửi tay).
+  startWatch(requestId, prompt, baseline);
+}
+
+ipcRenderer.on('muse-agent:command', (_event, req) => {
+  void handleAgentCommand(req);
+});
+
+// ---------------------------------------------------------------------------
+// Canh đăng nhập để TỰ ẨN cửa sổ (chuẩn Vanzo, yêu cầu cứng 2/12/2026).
+//
+// - Thấy trang đăng nhập/onboarding rồi sau đó thấy màn hình chính của Muse
+//   (ô soạn) thì báo 'login_ready' — main tự ẩn cửa sổ, không để người
+//   dùng phải đóng tay.
+// - Thấy bước onboarding lần đầu (chọn tên Arlo / Pepper / Muse) thì tự
+//   qua bằng `advanceOnboarding` (xem museAgentLogin.ts): chưa chọn tên
+//   thì chọn tên mặc định 'Muse' rồi bấm Tiếp tục; ĐÃ chọn tên nhưng màn
+//   hình vẫn kẹt (trường hợp anh gặp 2/12 13:55) thì KHÔNG chọn lại tên,
+//   chỉ bấm Tiếp tục/Bỏ qua để đi tiếp. Không qua được thì báo
+//   handled=false để giao diện nhắc anh chọn tay — cửa sổ ở lại cho tới
+//   khi đăng nhập xong rồi vẫn tự ẩn.
+// Giới hạn đã biết (CHƯA xác minh trên phiên Muse thật): DOM của trang
+// đăng nhập/onboarding là của web bên thứ ba — nếu khác giả định, watcher
+// không nhận ra và cửa sổ ở lại; giao diện sẽ báo rõ để anh xử lý tay,
+// không kẹt lặng.
+// ---------------------------------------------------------------------------
+
+import { advanceOnboarding, detectLoginScreen, type LoginDom } from './museAgentLogin';
+
+let loginSeen = false;
+let loginReadySent = false;
+let lastOnboardingAttemptAt = 0;
+
+function buildLoginDom(): LoginDom {
+  const dom: LoginDom = {
+    href: location.href,
+    bodyText: bodyText(),
+    hasPasswordInput: Boolean(document.querySelector('input[type="password"]')),
+    buttons: Array.from(document.querySelectorAll('button')).map((b) => ({
+      label: (b.textContent || '').trim(),
+      ariaLabel: b.getAttribute('aria-label') || '',
+      disabled: (b as HTMLButtonElement).disabled,
+      selected: b.getAttribute('aria-pressed') === 'true'
+        || b.getAttribute('aria-checked') === 'true'
+        || b.classList.contains('selected')
+        || (b as HTMLElement).dataset.selected === 'true',
+      click: () => b.click()
+    })),
+    hasComposer: Boolean(findComposer()),
+    refresh: () => buildLoginDom()
+  };
+  return dom;
+}
+
+function watchLogin() {
+  setInterval(() => {
+    try {
+      const dom = buildLoginDom();
+      const screen = detectLoginScreen(dom);
+      if (screen === 'login') {
+        loginSeen = true;
+        loginReadySent = false;
+        return;
+      }
+      if (screen === 'onboarding') {
+        loginSeen = true;
+        // Chỉ thử tự qua tối đa 1 lần/10 giây để không bấm liên tục.
+        if (Date.now() - lastOnboardingAttemptAt > 10000) {
+          lastOnboardingAttemptAt = Date.now();
+          void advanceOnboarding(dom, sleep).then((res) => {
+            ipcRenderer.send('muse-agent:event', {
+              type: 'onboarding',
+              handled: res.advanced,
+              detail: res.advanced
+                ? (res.pickedName
+                  ? `Muse hiện bước chọn tên lần đầu — đã chọn tên mặc định '${res.pickedName}' để tiếp tục.`
+                  : 'Muse hiện bước chọn tên lần đầu — tên đã chọn sẵn, đã bấm Tiếp tục để qua bước.')
+                : `Muse hiện bước chọn tên lần đầu nhưng chưa qua được: ${res.reason || ''} Chọn tay trong cửa sổ agent.`
+            });
+          });
+        }
+        return;
+      }
+      if (screen === 'ready' && loginSeen && !loginReadySent) {
+        loginReadySent = true;
+        loginSeen = false;
+        ipcRenderer.send('muse-agent:event', { type: 'login_ready' });
+      }
+    } catch {
+      // Watcher không được làm hỏng luồng chính.
+    }
+  }, 1500);
+}
+
+watchLogin();

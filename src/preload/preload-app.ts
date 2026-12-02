@@ -96,6 +96,21 @@ contextBridge.exposeInMainWorld('api', {
 
   agentChat: (request: unknown) => ipcRenderer.invoke('ai:agentChat', request),
   agentTranscribe: (audio: ArrayBuffer) => ipcRenderer.invoke('ai:agentTranscribe', audio),
+  // Tài khoản Muse RIÊNG cho agent (việc chữ) — tách riêng với lane Muse
+  // làm video. Xem MuseAgentModule.
+  museAgent: {
+    getState: () => ipcRenderer.invoke('muse-agent:state'),
+    setAccount: (id: string) => ipcRenderer.invoke('muse-agent:setAccount', id),
+    clearAccount: () => ipcRenderer.invoke('muse-agent:clearAccount'),
+    ensure: () => ipcRenderer.invoke('muse-agent:ensure'),
+    hide: () => ipcRenderer.invoke('muse-agent:hide'),
+    chat: (prompt: string, opts?: unknown) => ipcRenderer.invoke('muse-agent:chat', prompt, opts),
+    cancel: () => ipcRenderer.invoke('muse-agent:cancel'),
+    onChanged: (cb: (p: any) => void) => subscribe('muse-agent:changed', cb),
+    onManual: (cb: (p: any) => void) => subscribe('muse-agent:manual', cb),
+    onLoginReady: (cb: (p: any) => void) => subscribe('muse-agent:loginReady', cb),
+    onOnboarding: (cb: (p: any) => void) => subscribe('muse-agent:onboarding', cb)
+  },
   ttsProviders: () => ipcRenderer.invoke('tts:providers'),
   ttsStatus: () => ipcRenderer.invoke('tts:status'),
   ttsVoices: () => ipcRenderer.invoke('tts:voices'),
@@ -144,6 +159,7 @@ contextBridge.exposeInMainWorld('api', {
     open: (provider: string) => ipcRenderer.invoke('ai:open', provider),
     hide: (provider: string) => ipcRenderer.invoke('ai:hide', provider),
     sendTask: (opts: unknown) => ipcRenderer.invoke('ai:sendTask', opts),
+    generateScript: (opts: unknown) => ipcRenderer.invoke('ai:generateScript', opts),
     cancelTask: (requestId: string) => ipcRenderer.invoke('ai:cancelTask', requestId),
     onPromptStatus: (cb: (p: any) => void) => subscribe('ai:promptStatus', cb),
     onAction: (cb: (p: any) => void) => subscribe('ai:action', cb)

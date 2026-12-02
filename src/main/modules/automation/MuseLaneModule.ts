@@ -14,6 +14,11 @@ import type { ConfigStore } from '../../core/ConfigStore';
 const DEFAULT_MUSE_URL = 'https://muse.ai/';
 const DEFAULT_VEO_URL = 'https://labs.google/fx/tools/flow';
 
+// Khóa ConfigStore chỉ định tài khoản Muse RIÊNG cho agent (xem
+// MuseAgentModule): tài khoản này KHÔNG được lane video dùng để tạo
+// ảnh/clip. Một nguồn thật duy nhất cho cả hai module.
+export const MUSE_AGENT_ACCOUNT_KEY = 'muse:agentAccountId';
+
 // Câu lệnh gửi lại khi Muse không trả ảnh: chỉ là vòng kiểm soát (giới hạn số
 // lần, rồi đánh dấu job lỗi), KHÔNG phải ép buộc — Muse là web bên thứ ba,
 // preload chỉ điền prompt, người dùng bấm Gửi, Muse tự quyết tạo ảnh hay
@@ -924,6 +929,13 @@ export class MuseLaneModule implements AppModule {
     }
   }
 
+  // Tài khoản đã chỉ định cho agent (MuseAgentModule) thì lane video KHÔNG
+  // được dùng để tạo ảnh/clip — hai loại tài khoản tách riêng tuyệt đối.
+  private agentAccountId(): string | undefined {
+    const id = typeof this.store?.get === 'function' ? this.store.get<string>(MUSE_AGENT_ACCOUNT_KEY) : undefined;
+    return typeof id === 'string' && id ? id : undefined;
+  }
+
   private accountForWorker(workerId: string) {
     return workerId.split('~')[0];
   }
@@ -938,8 +950,10 @@ export class MuseLaneModule implements AppModule {
 
   private *availableWorkers(): Generator<string> {
     const rounds = this.batchQueue.length + this.activeTaskByLane.size;
+    const agentId = this.agentAccountId();
     for (let slot = 1; slot <= rounds; slot++) {
       for (const accountId of this.laneIds) {
+        if (accountId === agentId) continue;
         const account = this.accounts.find((item) => item.id === accountId);
         const limit = account ? account.maxConcurrent ?? Infinity : 1;
         if (slot <= limit) yield slot === 1 ? accountId : accountId + '~' + slot;
@@ -1028,9 +1042,11 @@ export class MuseLaneModule implements AppModule {
   getAccountsState() {
     const tasks = Array.from(this.activeTaskByLane.entries());
     const running = this.runningTaskCount();
+    const agentId = this.agentAccountId();
     return {
       accounts: this.accounts.map((a) => ({
         ...a,
+        isAgentAccount: a.id === agentId,
         isOpen: Boolean(this.lanes.get(a.id) && !this.lanes.get(a.id)!.win.isDestroyed()),
         activeJobCount: this.runningTaskCount(a.id),
         nextRecoveryAt: this.accountRecovery.get(a.id)?.nextAt,
@@ -1096,6 +1112,9 @@ export class MuseLaneModule implements AppModule {
   }
 
   async removeAccount(id: string) {
+    if (id === this.agentAccountId()) {
+      return { ok: false, error: 'Tài khoản này đang chỉ định cho agent — gỡ chỉ định trong tab AI Agent trước khi xóa.' };
+    }
     if (this.accounts.length <= 1) {
       return { ok: false, error: 'Phải giữ lại ít nhất 1 hồ sơ tài khoản.' };
     }
@@ -1403,6 +1422,10 @@ export class MuseLaneModule implements AppModule {
   }
 
   send(laneId: string, payload: any): { ok: boolean; busy?: boolean; runId?: string; error?: string } {
+    // Tài khoản agent không nhận job video dù gọi trực tiếp qua IPC.
+    if (this.accountForWorker(laneId) === this.agentAccountId()) {
+      return { ok: false, error: 'Tài khoản này đã chỉ định cho agent — lane video không dùng.' };
+    }
     const lane = this.lanes.get(laneId);
     if (!lane || lane.win.isDestroyed()) {
       this.emitToRenderer('muse:event', { laneId, projectId: payload?.projectId, type: 'error', error: 'Lane chưa được khởi tạo' });

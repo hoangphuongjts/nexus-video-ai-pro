@@ -1,16 +1,20 @@
 // Bộ thực thi phòng Marketing — nối từng việc với chức năng thật của Nexus.
 //
-// RANH GIỚI KIẾN TRÚC (đính chính 30/11/2026): Muse làm video và agent
-// Marketing là HAI HỆ RIÊNG, không dùng chung tài khoản, phiên hay đường chạy.
+// RANH GIỚI KIẾN TRÚC (đính chính 30/11/2026, cập nhật 2/12/2026): Muse làm
+// video và agent Marketing là HAI HỆ RIÊNG, không dùng chung tài khoản,
+// phiên hay đường chạy.
 // - Lớp agent (nghiên cứu, brief, copy, kịch bản, bản nháp kênh, báo cáo,
-//   trả lời Trưởng phòng): chạy bằng hệ agent của tab AI Agent —
-//   api.agentChat (nhà cung cấp AI đã cấu hình cho tab, khóa OpenAI trong
-//   SecretStore). Kết quả trả về trực tiếp, không qua lane Muse.
+//   trả lời Trưởng phòng): chạy SONG SONG hai nhà cung cấp (quyết định của
+//   anh 2/12/2026) — (1) tài khoản Muse RIÊNG cho agent
+//   (api.museAgent.chat, MuseAgentModule, ưu tiên mặc định), (2) khóa
+//   OpenAI qua api.agentChat (dự phòng tự động). Kết quả trả về trực tiếp,
+//   không qua lane Muse. Việc chữ không bao giờ đi qua lane video.
 // - Cầu nối video (tạo ảnh, tạo clip): vẫn qua hàng đợi/lane Muse đa tài
 //   khoản hiện có (queueMuseScenes), bàn giao CHỈ qua job trong hàng đợi —
 //   jobId/runId, kết quả về đúng cảnh/dự án nhờ đối chiếu nghiêm ngặt.
 //   Lane video KHÔNG chạy việc agent, tài khoản Muse làm video KHÔNG dùng
-//   để đăng nhập hay chạy agent.
+//   để đăng nhập hay chạy agent; tài khoản agent cũng KHÔNG được lane video
+//   dùng (MuseLaneModule tự bỏ qua khi điều phối).
 // - Ghép và xuất MP4 dùng Step4 Studio. Đăng bài chỉ qua api.publish.runNow
 //   khi người dùng xác nhận.
 //
@@ -54,18 +58,22 @@ function findTask(room: MarketingRoomState, taskId: string): MarketingTask | und
   return room.tasks.find((t) => t.id === taskId);
 }
 
-/** Tài khoản Muse sẵn sàng = đang bật và không ở trạng thái bị chặn gửi. */
+/** Tài khoản Muse làm video sẵn sàng = đang bật và không ở trạng thái bị
+ * chặn gửi. Tài khoản đã chỉ định cho agent KHÔNG tính vào đây (hai loại
+ * tài khoản tách riêng). */
 export async function checkMuseReady(api: any): Promise<{ ready: boolean; reason?: string }> {
   try {
     const state = await api?.museAccounts?.getState?.();
     const accounts: any[] = Array.isArray(state?.accounts) ? state.accounts : [];
+    const agentState = await api?.museAgent?.getState?.().catch(() => undefined);
+    const agentId = agentState?.designatedAccountId;
     const blocked = new Set(['paused', 'quota', 'need_login', 'error']);
-    const usable = accounts.filter((a) => a?.enabled && !blocked.has(String(a?.status || '')));
+    const usable = accounts.filter((a) => a?.id !== agentId && a?.enabled && !blocked.has(String(a?.status || '')));
     if (usable.length > 0) return { ready: true };
-    if (accounts.length === 0) {
-      return { ready: false, reason: 'Chưa có tài khoản Muse nào trong app — mở ngăn Muse và thêm tài khoản.' };
+    if (accounts.filter((a) => a?.id !== agentId).length === 0) {
+      return { ready: false, reason: 'Chưa có tài khoản Muse làm video nào trong app — mở ngăn Muse và thêm tài khoản.' };
     }
-    return { ready: false, reason: 'Tài khoản Muse chưa sẵn sàng (đang tạm dừng, hết lượt, cần đăng nhập hoặc lỗi) — kiểm tra trong ngăn Muse.' };
+    return { ready: false, reason: 'Tài khoản Muse làm video chưa sẵn sàng (đang tạm dừng, hết lượt, cần đăng nhập hoặc lỗi) — kiểm tra trong ngăn Muse.' };
   } catch (err: any) {
     return { ready: false, reason: `Không đọc được trạng thái tài khoản Muse: ${err?.message || 'lỗi không rõ'}` };
   }
@@ -111,6 +119,34 @@ export async function checkAgentProvider(api: any): Promise<{ ready: boolean; re
   }
 }
 
+/** Ưu tiên nhà cung cấp chữ của agent (người dùng chọn trong tab AI Agent,
+ * lưu ở ConfigStore 'agent:providerPreference'): 'auto' = thử tài khoản
+ * Muse cho agent trước, tự động chuyển sang OpenAI khi Muse không dùng
+ * được; 'muse' = chỉ Muse agent; 'openai' = chỉ OpenAI. */
+export type AgentProviderPreference = 'auto' | 'muse' | 'openai';
+
+export async function getProviderPreference(api: any): Promise<AgentProviderPreference> {
+  try {
+    const saved = await api?.store?.get?.('agent:providerPreference');
+    if (saved === 'muse' || saved === 'openai' || saved === 'auto') return saved;
+  } catch { /* mặc định auto */ }
+  return 'auto';
+}
+
+/** Tài khoản Muse RIÊNG cho agent đã chọn và sẵn sàng chưa. */
+export async function checkAgentMuse(api: any): Promise<{ ready: boolean; reason?: string; accountName?: string }> {
+  try {
+    const state = await api?.museAgent?.getState?.();
+    if (!state) {
+      return { ready: false, reason: 'Phiên bản app chưa có đường Muse cho agent — cập nhật app rồi giao lại việc.' };
+    }
+    if (state.ready) return { ready: true, accountName: state.account?.name };
+    return { ready: false, reason: state.reason || 'Tài khoản Muse cho agent chưa sẵn sàng.', accountName: state.account?.name };
+  } catch (err: any) {
+    return { ready: false, reason: `Không kiểm tra được tài khoản Muse cho agent: ${err?.message || 'lỗi không rõ'}` };
+  }
+}
+
 /** Lời nhắc gửi cho agent của tab AI Agent (không qua lane Muse). */
 export function buildAgentTextPrompt(task: MarketingTask, projectContext: string): string {
   const role = roleById(task.roleId);
@@ -127,18 +163,19 @@ export function buildAgentTextPrompt(task: MarketingTask, projectContext: string
   return `${header}${format}`;
 }
 
-/** Chạy một việc chữ bằng hệ agent của tab AI Agent (api.agentChat).
- * Kết quả trả về trực tiếp rồi áp dụng ngay — không qua lane Muse, không
- * có jobId. Lỗi nhà cung cấp (chưa có khóa, khóa sai, hết hạn mức, mất
- * mạng) trả về dạng `missing` để việc quay lại Sẵn sàng kèm lý do thật
- * và được giao lại sau 60 giây, thay vì đánh lỗi vội. */
+/** Chạy một việc chữ bằng một trong hai nhà cung cấp song song (quyết định
+ * 2/12/2026): tài khoản Muse riêng cho agent trước (mặc định), tự động
+ * chuyển sang OpenAI khi Muse agent chưa đăng nhập, đang bận, lỗi hoặc
+ * timeout. Người dùng chọn ưu tiên trong tab AI Agent (Tự động / Chỉ Muse
+ * agent / Chỉ OpenAI). Kết quả trả về trực tiếp rồi áp dụng ngay — không
+ * qua lane Muse, không có jobId. Cả hai nhà cung cấp đều thiếu/lỗi thì trả
+ * về dạng `missing` để việc quay lại Sẵn sàng kèm lý do thật và được giao
+ * lại sau 60 giây, thay vì đánh lỗi vội. */
 export async function runAgentTextTask(
   ctx: MarketingCtx,
   project: ProjectData,
   task: MarketingTask
 ): Promise<{ ok: boolean; error?: string; missing?: string }> {
-  const provider = await checkAgentProvider(ctx.api);
-  if (!provider.ready) return { ok: false, missing: provider.reason };
   const isScript = task.kind === 'script';
   let prompt = buildAgentTextPrompt(task, projectContextText(project, ctx.characters));
   if (isScript) {
@@ -159,20 +196,72 @@ export async function runAgentTextTask(
     const skill = await masterSkillContent(ctx.api);
     if (skill) prompt += `\n\nSkill video_production_master (áp dụng khi viết):\n${skill}`;
   }
-  setTaskRunning(ctx, task.id, { waitReason: 'Đang chờ nhà cung cấp AI của tab AI Agent trả lời…' });
-  try {
-    const res = await ctx.api.agentChat({
-      model: (ctx.model || 'gpt-4.1-mini').trim(),
-      role: isScript ? 'script' : 'coordinator',
-      messages: [{ role: 'user', text: prompt }]
-    });
-    if (!res?.ok) return { ok: false, missing: res?.error || 'Nhà cung cấp AI không trả kết quả.' };
-    const content = String(res.text || '').trim();
-    if (!content) return { ok: false, missing: 'Nhà cung cấp AI trả về nội dung trống.' };
-    return applyAgentChatText(ctx, project, task, content);
-  } catch (err: any) {
-    return { ok: false, missing: err?.message || 'Không gọi được nhà cung cấp AI.' };
+
+  const preference = await getProviderPreference(ctx.api);
+  const failures: string[] = [];
+  // 1. Tài khoản Muse cho agent (trừ khi người dùng chọn chỉ OpenAI).
+  if (preference !== 'openai') {
+    const muse = await checkAgentMuse(ctx.api);
+    if (muse.ready) {
+      setTaskRunning(ctx, task.id, { waitReason: 'Đang chờ tài khoản Muse cho agent trả lời…' });
+      try {
+        const res = await ctx.api.museAgent.chat(prompt);
+        if (res?.ok) {
+          const content = String(res.text || '').trim();
+          if (content) return applyAgentChatText(ctx, project, task, content, 'muse-agent');
+          failures.push('Tài khoản Muse cho agent trả về nội dung trống.');
+        } else {
+          failures.push(res?.error || 'Tài khoản Muse cho agent không trả kết quả.');
+        }
+      } catch (err: any) {
+        failures.push(err?.message || 'Không gọi được tài khoản Muse cho agent.');
+      }
+      // Chọn "chỉ Muse agent": không chuyển sang OpenAI, giữ lý do thật.
+      if (preference === 'muse') {
+        return { ok: false, missing: failures.join(' ') };
+      }
+      // Tự động: chuyển sang OpenAI, ghi rõ lý do chuyển trong log.
+      ctx.addLog(`[Phòng Marketing] Muse agent không phục vụ được ("${task.title}"): ${failures[failures.length - 1]} — chuyển sang OpenAI.`);
+    } else {
+      failures.push(muse.reason || 'Tài khoản Muse cho agent chưa sẵn sàng.');
+      if (preference === 'muse') {
+        return { ok: false, missing: failures.join(' ') };
+      }
+    }
   }
+  // 2. OpenAI qua agentChat (dự phòng tự động, hoặc nhà cung cấp duy nhất
+  // khi người dùng chọn chỉ OpenAI). Tới được đây nghĩa là preference là
+  // 'auto' (Muse agent vừa lỗi/chưa sẵn sàng) hoặc 'openai' — trường hợp
+  // 'muse' đã trả về ở trên nên không cần kiểm tra lại.
+  {
+    const provider = await checkAgentProvider(ctx.api);
+    if (!provider.ready) {
+      failures.push(provider.reason || 'Chưa cấu hình khóa OpenAI.');
+      return { ok: false, missing: failures.join(' ') };
+    }
+    setTaskRunning(ctx, task.id, { waitReason: 'Đang chờ OpenAI trả lời…' });
+    try {
+      const res = await ctx.api.agentChat({
+        model: (ctx.model || 'gpt-4.1-mini').trim(),
+        role: isScript ? 'script' : 'coordinator',
+        messages: [{ role: 'user', text: prompt }]
+      });
+      if (!res?.ok) {
+        failures.push(res?.error || 'OpenAI không trả kết quả.');
+        return { ok: false, missing: failures.join(' ') };
+      }
+      const content = String(res.text || '').trim();
+      if (!content) {
+        failures.push('OpenAI trả về nội dung trống.');
+        return { ok: false, missing: failures.join(' ') };
+      }
+      return applyAgentChatText(ctx, project, task, content, 'agent');
+    } catch (err: any) {
+      failures.push(err?.message || 'Không gọi được OpenAI.');
+      return { ok: false, missing: failures.join(' ') };
+    }
+  }
+  return { ok: false, missing: failures.join(' ') || 'Chưa có nhà cung cấp chữ cho agent.' };
 }
 
 function setTaskRunning(ctx: MarketingCtx, taskId: string, patch: Partial<MarketingTask>): void {
@@ -251,8 +340,9 @@ export async function executeMarketingTask(
 
   // Các việc chữ: plan, manager-reply, research, brief, copy, script,
   // creative-review, campaign-track, channel-draft, analytics — đều chạy
-  // bằng hệ agent của tab AI Agent (api.agentChat). Kết quả về trực tiếp
-  // và áp dụng ngay trong runAgentTextTask; không qua lane Muse, không có jobId.
+  // bằng một trong hai nhà cung cấp song song (tài khoản Muse cho agent
+  // trước, OpenAI dự phòng). Kết quả về trực tiếp và áp dụng ngay trong
+  // runAgentTextTask; không qua lane Muse, không có jobId.
   return runAgentTextTask(ctx, project, task);
 }
 
@@ -315,15 +405,18 @@ export async function metricsContext(api: any): Promise<string> {
 }
 
 // ---------------------------------------------------------------------------
-// Áp dụng kết quả chữ do hệ agent của tab AI Agent trả về trực tiếp
-// (api.agentChat). Việc phải đang chạy; nguồn ghi rõ 'agent'.
+// Áp dụng kết quả chữ do một trong hai nhà cung cấp trả về trực tiếp
+// (tài khoản Muse cho agent hoặc OpenAI qua api.agentChat). Việc phải đang
+// chạy; nguồn ghi rõ 'muse-agent' hoặc 'agent'.
 // ---------------------------------------------------------------------------
 
 export function applyAgentChatText(
   ctx: MarketingCtx,
   project: ProjectData,
   task: MarketingTask,
-  rawContent: string
+  rawContent: string,
+  /** Nhà cung cấp đã trả kết quả chữ — ghi đúng nguồn vào output. */
+  via: 'muse-agent' | 'agent' = 'agent'
 ): { ok: boolean; error?: string } {
   const room = ctx.getRoom();
   const live = room.tasks.find((t) => t.id === task.id);
@@ -331,6 +424,7 @@ export function applyAgentChatText(
   if (live.status !== 'running') return { ok: false, error: `Việc "${task.title}" không còn đang chạy.` };
   const content = (rawContent || '').trim();
   if (!content) return { ok: false, error: 'Kết quả chữ trống.' };
+  const viaLabel = via === 'muse-agent' ? 'tài khoản Muse cho agent' : 'OpenAI';
 
   if (task.kind === 'script') {
     // Kịch bản: agentChat (role script) trả đúng đối tượng JSON create_scenes
@@ -339,15 +433,15 @@ export function applyAgentChatText(
     if (parsed && parsed.action === 'create_scenes') {
       ctx.setPendingAiAction({ ...parsed, targetProjectId: project.id, lockedProjectId: project.id, marketingTaskId: task.id });
       ctx.updateRoom((r) =>
-        setTaskWaitingApproval(r, task.id, 'Kịch bản đã về từ agent — chờ anh duyệt trong bảng Tiến độ.'));
-      ctx.appendChat(project.id, { role: 'assistant', text: `Kịch bản cho "${task.title}" đã về từ agent. Mời anh duyệt trong bảng Tiến độ.` });
+        setTaskWaitingApproval(r, task.id, `Kịch bản đã về từ ${viaLabel} — chờ anh duyệt trong bảng Tiến độ.`));
+      ctx.appendChat(project.id, { role: 'assistant', text: `Kịch bản cho "${task.title}" đã về từ ${viaLabel}. Mời anh duyệt trong bảng Tiến độ.` });
       return { ok: true };
     }
     ctx.updateRoom((r) =>
-      setTaskWaitingApproval(r, task.id, 'Agent trả kịch bản không đúng định dạng create_scenes — đã lưu nguyên văn, anh xem lại hoặc yêu cầu viết lại.'));
+      setTaskWaitingApproval(r, task.id, 'Kịch bản trả về không đúng định dạng create_scenes — đã lưu nguyên văn, anh xem lại hoặc yêu cầu viết lại.'));
     ctx.updateRoom((r) => {
       const t = findTask(r, task.id);
-      if (t) t.output = { type: 'text', text: content, source: 'agent', at: new Date().toISOString() };
+      if (t) t.output = { type: 'text', text: content, source: via, at: new Date().toISOString() };
       return r;
     });
     return { ok: true };
@@ -358,13 +452,13 @@ export function applyAgentChatText(
     if (parsed) {
       const built = buildCampaignPlan(parsed);
       distributePlanTasks(ctx, built.tasks.filter((t) => t.kind !== 'plan'));
-      ctx.updateRoom((r) => completeTask(r, task.id, { type: 'report', text: built.summary, source: 'agent', at: new Date().toISOString() }, 'Trưởng phòng đã lập kế hoạch qua agent'));
-      ctx.appendChat(project.id, { role: 'assistant', text: `Trưởng phòng đã lập kế hoạch qua agent:\n${built.summary}` });
+      ctx.updateRoom((r) => completeTask(r, task.id, { type: 'report', text: built.summary, source: via, at: new Date().toISOString() }, `Trưởng phòng đã lập kế hoạch qua ${viaLabel}`));
+      ctx.appendChat(project.id, { role: 'assistant', text: `Trưởng phòng đã lập kế hoạch qua ${viaLabel}:\n${built.summary}` });
       return { ok: true };
     }
     ctx.updateRoom((r) => completeTask(r, task.id, {
-      type: 'report', text: content, source: 'agent', at: new Date().toISOString()
-    }, 'Kế hoạch agent trả không đúng định dạng JSON — đã lưu nguyên văn.'));
+      type: 'report', text: content, source: via, at: new Date().toISOString()
+    }, 'Kế hoạch trả về không đúng định dạng JSON — đã lưu nguyên văn.'));
     ctx.appendChat(project.id, { role: 'assistant', text: 'Trưởng phòng đã trả kế hoạch nhưng không đúng định dạng JSON — em đã lưu nguyên văn trong việc, anh xem lại nhé.' });
     return { ok: true };
   }
@@ -372,14 +466,14 @@ export function applyAgentChatText(
   if (task.kind === 'manager-reply') {
     ctx.appendChat(project.id, { role: 'assistant', text: content });
     ctx.updateRoom((r) => completeTask(r, task.id, {
-      type: 'text', text: content, source: 'agent', at: new Date().toISOString()
+      type: 'text', text: content, source: via, at: new Date().toISOString()
     }, 'Trưởng phòng đã trả lời'));
     return { ok: true };
   }
 
   ctx.updateRoom((r) => completeTask(r, task.id, {
-    type: task.kind === 'analytics' ? 'report' : 'text', text: content, source: 'agent', at: new Date().toISOString()
-  }, 'Đã nhận kết quả từ agent'));
+    type: task.kind === 'analytics' ? 'report' : 'text', text: content, source: via, at: new Date().toISOString()
+  }, `Đã nhận kết quả từ ${viaLabel}`));
   return { ok: true };
 }
 

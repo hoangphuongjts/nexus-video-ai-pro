@@ -9,6 +9,7 @@ async function buildMain() {
       path.join(root, 'src/main/main.ts'),
       path.join(root, 'src/preload/preload-app.ts'),
       path.join(root, 'src/preload/preload-muse.ts'),
+      path.join(root, 'src/preload/preload-muse-agent.ts'),
       path.join(root, 'src/preload/preload-ai.ts')
     ],
     bundle: true,

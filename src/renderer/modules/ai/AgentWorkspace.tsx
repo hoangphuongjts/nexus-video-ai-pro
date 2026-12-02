@@ -1,16 +1,26 @@
 // Phòng Marketing 10 agent — tab AI Agent (3 vùng: Tiến độ + Bảng trực |
 // Phòng làm việc 2.5D | Chat Trưởng phòng).
 //
+// Khung chat CHỈ giữ hội thoại + ô nhập (dọn 2/12/2026 theo yêu cầu của
+// anh — 2 mục thu gọn vẫn chiếm chỗ, làm rối khung chat):
+// - Form "Giao chiến dịch mới" chuyển sang hộp thoại riêng, mở bằng nút
+//   ở bảng Tiến độ bên trái; giao nhanh bằng ô nhập chat + nút
+//   "Giao chiến dịch" ngay dưới ô nhập (đã có sẵn).
+// - "Tài khoản Muse chạy agent" + "Kết nối OpenAI" chuyển sang hộp thoại
+//   Cài đặt (nút ⚙ ở đầu khung chat); trong khung chat chỉ còn một chấm
+//   trạng thái nhỏ (xanh = có nhà cung cấp chữ sẵn sàng, đỏ = chưa có).
+//
 // MỘT phòng chung cho mọi dự án: 10 agent dùng chung, việc nào cũng mang
 // mã dự án. Nhờ vậy agent rảnh ở dự án A nhận được việc phù hợp từ dự án
 // B. Mọi việc chạy thật qua chức năng Nexus đã có, theo ranh giới tách riêng
-// (đính chính 30/11/2026): việc chữ của agent chạy bằng hệ agent của tab
-// AI Agent (api.agentChat — nhà cung cấp AI đã cấu hình cho tab); ảnh/clip
-// qua queueMuseScenes tới lane Muse làm video; bàn giao giữa hai bên chỉ
-// qua job trong hàng đợi (jobId/runId). Lane video không chạy việc agent,
-// tài khoản Muse làm video không dùng để đăng nhập hay chạy agent. Ghép/xuất
-// MP4 qua Step4 Studio, đăng bài chỉ khi người dùng xác nhận. Không tạo
-// luồng đăng nhập riêng cho agent.
+// (đính chính 30/11/2026, cập nhật 2/12/2026): việc chữ của agent chạy
+// SONG SONG hai nhà cung cấp — tài khoản Muse RIÊNG cho agent (ưu tiên)
+// và khóa OpenAI (dự phòng tự động); ảnh/clip qua queueMuseScenes tới lane
+// Muse làm video; bàn giao giữa hai bên chỉ qua job trong hàng đợi
+// (jobId/runId). Lane video không chạy việc agent, tài khoản Muse làm video
+// không dùng để đăng nhập hay chạy agent. Ghép/xuất MP4 qua Step4 Studio,
+// đăng bài chỉ khi người dùng xác nhận. Không tạo luồng đăng nhập riêng
+// cho agent.
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp, type ProjectData } from '../../core/AppContext';
@@ -35,11 +45,14 @@ import {
 } from '../../../shared/marketingRoom';
 import {
   applyManualText,
+  checkAgentMuse,
   checkAgentProvider,
   checkMuseReady,
   distributePlanTasks,
   executeMarketingTask,
+  getProviderPreference,
   runPublishTask,
+  type AgentProviderPreference,
   type MarketingCtx
 } from './marketingExecutor';
 import { useAgentCall } from './useAgentCall';
@@ -89,7 +102,13 @@ export default function AgentWorkspace() {
   const [returnReason, setReturnReason] = useState('');
   const [museReady, setMuseReady] = useState<{ ready: boolean; reason?: string }>({ ready: false });
   const [agentProvider, setAgentProvider] = useState<{ ready: boolean; reason?: string }>({ ready: false });
+  const [agentMuse, setAgentMuse] = useState<{ ready: boolean; reason?: string; accountName?: string; designatedAccountId?: string }>({ ready: false });
+  const [providerPref, setProviderPref] = useState<AgentProviderPreference>('auto');
+  const [museAccounts, setMuseAccounts] = useState<Array<{ id: string; name: string; status: string; enabled: boolean; isAgentAccount?: boolean }>>([]);
   const [hasMetrics, setHasMetrics] = useState(false);
+  // Hộp thoại mở từ ngoài khung chat (khung chat chỉ giữ hội thoại + ô nhập).
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [campaignOpen, setCampaignOpen] = useState(false);
   const [lines, setLines] = useState<Array<{ id: string; x1: number; y1: number; x2: number; y2: number; label: string; taskId: string }>>([]);
 
   // Form giao chiến dịch
@@ -136,6 +155,8 @@ export default function AgentWorkspace() {
   const capabilities = detectCapabilities({
     agentProviderReady: agentProvider.ready,
     agentProviderReason: agentProvider.reason,
+    agentMuseReady: agentMuse.ready,
+    agentMuseReason: agentMuse.reason,
     museReady: museReady.ready,
     museReason: museReady.reason,
     publishReady: true,
@@ -206,11 +227,20 @@ export default function AgentWorkspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projects, marketingRoom]);
 
-  // --- Trạng thái năng lực: nhà cung cấp AI của tab + tài khoản Muse video + số liệu ---
+  // --- Trạng thái năng lực: 2 nhà cung cấp chữ (Muse agent + OpenAI) + tài khoản Muse video + số liệu ---
   const refreshCapabilities = useCallback(async () => {
-    const [a, m] = await Promise.all([checkAgentProvider(api), checkMuseReady(api)]);
+    const [a, m, am, pref, accs] = await Promise.all([
+      checkAgentProvider(api),
+      checkMuseReady(api),
+      checkAgentMuse(api),
+      getProviderPreference(api),
+      api?.museAccounts?.getState?.().catch(() => undefined)
+    ]);
     setAgentProvider(a);
     setMuseReady(m);
+    setAgentMuse(am);
+    setProviderPref(pref);
+    setMuseAccounts(Array.isArray(accs?.accounts) ? accs.accounts : []);
     try {
       const items: any[] = await api?.publish?.list?.();
       setHasMetrics(Array.isArray(items) && items.some((it) => it.metrics && (it.metrics.views > 0 || it.metrics.likes > 0 || it.metrics.comments > 0)));
@@ -224,7 +254,21 @@ export default function AgentWorkspace() {
     };
     void refresh();
     const unsub = api?.museAccounts?.onChanged?.(() => { void refresh(); });
-    return () => { stop = true; unsub?.(); };
+    const unsubAgent = api?.museAgent?.onChanged?.(() => { void refresh(); });
+    const unsubManual = api?.museAgent?.onManual?.(() => {
+      if (live.current) setNotice('Muse agent không tự bấm Gửi được — bấm Gửi trong cửa sổ agent vừa mở, câu trả lời sẽ về khi Muse trả lời xong.');
+    });
+    const unsubLoginReady = api?.museAgent?.onLoginReady?.(() => {
+      if (live.current) setNotice('Đã đăng nhập tài khoản Muse cho agent — cửa sổ đã tự ẩn như Vanzo.');
+      void refreshCapabilities();
+    });
+    const unsubOnboarding = api?.museAgent?.onOnboarding?.((p: any) => {
+      if (!live.current) return;
+      setNotice(p?.handled
+        ? 'Muse hiện bước chọn tên lần đầu — đã tự chọn tên để tiếp tục; cửa sổ sẽ tự ẩn khi vào màn hình chính.'
+        : 'Muse hiện bước chọn tên lần đầu nhưng chưa tự qua được — chọn một tên trong cửa sổ agent, cửa sổ sẽ tự ẩn sau khi đăng nhập xong.');
+    });
+    return () => { stop = true; unsub?.(); unsubAgent?.(); unsubManual?.(); unsubLoginReady?.(); unsubOnboarding?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
@@ -309,7 +353,7 @@ export default function AgentWorkspace() {
         history: [{ at: now, note: 'Anh giao chiến dịch trong chat' }]
       };
       updateMarketingRoom((r) => ({ ...r, tasks: [...r.tasks, task] }));
-      setNotice('Đã giao Trưởng phòng lập kế hoạch — việc sẽ chạy qua nhà cung cấp AI của tab AI Agent.');
+      setNotice('Đã giao Trưởng phòng lập kế hoạch — việc sẽ chạy qua tài khoản Muse cho agent, dự phòng bằng OpenAI.');
     } else {
       const task: MarketingTask = {
         id: `mkt-${Date.now()}-reply`,
@@ -342,13 +386,57 @@ export default function AgentWorkspace() {
       ...cur,
       agentMessages: [...(cur.agentMessages || []), {
         role: 'assistant' as const,
-        text: `Em đã lập kế hoạch theo mẫu nội bộ (chưa qua agent):\n${built.summary}\nAnh có thể giao lại cho Trưởng phòng khi nhà cung cấp AI sẵn sàng.`
+        text: `Em đã lập kế hoạch theo mẫu nội bộ (chưa qua agent):\n${built.summary}\nAnh có thể giao lại cho Trưởng phòng khi một trong hai nhà cung cấp chữ sẵn sàng.`
       }].slice(-100)
     }));
     addLog(`[Phòng Marketing] Đã lập kế hoạch theo mẫu: ${built.summary}`);
   }
 
   const voice = useAgentCall(api, (text) => sendManager(text, 'reply'), (state) => { if (live.current) setNotice(state); });
+
+  // --- Tài khoản Muse chạy agent (tách riêng với tài khoản Muse làm video) ---
+  async function addAgentAccount() {
+    const res = await api?.museAccounts?.add?.('Tài khoản agent');
+    if (!res?.ok || !res?.account?.id) {
+      setNotice(res?.error || 'Không thêm được tài khoản.');
+      return;
+    }
+    const set = await api?.museAgent?.setAccount?.(res.account.id);
+    if (!set?.ok) {
+      setNotice(set?.error || 'Không chỉ định được tài khoản cho agent.');
+      return;
+    }
+    await api?.museAgent?.ensure?.();
+    setNotice(`Đã thêm ${res.account.name} làm tài khoản Muse cho agent — đăng nhập trong cửa sổ vừa mở rồi giao lại việc.`);
+    void refreshCapabilities();
+  }
+
+  async function openAgentLogin() {
+    const res = await api?.museAgent?.ensure?.();
+    if (!res?.ok) setNotice(res?.error || 'Không mở được cửa sổ agent.');
+    void refreshCapabilities();
+  }
+
+  async function changeDesignation(id: string) {
+    const res = id
+      ? await api?.museAgent?.setAccount?.(id)
+      : await api?.museAgent?.clearAccount?.();
+    if (!res?.ok) {
+      setNotice(res?.error || 'Không đổi được tài khoản cho agent.');
+      return;
+    }
+    void refreshCapabilities();
+  }
+
+  async function changePref(v: AgentProviderPreference) {
+    await api?.store?.set?.('agent:providerPreference', v);
+    setProviderPref(v);
+    setNotice(v === 'auto'
+      ? 'Ưu tiên: tự động — thử Muse agent trước, OpenAI dự phòng.'
+      : v === 'muse'
+        ? 'Ưu tiên: chỉ dùng tài khoản Muse cho agent.'
+        : 'Ưu tiên: chỉ dùng khóa OpenAI.');
+  }
 
   // --- Thao tác trên việc đã chọn ---
   function retryTask(task: MarketingTask) {
@@ -386,6 +474,15 @@ export default function AgentWorkspace() {
 
   const missingCaps = capabilities.filter((c) => c.state === 'missing');
 
+  // Chấm trạng thái nhỏ trong khung chat: chỉ báo nhanh nhà cung cấp chữ,
+  // chi tiết nằm trong hộp thoại Cài đặt (nút ⚙ ở đầu khung chat).
+  const providerDotReady = agentProvider.ready;
+  const providerDotLabel = agentMuse.ready
+    ? 'Việc chữ sẵn sàng — tài khoản Muse cho agent đã đăng nhập.'
+    : agentProvider.ready
+      ? 'Việc chữ sẵn sàng qua OpenAI — tài khoản Muse cho agent chưa đăng nhập.'
+      : 'Chưa có nhà cung cấp chữ nào sẵn sàng — bấm ⚙ Cài đặt để xem.';
+
   return (
     <div className="agent-workspace">
       {/* ======================= TRÁI: Tiến độ + Bảng trực ======================= */}
@@ -397,6 +494,7 @@ export default function AgentWorkspace() {
             {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </div>
+        <button className="btn btn-ruby" style={{ width: '100%', marginTop: 8, justifyContent: 'center' }} onClick={() => setCampaignOpen(true)}>＋ Giao chiến dịch mới</button>
 
         {pendingAiAction && (
           <div className="card" style={{ borderColor: '#eab308', background: 'rgba(234, 179, 8, 0.08)' }}>
@@ -420,6 +518,9 @@ export default function AgentWorkspace() {
             <p style={{ margin: '4px 0 0', color: 'var(--muted)' }}>Việc cần chức năng này sẽ ở lại Sẵn sàng kèm lý do, không giả vờ đã chạy.</p>
           </div>
         )}
+        {capabilities.filter((c) => c.note).map((c) => (
+          <p key={c.key} className="mkt-muted" style={{ margin: '4px 0 0' }}>{c.note}</p>
+        ))}
 
         <div className="mkt-groups">
           {(Object.keys(groups) as Array<keyof typeof groups>).map((status) => (
@@ -612,53 +713,10 @@ export default function AgentWorkspace() {
       <section className="agent-pane agent-chat" aria-label="Chat Trưởng phòng">
         <div className="row agent-heading">
           <h2>Chat Trưởng phòng</h2>
+          <span role="status" aria-label={providerDotLabel} title={providerDotLabel} style={{ color: providerDotReady ? '#4ade80' : '#f87171', fontSize: 12, lineHeight: 1 }}>●</span>
+          <button className="btn" aria-label="Cài đặt nhà cung cấp chữ" title="Cài đặt nhà cung cấp chữ (tài khoản Muse cho agent + khóa OpenAI)" onClick={() => setSettingsOpen(true)}>⚙ Cài đặt</button>
           {!roomOpen && <button className="btn" onClick={() => setRoomOpen(true)}>Mở phòng làm việc</button>}
         </div>
-        <details>
-          <summary>Giao chiến dịch mới</summary>
-          <label>Tiêu đề chiến dịch <input className="input" value={campTitle} onChange={(e) => setCampTitle(e.target.value)} placeholder="VD: Ra mắt bộ nỉ PLN" /></label>
-          <label>Mục tiêu <input className="input" value={campGoal} onChange={(e) => setCampGoal(e.target.value)} placeholder="VD: 2 video review, mỗi video 6 cảnh" /></label>
-          <div>
-            <strong>Video trong chiến dịch:</strong>
-            {projects.map((p) => (
-              <label key={p.id} className="row" style={{ cursor: 'pointer' }}>
-                <input type="checkbox" checked={!!campProjects[p.id]} onChange={(e) => setCampProjects((prev) => ({ ...prev, [p.id]: e.target.checked }))} />
-                <span>{p.name} ({p.product?.title || 'chưa đặt tên sản phẩm'}) — {p.scriptCfg?.sceneCount || 6} cảnh, {p.scriptCfg?.aspectRatio || '9:16'}</span>
-              </label>
-            ))}
-          </div>
-          <div>
-            <strong>Kênh:</strong>
-            {['TikTok', 'Facebook', 'YouTube'].map((c) => (
-              <label key={c} className="row" style={{ cursor: 'pointer', display: 'inline-flex', marginRight: 12 }}>
-                <input type="checkbox" checked={!!campChannels[c]} onChange={(e) => setCampChannels((prev) => ({ ...prev, [c]: e.target.checked }))} />
-                <span>{c}</span>
-              </label>
-            ))}
-          </div>
-          <label className="row" style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={campUseSkill} onChange={(e) => setCampUseSkill(e.target.checked)} />
-            <span>Dùng skill video_production_master khi viết kịch bản</span>
-          </label>
-          <div className="row">
-            <button className="btn btn-ruby" disabled={busy} onClick={() => { void sendManager(`Giao chiến dịch "${campTitle.trim() || 'Chiến dịch mới'}" — mục tiêu: ${campGoal.trim() || '(chưa ghi)'}.`, 'plan'); }}>Giao chiến dịch cho Trưởng phòng</button>
-            <button className="btn" disabled={busy} onClick={planFromTemplate}>Lập kế hoạch theo mẫu</button>
-          </div>
-          <p className="mkt-muted">“Lập kế hoạch theo mẫu” dùng mẫu nội bộ có sẵn (ghi rõ nguồn mẫu), không qua nhà cung cấp AI — dùng khi chưa cấu hình khóa.</p>
-        </details>
-        <details><summary>Kết nối OpenAI (nhà cung cấp AI của tab — việc agent + gọi thoại chép lời)</summary>
-          <label>Mô hình <input className="input" aria-label="Mô hình" value={model} onChange={(event) => setModel(event.target.value)} /></label>
-          <input className="input" type="password" aria-label="Khóa OpenAI" placeholder="Khóa OpenAI" value={key} onChange={(event) => setKey(event.target.value)} />
-          <button className="btn" onClick={async () => {
-            const result = key.trim() ? await api.secret.set('ai.openai.apiKey', key.trim()) : { ok: true };
-            if (!result.ok) return setNotice(result.error || 'Không lưu được khóa.');
-            await api.store.set('agent:model', model.trim());
-            setKey('');
-            setNotice('Đã lưu cấu hình.');
-            void refreshCapabilities();
-          }}>Lưu cấu hình</button>
-          <p className="mkt-muted">Việc chữ của agent chạy qua khóa này. Ảnh/clip vẫn qua lane Muse làm video (tài khoản Muse riêng, không dùng cho agent).</p>
-        </details>
         <div className="agent-messages" aria-live="polite">{messages.map((message, index) => (
           <div className={message.role === 'user' ? 'agent-message agent-user' : 'agent-message'} key={index}>
             <strong>{message.role === 'user' ? 'Anh' : 'Trưởng phòng'}</strong><p>{message.text}</p>
@@ -682,6 +740,100 @@ export default function AgentWorkspace() {
           {(notice || busy) && <p role="status">{notice || 'Đang xử lý…'}</p>}
         </div>
       </section>
+
+      {/* Hộp thoại Cài đặt nhà cung cấp chữ — mở từ nút ⚙ ở đầu khung chat.
+          Khung chat chỉ giữ hội thoại + ô nhập; mọi cài đặt nằm ở đây. */}
+      {settingsOpen && (
+        <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
+          <div className="modal-card" role="dialog" aria-label="Cài đặt nhà cung cấp chữ" onClick={(e) => e.stopPropagation()} style={{ maxHeight: '88vh', overflow: 'auto' }}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <h2 style={{ margin: 0 }}>Cài đặt nhà cung cấp chữ</h2>
+              <button className="btn" onClick={() => setSettingsOpen(false)}>Đóng</button>
+            </div>
+            <h3>Tài khoản Muse chạy agent (việc chữ của agent)</h3>
+            <p>{agentMuse.ready
+              ? `Đang dùng: ${agentMuse.accountName || 'tài khoản Muse cho agent'} — sẵn sàng nhận việc chữ.`
+              : (agentMuse.reason || 'Chưa chọn tài khoản Muse cho agent.')}</p>
+            <div className="row" style={{ flexWrap: 'wrap' }}>
+              <button className="btn" onClick={() => { void addAgentAccount(); }}>Thêm tài khoản Muse cho agent</button>
+              <button className="btn" disabled={!agentMuse.designatedAccountId} onClick={() => { void openAgentLogin(); }}>Mở cửa sổ đăng nhập</button>
+            </div>
+            <label>Đổi tài khoản cho agent
+              <select className="input" aria-label="Tài khoản Muse cho agent" value={agentMuse.designatedAccountId || ''} onChange={(e) => { void changeDesignation(e.target.value); }}>
+                <option value="">— Chưa chọn —</option>
+                {museAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}{a.isAgentAccount ? ' (đang dùng cho agent)' : ''} — {a.status}{a.enabled ? '' : ' (tạm dừng)'}</option>
+                ))}
+              </select>
+            </label>
+            <div>
+              <strong>Ưu tiên nhà cung cấp chữ:</strong>
+              {([['auto', 'Tự động (Muse agent trước, OpenAI dự phòng)'], ['muse', 'Chỉ Muse agent'], ['openai', 'Chỉ OpenAI']] as const).map(([v, label]) => (
+                <label key={v} className="row" style={{ cursor: 'pointer' }}>
+                  <input type="radio" name="provider-pref" checked={providerPref === v} onChange={() => { void changePref(v); }} />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+            <p className="mkt-muted">Tài khoản này tách riêng với tài khoản Muse làm video — lane video không dùng nó để tạo ảnh/clip. Đăng nhập bằng tài khoản đã có trong app, không cần đường đăng nhập riêng.</p>
+            <h3>Kết nối OpenAI (dự phòng song song cho việc chữ — không bắt buộc)</h3>
+            <label>Mô hình <input className="input" aria-label="Mô hình" value={model} onChange={(event) => setModel(event.target.value)} /></label>
+            <input className="input" type="password" aria-label="Khóa OpenAI" placeholder="Khóa OpenAI" value={key} onChange={(event) => setKey(event.target.value)} />
+            <button className="btn" onClick={async () => {
+              const result = key.trim() ? await api.secret.set('ai.openai.apiKey', key.trim()) : { ok: true };
+              if (!result.ok) return setNotice(result.error || 'Không lưu được khóa.');
+              await api.store.set('agent:model', model.trim());
+              setKey('');
+              setNotice('Đã lưu cấu hình.');
+              void refreshCapabilities();
+            }}>Lưu cấu hình</button>
+            <p className="mkt-muted">Việc chữ của agent thử tài khoản Muse cho agent trước, tự động chuyển sang khóa này khi Muse không dùng được. Ảnh/clip vẫn qua lane Muse làm video (tài khoản Muse riêng, không dùng cho agent).</p>
+          </div>
+        </div>
+      )}
+
+      {/* Hộp thoại Giao chiến dịch mới — mở từ nút ở bảng Tiến độ bên trái.
+          Giao nhanh hơn: gõ yêu cầu vào ô nhập trong khung chat rồi bấm
+          "Giao chiến dịch" (không cần mở hộp thoại này). */}
+      {campaignOpen && (
+        <div className="modal-backdrop" onClick={() => setCampaignOpen(false)}>
+          <div className="modal-card" role="dialog" aria-label="Giao chiến dịch mới" onClick={(e) => e.stopPropagation()} style={{ maxHeight: '88vh', overflow: 'auto' }}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <h2 style={{ margin: 0 }}>Giao chiến dịch mới</h2>
+              <button className="btn" onClick={() => setCampaignOpen(false)}>Đóng</button>
+            </div>
+            <label>Tiêu đề chiến dịch <input className="input" value={campTitle} onChange={(e) => setCampTitle(e.target.value)} placeholder="VD: Ra mắt bộ nỉ PLN" /></label>
+            <label>Mục tiêu <input className="input" value={campGoal} onChange={(e) => setCampGoal(e.target.value)} placeholder="VD: 2 video review, mỗi video 6 cảnh" /></label>
+            <div>
+              <strong>Video trong chiến dịch:</strong>
+              {projects.map((p) => (
+                <label key={p.id} className="row" style={{ cursor: 'pointer' }}>
+                  <input type="checkbox" checked={!!campProjects[p.id]} onChange={(e) => setCampProjects((prev) => ({ ...prev, [p.id]: e.target.checked }))} />
+                  <span>{p.name} ({p.product?.title || 'chưa đặt tên sản phẩm'}) — {p.scriptCfg?.sceneCount || 6} cảnh, {p.scriptCfg?.aspectRatio || '9:16'}</span>
+                </label>
+              ))}
+            </div>
+            <div>
+              <strong>Kênh:</strong>
+              {['TikTok', 'Facebook', 'YouTube'].map((c) => (
+                <label key={c} className="row" style={{ cursor: 'pointer', display: 'inline-flex', marginRight: 12 }}>
+                  <input type="checkbox" checked={!!campChannels[c]} onChange={(e) => setCampChannels((prev) => ({ ...prev, [c]: e.target.checked }))} />
+                  <span>{c}</span>
+                </label>
+              ))}
+            </div>
+            <label className="row" style={{ cursor: 'pointer' }}>
+              <input type="checkbox" checked={campUseSkill} onChange={(e) => setCampUseSkill(e.target.checked)} />
+              <span>Dùng skill video_production_master khi viết kịch bản</span>
+            </label>
+            <div className="row">
+              <button className="btn btn-ruby" disabled={busy} onClick={() => { void sendManager(`Giao chiến dịch "${campTitle.trim() || 'Chiến dịch mới'}" — mục tiêu: ${campGoal.trim() || '(chưa ghi)'}.`, 'plan'); setCampaignOpen(false); }}>Giao chiến dịch cho Trưởng phòng</button>
+              <button className="btn" disabled={busy} onClick={() => { planFromTemplate(); setCampaignOpen(false); }}>Lập kế hoạch theo mẫu</button>
+            </div>
+            <p className="mkt-muted">“Lập kế hoạch theo mẫu” dùng mẫu nội bộ có sẵn (ghi rõ nguồn mẫu), không qua nhà cung cấp AI — dùng khi cả hai nhà cung cấp chữ đều chưa sẵn sàng.</p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
