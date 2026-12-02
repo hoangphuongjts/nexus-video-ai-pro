@@ -1,11 +1,11 @@
 import type { CharacterRef, ProjectData, QuickJob, SceneItem } from '../../core/AppContext';
-import { resolveCastIds } from '../../../shared/projectState';
+import { markUnacknowledgedQuickJobs, resolveCastIds } from '../../../shared/projectState';
 
 type UpdateProject = (id: string, update: (project: ProjectData) => ProjectData) => void;
 type Kind = 'image' | 'video';
 const submitting = new Set<string>();
 
-type MuseApi = { museEnqueueBatch: (jobs: unknown[]) => Promise<{ ok: boolean; queuedCount: number }> };
+type MuseApi = { museEnqueueBatch: (jobs: unknown[]) => Promise<{ ok: boolean; queuedCount: number; acknowledgedJobIds?: string[] }> };
 
 export async function queueMuseScenes(
   api: MuseApi,
@@ -34,7 +34,11 @@ export async function queueMuseScenes(
     // thấy ảnh.
     const lockedCast = cast.filter((character) => character.faceLocked);
     const hasFaceRefs = cast.some((character) => (character.faceImages || []).length > 0);
-    const hasProductRefs = scene.hasProduct && (project.product.lockedImages || []).length > 0;
+    const quickProduct = scene.quickProductTitle && project.quickProducts?.find((item) => item.title.trim() === scene.quickProductTitle);
+    const lockedProductImages = !scene.hasProduct ? []
+      : quickProduct ? quickProduct.selectedImages
+      : !scene.quickProductTitle || scene.quickProductTitle === project.product.title?.trim() ? project.product.lockedImages || [] : [];
+    const hasProductRefs = lockedProductImages.length > 0;
     const imageDirective = kind === 'image'
       ? 'TẠO NGAY một ảnh duy nhất theo mô tả bên dưới. Chỉ trả về ảnh — không mô tả bằng chữ, không giải thích, không hỏi lại.'
       : '';
@@ -57,7 +61,7 @@ export async function queueMuseScenes(
       referenceImageUrl: kind === 'video' && scene.imageApproved ? scene.imageUrl : undefined,
       referenceImageMediaId: kind === 'video' && scene.imageApproved ? scene.imageMediaId : undefined,
       lockedCharacters: cast,
-      lockedProductImages: scene.hasProduct ? project.product.lockedImages : [],
+      lockedProductImages,
       backgroundRef: project.bgMode === 'reference' ? { image: project.bgImage, mediaId: project.bgMediaId } : undefined
     };
   });
@@ -68,16 +72,21 @@ export async function queueMuseScenes(
     status: 'queued', progress: 0, eta: '', stepText: 'Chờ tài khoản Muse'
   }));
   payloads.forEach((item) => submitting.add(keyFor(item.sceneId)));
+  let acknowledgedIds: string[] = [];
   try {
     update(project.id, (current) => ({ ...current, quickJobs: [...current.quickJobs, ...jobs] }));
     const result = await api.museEnqueueBatch(payloads);
-    if (!result.ok || result.queuedCount !== jobs.length) throw new Error('Một hoặc nhiều cảnh chưa được xếp hàng.');
-    return { count: result.queuedCount, jobIds: jobs.map((j) => j.id) };
+    if (result.ok) {
+      const received = new Set(result.acknowledgedJobIds ?? (result.queuedCount === jobs.length ? jobs.map((job) => job.id) : []));
+      acknowledgedIds = jobs.filter((job) => received.has(job.id)).map((job) => job.id);
+    }
+    if (acknowledgedIds.length !== jobs.length) {
+      throw new Error(`Muse xác nhận ${acknowledgedIds.length}/${jobs.length} việc tạo cảnh. Kiểm tra các việc cần thử lại.`);
+    }
+    return { count: acknowledgedIds.length, jobIds: acknowledgedIds };
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Không kết nối được hàng đợi Muse.';
     update(project.id, (current) => ({
-      ...current, quickJobs: current.quickJobs.map((job) => jobs.some((item) => item.id === job.id) && job.status === 'queued'
-        ? { ...job, status: 'failed', error: message, stepText: message } : job)
+      ...current, quickJobs: markUnacknowledgedQuickJobs(current.quickJobs, jobs, acknowledgedIds)
     }));
     throw error;
   } finally {

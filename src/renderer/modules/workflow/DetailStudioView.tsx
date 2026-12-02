@@ -96,9 +96,14 @@ export default function DetailStudioView() {
   const [isNarrow, setIsNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1240);
 
   // Unified mode inputs (Quick & Clone)
-  const [quickProductsText, setQuickProductsText] = useState('Áo thun Cotton\nKem chống nắng SPF50');
-  const [quickVariants, setQuickVariants] = useState(2);
-  const [quickSelectedItem, setQuickSelectedItem] = useState('');
+  const quickDraft = activeProject.quickDraft || {
+    productLines: (activeProject.quickProducts || []).map((item) => item.title).filter(Boolean).join('\n'),
+    variants: 2
+  };
+  const quickTitles = [...new Set(quickDraft.productLines.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))];
+  const patchQuickDraft = (patch: Partial<typeof quickDraft>) => updateProjectById(activeProject.id, (project) => ({
+    ...project, quickDraft: { ...(project.quickDraft || quickDraft), ...patch }
+  }));
   const sampleVideo = activeProject.cloneSampleVideo;
   const sampleMediaId = sampleVideo?.mediaId;
   const sampleInspection = sampleVideo?.inspection;
@@ -399,26 +404,56 @@ export default function DetailStudioView() {
     }
   };
 
+  const setQuickProductImages = (title: string, images: string[]) => {
+    const id = crypto.randomUUID();
+    updateProjectById(activeProject.id, (project) => {
+      const products = project.quickProducts || [];
+      const existing = products.find((item) => item.title.trim() === title);
+      const entry = existing || { id, title, url: '', price: '', description: '', note: '', images: [], selectedImages: [] };
+      const selectedImages = images.length ? [...entry.selectedImages, ...images].slice(0, 5) : [];
+      const updated = { ...entry, images: [...new Set([...entry.images, ...images])], selectedImages };
+      return {
+        ...project, quickProducts: existing ? products.map((item) => item.id === entry.id ? updated : item) : [...products, updated]
+      };
+    });
+  };
+
+  const loadQuickProductImages = async (title: string, files: File[]) => {
+    const selected = files.filter((file) => file.type.startsWith('image/') && file.size > 0 && file.size <= 3 * 1024 * 1024).slice(0, 5);
+    if (!selected.length) return addLog('Chọn ảnh hợp lệ, tối đa 3 MB mỗi ảnh.', 'warning');
+    try {
+      const images = await Promise.all(selected.map((file) => new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      })));
+      setQuickProductImages(title, images);
+    } catch {
+      addLog('Không đọc được ảnh tham chiếu sản phẩm.', 'error');
+    }
+  };
+
   const handleQuickGenerateDraft = () => {
-    const items = quickProductsText
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const items = quickTitles;
     if (items.length === 0) {
       addLog('Vui lòng nhập ít nhất 1 sản phẩm ở chế độ Làm nhanh.', 'warning');
       return;
     }
-    const variants = Math.max(1, Math.min(5, quickVariants || 1));
+    if (scenes.length && !window.confirm('Thay toàn bộ cảnh hiện tại bằng bản nháp Làm nhanh?')) return;
+    const variants = Math.max(1, Math.min(5, Math.floor(quickDraft.variants) || 1));
     const list: SceneItem[] = [];
     let idx = 1;
     for (const prod of items) {
       for (let v = 1; v <= variants; v++) {
         const label = variants > 1 ? `${prod} (Biến thể ${v})` : prod;
         list.push({
-          id: `quick-${Date.now()}-${idx}`,
+          id: crypto.randomUUID(),
           index: idx++,
+          quickProductTitle: prod,
+          quickVariantIndex: v,
           visualPrompt: `Làm nhanh: ${label}. ${scriptCfg.visualStyle}, ${scriptCfg.aspectRatio}. ${scriptCfg.generalIdea || ''}`,
-          dialogue: scriptCfg.hasDialogue ? `Giới thiệu nhanh ${label} — chất lượng nổi bật!` : '',
+          dialogue: scriptCfg.hasDialogue ? `Hôm nay mình giới thiệu ${prod}.` : '',
           hasProduct: true,
           muteOnMerge: false,
           imageApproved: false,
@@ -426,21 +461,24 @@ export default function DetailStudioView() {
         });
       }
     }
-    setProduct((p) => ({ ...p, title: items[0] }));
-    setQuickSelectedItem(items[0]);
-    setScenes(list);
-    setStudioView('scenes');
-    setStudioStep('step1');
+    updateProjectById(activeProject.id, (project) => ({
+      ...project, scenes: list, studioView: 'scenes', studioStep: 'step1'
+    }));
+    setSelectedSceneId(list[0].id);
     addLog(`[Làm nhanh] Đã tạo ${list.length} cảnh (${items.length} SP × ${variants} biến thể).`);
   };
 
   const handleQuickEnqueueAll = async () => {
     if (scenes.length === 0) return;
-    if (scenes.some((scene) => !scene.imageApproved || (!scene.imageUrl && !scene.imageMediaId))) {
+    if (scenes.some((scene) => !scene.imageUrl && !scene.imageMediaId)) {
       await handleGenerateAllImages();
       return;
     }
-    await enqueueScenes(scenes, 'video');
+    if (scenes.some((scene) => !scene.imageApproved)) {
+      addLog('Hãy duyệt ảnh của từng cảnh trước khi tạo clip.', 'warning');
+      return;
+    }
+    await handleGenerateAllVideos();
   };
 
   const enqueueCloneVideos = async (retry?: QuickJob) => {
@@ -592,26 +630,20 @@ export default function DetailStudioView() {
   const handleSendToMuse = (scene: SceneItem, kind: 'image' | 'video') => enqueueScenes([scene], kind);
 
   const handleGenerateAllImages = async () => {
-    const targets = scenes.filter((s) => !s.imageApproved);
-    if (!targets.length) {
-      setStudioStep('step2');
-      return addLog('Tất cả cảnh đã có ảnh duyệt.', 'info');
-    }
+    const targets = scenes.filter((scene) => !scene.imageUrl && !scene.imageMediaId);
+    updateProjectById(activeProject.id, (project) => ({ ...project, studioView: 'scenes', studioStep: 'step2' }));
+    if (!targets.length) return addLog('Các cảnh đã có ảnh. Kiểm tra và duyệt ảnh trước khi tạo clip.', 'info');
     await enqueueScenes(targets, 'image');
-    setStudioView('scenes');
-    setStudioStep('step2');
 
   };
 
   const handleGenerateAllVideos = async () => {
-    const targets = scenes.filter((s) => !s.videoWorkName);
-    if (!targets.length) {
-      setStudioStep('step3');
-      return addLog('Tất cả cảnh đã có clip video.', 'info');
-    }
-    await enqueueScenes(targets, 'video');
-    setStudioView('scenes');
-    setStudioStep('step3');
+    const pending = scenes.filter((scene) => !scene.videoWorkName);
+    const targets = pending.filter((scene) => scene.imageApproved && (scene.imageUrl || scene.imageMediaId));
+    updateProjectById(activeProject.id, (project) => ({ ...project, studioView: 'scenes', studioStep: 'step3' }));
+    if (!pending.length) return addLog('Tất cả cảnh đã có clip.', 'info');
+    if (targets.length < pending.length) addLog('Cảnh thiếu ảnh đã duyệt chưa được gửi tạo clip.', 'warning');
+    if (targets.length) await enqueueScenes(targets, 'video');
 
   };
 
@@ -699,8 +731,8 @@ export default function DetailStudioView() {
               <textarea
                 className="textarea"
                 style={{ minHeight: 58, fontSize: 12, marginBottom: 6 }}
-                value={quickProductsText}
-                onChange={(e) => setQuickProductsText(e.target.value)}
+                value={quickDraft.productLines}
+                onChange={(e) => patchQuickDraft({ productLines: e.target.value })}
               />
               <div className="row" style={{ marginBottom: 6 }}>
                 <span style={{ fontSize: 11.5 }}>Số biến thể/SP:</span>
@@ -710,32 +742,43 @@ export default function DetailStudioView() {
                   max={5}
                   className="input"
                   style={{ width: 64 }}
-                  value={quickVariants}
-                  onChange={(e) => setQuickVariants(Number(e.target.value) || 1)}
+                  value={quickDraft.variants}
+                  onChange={(e) => patchQuickDraft({ variants: Math.max(1, Math.min(5, Math.floor(Number(e.target.value)) || 1)) })}
                 />
                 <select
                   className="select"
                   style={{ flex: 1, fontSize: 11.5 }}
-                  value={quickSelectedItem}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setQuickSelectedItem(val);
-                    const match = scenes.find((s) => s.visualPrompt.includes(val));
-                    if (match) setSelectedSceneId(match.id);
-                  }}
+                  aria-label="Chọn biến thể Làm nhanh"
+                  value={scenes.some((scene) => scene.id === selectedSceneId) ? selectedSceneId : ''}
+                  onChange={(e) => setSelectedSceneId(e.target.value)}
                 >
-                  <option value="">Chọn SP/biến thể...</option>
-                  {quickProductsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).map((p) => (
-                    <option key={p} value={p}>{p}</option>
+                  <option value="">Chọn sản phẩm và biến thể</option>
+                  {scenes.filter((scene) => scene.quickProductTitle).map((scene) => (
+                    <option key={scene.id} value={scene.id}>{scene.quickProductTitle} · Biến thể {scene.quickVariantIndex}</option>
                   ))}
                 </select>
               </div>
+              {quickTitles.map((title) => {
+                const imageCount = activeProject.quickProducts.find((item) => item.title.trim() === title)?.selectedImages.length || 0;
+                return <div className="row" key={title} style={{ gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
+                  <span style={{ flex: 1, minWidth: 80 }}>{title} · {imageCount}/5 ảnh</span>
+                  <label className="btn" aria-label={'Thêm ảnh cho ' + title}>
+                    Thêm ảnh
+                    <input type="file" hidden multiple accept="image/*" disabled={imageCount >= 5} onChange={(event) => {
+                      const files = Array.from(event.target.files || []);
+                      event.target.value = '';
+                      if (files.length) void loadQuickProductImages(title, files.slice(0, 5 - imageCount));
+                    }} />
+                  </label>
+                  {imageCount > 0 && <button className="btn" onClick={() => setQuickProductImages(title, [])}>Bỏ ảnh</button>}
+                </div>;
+              })}
               <div className="row" style={{ gap: 6 }}>
                 <button className="btn btn-yellow" style={{ flex: 1, fontSize: 11.5 }} onClick={handleQuickGenerateDraft}>
                   Tạo bản nháp nhanh
                 </button>
                 <button className="btn btn-primary" style={{ flex: 1, fontSize: 11.5 }} disabled={scenes.length === 0} onClick={handleQuickEnqueueAll}>
-                  Đẩy lô vào hàng đợi
+                  {scenes.some((scene) => !scene.imageUrl && !scene.imageMediaId) ? 'Xếp hàng tạo ảnh' : scenes.some((scene) => !scene.imageApproved) ? 'Kiểm tra ảnh chờ duyệt' : 'Xếp hàng tạo clip'}
                 </button>
               </div>
             </div>
@@ -1654,6 +1697,7 @@ export default function DetailStudioView() {
               </span>
               {activeProject.quickJobs.filter((job) =>
                 (job.status === 'running' && job.runId && job.laneId) ||
+                (job.sceneId && ['queued', 'failed', 'interrupted'].includes(job.status)) ||
                 (activeProject.mode === 'clone' && job.productId && job.kind === 'video' && ['queued', 'failed', 'interrupted', 'done'].includes(job.status))
               ).map((job) => (
                 <div className="row" key={job.id}>
@@ -1662,6 +1706,11 @@ export default function DetailStudioView() {
                     <button className="btn" disabled={cloneSending || !cloneProducts.some((item) => item.id === job.productId && canQueueCloneProduct(item))}
                       onClick={() => void enqueueCloneVideos(job)}>Thử lại</button>
                   )}
+                  {job.sceneId && job.kind && ['failed', 'interrupted'].includes(job.status) && (() => {
+                    const scene = scenes.find((item) => item.id === job.sceneId);
+                    const kind = job.kind;
+                    return scene && <button className="btn" onClick={() => void enqueueScenes([scene], kind)}>Thử tạo lại</button>;
+                  })()}
                   <MuseJobActions job={job} imageMediaId={job.kind === 'video' ? scenes.find((scene) => scene.id === job.sceneId)?.imageMediaId : undefined} />
                 </div>
               ))}

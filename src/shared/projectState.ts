@@ -35,6 +35,8 @@ export interface ProjectSceneLike {
   visualPrompt: string;
   dialogue: string;
   durationSec?: number;
+  quickProductTitle?: string;
+  quickVariantIndex?: number;
   characterIds?: string[];
   dialogueLines?: SceneDialogueLine[];
   hasProduct: boolean;

@@ -1745,6 +1745,32 @@ test('17. Dàn nhân vật không giới hạn: resolveCastIds (legacy 2 slot ->
     const onePayload = captured[captured.length - 1];
     assert.deepEqual(onePayload.lockedCharacters.map((c) => c.id), ['c3']);
 
+    const batch = [
+      { id: 'quick-a', index: 3, quickProductTitle: 'Sản phẩm A', quickVariantIndex: 1, visualPrompt: 'Cảnh A', hasProduct: true },
+      { id: 'quick-b', index: 4, quickProductTitle: 'Sản phẩm B', quickVariantIndex: 2, visualPrompt: 'Cảnh B', hasProduct: true },
+      { id: 'quick-c', index: 5, quickProductTitle: 'Sản phẩm C', quickVariantIndex: 1, visualPrompt: 'Cảnh C', hasProduct: true }
+    ];
+    project = {
+      ...project, product: { title: 'Sản phẩm A', lockedImages: ['project-a-image'] },
+      quickProducts: [{ title: 'Sản phẩm B', selectedImages: ['product-b-image'] }]
+    };
+    const partialApi = { museEnqueueBatch: async (payloads) => {
+      assert.deepEqual(payloads.map((payload) => payload.lockedProductImages), [['project-a-image'], ['product-b-image'], []]);
+      return { ok: true, queuedCount: 2, acknowledgedJobIds: [payloads[0].jobId, payloads[1].jobId] };
+    } };
+    await assert.rejects(queueMuseScenes(partialApi, project, characters, batch, 'image', update), /2\/3/);
+    assert.deepEqual(project.quickJobs.slice(-3).map((job) => job.status), ['queued', 'queued', 'failed']);
+    const restored = require(psOut).restoreProjectsState([
+      { ...project, mode: 'quick', quickDraft: { productLines: 'Sản phẩm A\nSản phẩm B', variants: 2 }, scenes: batch },
+      { ...project, id: 'other-quick', mode: 'quick', quickDraft: { productLines: 'Sản phẩm Z', variants: 3 }, scenes: [] }
+    ], 'other-quick');
+    assert.deepEqual(restored.projects.map((entry) => entry.quickDraft), [
+      { productLines: 'Sản phẩm A\nSản phẩm B', variants: 2 }, { productLines: 'Sản phẩm Z', variants: 3 }
+    ]);
+    assert.deepEqual(restored.projects[0].scenes.map((scene) => [scene.quickProductTitle, scene.quickVariantIndex]), [
+      ['Sản phẩm A', 1], ['Sản phẩm B', 2], ['Sản phẩm C', 1]
+    ]);
+
     // CloneIdea: payload clone mang đủ 3 nhân vật đã chọn
     const nClone = await queueCloneProducts(
       api,

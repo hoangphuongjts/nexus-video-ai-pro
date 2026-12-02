@@ -63,6 +63,8 @@ export interface SceneItem {
   visualPrompt: string;
   dialogue: string;
   durationSec?: number;
+  quickProductTitle?: string;
+  quickVariantIndex?: number;
   characterIds?: string[];
   dialogueLines?: SceneDialogueLine[];
   hasProduct: boolean;
@@ -223,6 +225,7 @@ export interface ProjectData {
   scenes: SceneItem[];
   capturedClips: CapturedProjectClip[];
   quickProducts: QuickProduct[];
+  quickDraft?: { productLines: string; variants: number };
   quickJobs: QuickJob[];
   cloneSampleVideo: {
     name: string;
