@@ -49,7 +49,7 @@ function scanForActionJson() {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed.action === 'string') {
         sentActions.add(raw);
-        ipcRenderer.send('ai:actionDetected', { ...parsed, requestId: activeRequestId || parsed.requestId });
+        ipcRenderer.send('ai:actionDetected', parsed);
       }
     } catch {
       // Ignore incomplete streaming JSON

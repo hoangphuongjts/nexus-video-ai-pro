@@ -365,6 +365,8 @@ export default function DetailStudioView() {
       }
       setPendingAiAction({
         ...parsed,
+        marketingTaskId: undefined,
+        agentWorkId: undefined,
         lockedProjectId: activeProject.id,
         projectId: activeProject.id,
         targetProjectId: activeProject.id
@@ -1537,7 +1539,7 @@ export default function DetailStudioView() {
                       Xem trước ({pendingAiAction.action}) — Đích: {pendingAiAction.targetProjectId || activeProject.id}
                     </div>
                     <div className="row">
-                      <button className="btn btn-yellow" style={{ fontSize: 11 }} onClick={confirmAiAction}>Xác nhận</button>
+                      <button className="btn btn-yellow" style={{ fontSize: 11 }} onClick={() => confirmAiAction()}>Xác nhận</button>
                       <button className="btn" style={{ fontSize: 11 }} onClick={() => setPendingAiAction(null)}>Hủy</button>
                     </div>
                   </div>
@@ -1555,7 +1557,7 @@ export default function DetailStudioView() {
                   onClick={() => {
                     try {
                       const data = JSON.parse(studioAiJson);
-                      setPendingAiAction({ ...data, projectId: activeProject.id, targetProjectId: activeProject.id });
+                      setPendingAiAction({ ...data, lockedProjectId: activeProject.id, marketingTaskId: undefined, agentWorkId: undefined });
                     } catch (err: any) {
                       addLog(`JSON lỗi: ${err.message}`, 'error');
                     }

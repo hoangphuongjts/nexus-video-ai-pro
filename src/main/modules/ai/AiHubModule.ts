@@ -83,7 +83,7 @@ export class AiHubModule implements AppModule {
   private secrets?: SecretStore;
   private windows = new Map<AiProviderId, BrowserWindow>();
   private lastTaskByWebContents = new Map<number, { projectId?: string; jobId?: string; requestId?: string; provider?: AiProviderId }>();
-  private requestsById = new Map<string, { requestId: string; projectId?: string; jobId?: string; provider: AiProviderId; createdAt: number; canceled?: boolean }>();
+  private requestsById = new Map<string, { requestId: string; projectId?: string; jobId?: string; provider: AiProviderId; webContentsId?: number; createdAt: number; canceled?: boolean }>();
 
   init(container: Container): void {
     this.store = container.resolve<ConfigStore>('store');
@@ -146,7 +146,7 @@ export class AiHubModule implements AppModule {
       }
       const reqId = typeof actionObj.requestId === 'string' ? actionObj.requestId : undefined;
       const reqCtx = reqId ? this.requestsById.get(reqId) : undefined;
-      if (reqCtx?.canceled) return;
+      if (!reqCtx?.projectId || reqCtx.canceled || reqCtx.webContentsId !== event.sender.id) return;
 
       if (actionObj.action === 'create_scenes') {
         if (!Array.isArray(actionObj.scenes) || actionObj.scenes.length === 0 || actionObj.scenes.length > 20) {
@@ -161,16 +161,20 @@ export class AiHubModule implements AppModule {
           hasProduct: s?.hasProduct !== false
         }));
       }
-      const ctx = this.lastTaskByWebContents.get(event.sender.id) || {};
-      const lockedProjectId = reqCtx?.projectId || ctx.projectId || actionObj?.projectId;
+      const lockedProjectId = reqCtx.projectId;
+      const fields = actionObj.action === 'create_scenes' ? { scenes: actionObj.scenes, aspectRatio: actionObj.aspectRatio }
+        : actionObj.action === 'set_aspect_ratio' ? { aspectRatio: actionObj.aspectRatio }
+        : actionObj.action === 'goto_step' ? { step: actionObj.step }
+        : { title: actionObj.title, price: actionObj.price, description: actionObj.description };
       this.bus.emit('renderer:send', {
         channel: 'ai:action',
         payload: {
-          ...actionObj,
-          requestId: reqId || ctx.requestId,
+          ...fields,
+          action: actionObj.action,
+          requestId: reqCtx.requestId,
           lockedProjectId,
           projectId: lockedProjectId,
-          jobId: reqCtx?.jobId || ctx.jobId || actionObj?.jobId
+          jobId: reqCtx.jobId
         }
       });
     });
@@ -333,6 +337,8 @@ export class AiHubModule implements AppModule {
     });
 
     const win = await this._ensureWindow(opts.provider);
+    const request = this.requestsById.get(requestId);
+    if (request) request.webContentsId = win.webContents.id;
     win.show();
     win.focus();
     this.lastTaskByWebContents.set(win.webContents.id, {
@@ -353,6 +359,8 @@ export class AiHubModule implements AppModule {
       }
     }
 
+    // Mã ngẫu nhiên của yêu cầu giúp nhận lại đúng đề xuất khi nhiều dự án dùng chung cửa sổ AI.
+    finalPrompt += '\n\nNếu trả một lệnh JSON để áp dụng trong Nexus, thêm trường requestId với giá trị ' + JSON.stringify(requestId) + ' vào đối tượng JSON.';
     win.webContents.send('ai:sendPrompt', { prompt: finalPrompt, requestId });
     return { ok: true, provider: opts.provider, requestId, promptLength: finalPrompt.length };
   }

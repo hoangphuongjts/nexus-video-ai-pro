@@ -1,6 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   applyAiActionToProjects,
+  enqueueAiProposal,
+  sceneProposalRevision,
+  type PendingAiProposal,
   applyCapturedClipToProjects,
   applyCapturedImageToProjects,
   applyQuickJobStatusToProjects,
@@ -11,7 +14,7 @@ import {
   type CapturedProjectClip
 } from '../../shared/projectState';
 import type { MarketingRoomState } from '../../shared/marketingRoom';
-import { completeTask, createEmptyRoom, mergeRooms, normalizeRoom, reconcileRoomOnRestart } from '../../shared/marketingRoom';
+import { completeTask, failTask, createEmptyRoom, mergeRooms, normalizeRoom, reconcileRoomOnRestart } from '../../shared/marketingRoom';
 import { applyMuseJobStatusToRooms } from '../modules/ai/marketingExecutor';
 import { queueMuseScenes } from '../modules/workflow/museSceneJobs';
 import { nextStudioAutoStep, type StudioAutoRun } from '../modules/workflow/studioAutoCreate';
@@ -209,6 +212,7 @@ export interface ProjectData {
   studioStep?: 'step1' | 'step2' | 'step3' | 'step4';
   studioView?: 'scenes' | 'merge';
   studioAutoRun?: StudioAutoRun;
+  pendingAiProposals?: PendingAiProposal[];
   commonStylePrompt?: string;
   agentMessages?: Array<{ role: 'user' | 'assistant'; text: string }>;
   agentWork?: { id: string; brief: string; proposal?: unknown; baseline?: string; error?: string; sceneIds?: string[]; output?: string };
@@ -388,7 +392,8 @@ interface AppContextValue {
 
   pendingAiAction: any;
   setPendingAiAction: (cmd: any) => void;
-  confirmAiAction: () => void;
+  confirmAiAction: (marketingTaskId?: string) => void;
+  discardMarketingAiAction: (projectId: string, taskId: string) => void;
 
   completedVideos: CompletedVideoItem[];
   addCompletedVideo: (item: CompletedVideoItem) => void;
@@ -589,13 +594,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [activeProjectId, updateProjectById]
   );
 
-  const [pendingAiAction, setPendingAiAction] = useState<any>(null);
   const [unassignedClips, setUnassignedClips] = useState<UnassignedClip[]>([]);
   const [unassignedImages, setUnassignedImages] = useState<UnassignedImage[]>([]);
   const activeProjectIdRef = useRef(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0];
+  const pendingAiAction = activeProject.pendingAiProposals?.[0]?.command || null;
+  const setPendingAiAction = useCallback((cmd: any) => {
+    const projectId = cmd?.lockedProjectId || cmd?.targetProjectId || cmd?.projectId || activeProjectIdRef.current;
+    const target = projectsRef.current.find((project) => project.id === projectId);
+    if (!target || (cmd && typeof cmd.action !== 'string')) return;
+    const dismissed = cmd ? undefined : target.pendingAiProposals?.[0];
+    if (!cmd && !dismissed) return;
+    const proposal = cmd && {
+      id: crypto.randomUUID(),
+      sceneRevision: cmd.action === 'create_scenes' ? sceneProposalRevision(target.scenes) : undefined,
+      command: { ...cmd, lockedProjectId: projectId, targetProjectId: projectId, projectId }
+    };
+    updateProjectById(projectId, (project) => ({
+      ...project,
+      pendingAiProposals: proposal
+        ? enqueueAiProposal(project.pendingAiProposals, proposal)
+        : (project.pendingAiProposals || []).filter((item) => item.id !== dismissed?.id)
+    }));
+    const taskId = dismissed?.command.marketingTaskId;
+    if (taskId) updateMarketingRoom((room) => failTask(room, taskId, 'Người dùng đã hủy đề xuất kịch bản.'));
+  }, [updateProjectById, updateMarketingRoom]);
+
+  const discardMarketingAiAction = (projectId: string, taskId: string) => updateProjectById(projectId, (project) => ({
+    ...project, pendingAiProposals: (project.pendingAiProposals || []).filter(({ command }) => command.marketingTaskId !== taskId)
+  }));
+
   const studioStep = activeProject.studioStep || 'step1';
   const studioView = activeProject.studioView || 'scenes';
   const setStudioStep = useCallback(
@@ -728,7 +758,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     const u5 = api.ai?.onAction?.((cmd: any) => {
       if (!cmd || typeof cmd.action !== 'string') return;
-      const lockedTarget = cmd.lockedProjectId || cmd.projectId || activeProjectIdRef.current;
+      const lockedTarget = cmd.lockedProjectId;
+      if (!lockedTarget || !projectsRef.current.some((project) => project.id === lockedTarget)) return;
       setPendingAiAction({ ...cmd, lockedProjectId: lockedTarget, targetProjectId: lockedTarget });
       addLog(`[AI Hub] Nhận lệnh đề xuất "${cmd.action}" cho dự án ${lockedTarget} (chờ xem trước & xác nhận).`);
     });
@@ -774,7 +805,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       u7?.();
       u7b?.();
     };
-  }, [addLog, persistProjects]);
+  }, [addLog, persistProjects, persistMarketingRoom, setPendingAiAction]);
 
   const navigateToStep = useCallback(
     (step: string, targetProjectId?: string): { ok: boolean; reason?: string } => {
@@ -802,17 +833,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [addLog, updateProjectById]
   );
 
-  const confirmAiAction = () => {
-    const cmd = pendingAiAction;
-    if (!cmd) return;
+  const confirmAiAction = (marketingTaskId?: string) => {
     const fallbackId = activeProjectIdRef.current;
-    const res = applyAiActionToProjects<ProjectData>(projectsRef.current, fallbackId, cmd) as ReturnType<
+    const marketingTask = marketingTaskId && marketingRoomRef.current.tasks.find((task) => task.id === marketingTaskId);
+    if (marketingTaskId && (!marketingTask || marketingTask.status !== 'waiting_approval')) return;
+    const target = projectsRef.current.find((project) => project.id === (marketingTask ? marketingTask.projectId : fallbackId));
+    const proposal = marketingTaskId
+      ? target?.pendingAiProposals?.find(({ command }) => command.marketingTaskId === marketingTaskId)
+      : target?.pendingAiProposals?.[0];
+    if (!proposal || !target) return;
+    const cmd = proposal.command;
+    if (cmd.marketingTaskId && !marketingRoomRef.current.tasks.some((task) =>
+      task.id === cmd.marketingTaskId && task.projectId === target.id && task.status === 'waiting_approval'
+    )) {
+      discardMarketingAiAction(target.id, cmd.marketingTaskId);
+      addLog('Đề xuất kịch bản không còn chờ duyệt.', 'warning');
+      return;
+    }
+    const discardProposal = () => {
+      updateProjectById(target.id, (project) => ({
+        ...project, pendingAiProposals: (project.pendingAiProposals || []).filter((item) => item.id !== proposal.id)
+      }));
+      if (cmd.marketingTaskId) updateMarketingRoom((room) => failTask(room, cmd.marketingTaskId, 'Đề xuất kịch bản không áp dụng được.'));
+    };
+    if (proposal.sceneRevision && proposal.sceneRevision !== sceneProposalRevision(target.scenes)) {
+      addLog('Các cảnh đã thay đổi sau khi nhận đề xuất AI. Hãy tạo đề xuất mới.', 'warning');
+      discardProposal();
+      return;
+    }
+    const res = applyAiActionToProjects<ProjectData>(projectsRef.current, fallbackId, { ...cmd, lockedProjectId: target.id }) as ReturnType<
       typeof applyAiActionToProjects<ProjectData>
     > & { studioView?: 'scenes' | 'merge'; studioStep?: 'step1' | 'step2' | 'step3' | 'step4' };
 
     if (!res.applied) {
       addLog(`[AI Hub] Lệnh "${cmd.action}" bị từ chối: ${res.reason || 'không hợp lệ'}`, 'warning');
-      setPendingAiAction(null);
+      discardProposal();
       return;
     }
 
@@ -835,7 +890,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (before?.agentWork?.id !== cmd.agentWorkId ||
         (before.agentWork?.baseline !== undefined && before.agentWork.baseline !== JSON.stringify(before.scenes))) {
         addLog('Cảnh trong dự án đã thay đổi sau khi lập kịch bản. Hãy tạo đề xuất mới.', 'warning');
-        setPendingAiAction(null);
+        discardProposal();
         return;
       }
       nextProjects = nextProjects.map((p) => p.id === targetId && p.agentWork
@@ -847,7 +902,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (cmd.action === 'create_scenes' && cmd.marketingTaskId) {
       const task = marketingRoomRef.current.tasks.find((t) => t.id === cmd.marketingTaskId);
       if (task && task.status === 'waiting_approval') {
-        const project = projectsRef.current.find((p) => p.id === targetId);
+        const project = nextProjects.find((p) => p.id === targetId);
         updateMarketingRoom((r) => completeTask(r, task.id, {
           type: 'scenes',
           text: `Kịch bản đã duyệt — ${project?.scenes.length || 0} cảnh vào Studio.`,
@@ -857,6 +912,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    nextProjects = nextProjects.map((project) => project.id === target.id ? {
+      ...project, pendingAiProposals: (project.pendingAiProposals || []).filter((item) => item.id !== proposal.id)
+    } : project);
     if (nextProjects !== projectsRef.current) {
       setProjects(nextProjects);
       persistProjects(nextProjects);
@@ -871,7 +929,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (res.gotoStep) setActiveTab(res.gotoStep);
     }
     addLog(`[AI Hub] Đã áp dụng lệnh "${cmd.action}" vào dự án ${targetId}.`);
-    setPendingAiAction(null);
   };
 
   const setProjectMode = (mode: ProjectMode) => updateActiveProject((p) => ({ ...p, mode }));
@@ -1044,6 +1101,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         pendingAiAction,
         setPendingAiAction,
         confirmAiAction,
+        discardMarketingAiAction,
         completedVideos,
         addCompletedVideo,
         unassignedClips,

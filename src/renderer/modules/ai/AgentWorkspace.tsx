@@ -72,7 +72,7 @@ export default function AgentWorkspace() {
     updateProjectById, marketingRoom, updateMarketingRoom,
     marketingSelectedTaskId: selectedTaskId, setMarketingSelectedTaskId: setSelectedTaskId,
     marketingMergeTaskId: mergeTaskId, setMarketingMergeTaskId: setMergeTaskId,
-    pendingAiAction, setPendingAiAction, confirmAiAction, addLog
+    pendingAiAction, setPendingAiAction, confirmAiAction, discardMarketingAiAction, addLog
   } = useApp();
   const api = (window as any).api;
 
@@ -403,7 +403,7 @@ export default function AgentWorkspace() {
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
               <strong style={{ color: '#eab308' }}>Xem trước thay đổi từ AI ({pendingAiAction.action}) — Dự án: {pendingAiAction.projectId || project.id}</strong>
               <div className="row">
-                <button className="btn btn-yellow" onClick={confirmAiAction}>Xác nhận áp dụng</button>
+                <button className="btn btn-yellow" onClick={() => confirmAiAction()}>Xác nhận áp dụng</button>
                 <button className="btn" onClick={() => setPendingAiAction(null)}>Hủy bỏ</button>
               </div>
             </div>
@@ -477,9 +477,12 @@ export default function AgentWorkspace() {
               )}
               {selectedTask.kind === 'script' && selectedTask.status === 'waiting_approval' && (
                 <>
-                  <button className="btn btn-ruby" onClick={confirmAiAction}>Duyệt kịch bản</button>
+                  <button className="btn btn-ruby"
+                    disabled={!selectedProject?.pendingAiProposals?.some(({ command }) => command.marketingTaskId === selectedTask.id)}
+                    onClick={() => confirmAiAction(selectedTask.id)}>Duyệt kịch bản</button>
                   <input className="input" style={{ width: 220 }} placeholder="Lý do trả lại để sửa…" value={returnReason} onChange={(e) => setReturnReason(e.target.value)} />
                   <button className="btn" disabled={!returnReason.trim()} onClick={() => {
+                    discardMarketingAiAction(selectedTask.projectId, selectedTask.id);
                     updateMarketingRoom((r) => returnTask(r, selectedTask.id, returnReason.trim(), selectedTask.criteria));
                     setReturnReason('');
                   }}>Trả lại để sửa</button>

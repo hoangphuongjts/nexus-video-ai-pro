@@ -56,6 +56,29 @@ export interface CapturedProjectClip {
   includeInMerge?: boolean;
 }
 
+export interface PendingAiProposal {
+  id: string;
+  command: Record<string, any>;
+  sceneRevision?: string;
+}
+
+export function sceneProposalRevision(scenes: ProjectSceneLike[]): string {
+  // Dấu thay đổi nội bộ, tránh lưu lặp dữ liệu ảnh trong từng đề xuất.
+  const data = JSON.stringify(scenes);
+  let value = 2166136261;
+  for (let index = 0; index < data.length; index++) value = Math.imul(value ^ data.charCodeAt(index), 16777619);
+  return data.length + ':' + (value >>> 0).toString(16);
+}
+
+export function enqueueAiProposal(queue: PendingAiProposal[] = [], proposal: PendingAiProposal): PendingAiProposal[] {
+  const { requestId, marketingTaskId } = proposal.command;
+  if (queue.some(({ command }) =>
+    (marketingTaskId && command.marketingTaskId === marketingTaskId) ||
+    (requestId && command.requestId === requestId && command.action === proposal.command.action)
+  )) return queue;
+  return [...queue, proposal];
+}
+
 export interface ProjectRecordLike {
   id: string;
   name: string;
@@ -381,6 +404,10 @@ export function applyAiActionToProjects<T extends ProjectRecordLike>(
   const targetProjectId = cmd?.lockedProjectId || cmd?.targetProjectId || cmd?.projectId || fallbackActiveProjectId;
   if (!cmd || typeof cmd.action !== 'string') {
     return { applied: false, reason: 'Thiếu trường action hợp lệ', targetProjectId, nextProjects: projects };
+  }
+
+  if (!projects.some((project) => project.id === targetProjectId)) {
+    return { applied: false, reason: 'Không tìm thấy dự án đích', targetProjectId, nextProjects: projects };
   }
 
   if (cmd.action === 'create_scenes') {

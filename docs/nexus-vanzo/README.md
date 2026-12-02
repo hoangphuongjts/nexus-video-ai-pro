@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Hàng duyệt AI theo dự án.** Phản hồi đối chiếu mã yêu cầu gốc, đề xuất được lưu riêng theo dự án và có chỉ báo trên tab. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Kiểm tra Ghép phim trên Electron dev.** Đã xuất MP4 bằng nút trên giao diện với hai clip đã chọn, caption và PNG. Kho video hiển thị đúng bản không có tiếng. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Timeline lời thoại và phụ đề.** Ghép phim tính mốc theo giọng đã xử lý, dừng nếu thoại vượt cảnh và dùng cùng ranh giới khung hình ở mọi bước. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

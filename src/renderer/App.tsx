@@ -66,6 +66,7 @@ function TopBar() {
       <div className="row" style={{ gap: 6, flexWrap: 'nowrap', overflowX: 'auto', minWidth: 0, flex: 1 }}>
         {projects.map((p) => {
           const isActive = p.id === activeProjectId && activeTab === 'step1';
+          const pendingCount = p.pendingAiProposals?.length || 0;
           const doneCount = p.scenes.filter((s) => s.status === 'video_done').length;
           return (
             <div key={p.id} className={`proj-tab ${isActive ? 'active' : ''}`} style={{ paddingRight: projects.length > 1 ? 6 : 12, flexShrink: 0, whiteSpace: 'nowrap' }}>
@@ -82,6 +83,7 @@ function TopBar() {
                 {p.mode === 'clone' && <Copy size={12} color="#f472b6" />}
                 <span>{p.product.title ? p.product.title.slice(0, 18) : p.name}</span>
                 <span style={{ fontSize: 10, color: '#93c5fd' }}>{p.scriptCfg.aspectRatio}</span>
+                {pendingCount > 0 && <span className="badge badge-amber" title="Đề xuất AI chờ duyệt">AI {pendingCount}</span>}
                 {p.scenes.length > 0 && (
                   <span style={{ fontSize: 11, color: 'var(--muted)' }}>{doneCount}/{p.scenes.length}</span>
                 )}

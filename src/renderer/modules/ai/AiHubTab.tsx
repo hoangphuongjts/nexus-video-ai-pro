@@ -64,7 +64,7 @@ export default function AiHubTab() {
     try {
       const data = typeof rawObj === 'string' ? JSON.parse(rawObj) : rawObj;
       if (!data?.action) return addLog('JSON không có trường "action".', 'warning');
-      setPendingAiAction({ ...data, projectId: activeProject.id, targetProjectId: activeProject.id, provider: 'manual' });
+      setPendingAiAction({ ...data, lockedProjectId: activeProject.id, marketingTaskId: undefined, agentWorkId: undefined, provider: 'manual' });
       addLog(`[AI Control] Đã tạo bản xem trước cho lệnh "${data.action}". Vui lòng xác nhận để áp dụng.`);
     } catch (err: any) {
       addLog(`Lỗi parse JSON điều khiển app: ${err.message}`, 'error');
@@ -87,7 +87,7 @@ export default function AiHubTab() {
               Xem trước thay đổi từ AI ({pendingAiAction.action}) — Dự án: {pendingAiAction.projectId || activeProject.id}
             </strong>
             <div className="row">
-              <button className="btn btn-yellow" onClick={confirmAiAction}>Xác nhận áp dụng</button>
+              <button className="btn btn-yellow" onClick={() => confirmAiAction()}>Xác nhận áp dụng</button>
               <button className="btn" onClick={() => setPendingAiAction(null)}>Hủy bỏ</button>
             </div>
           </div>
@@ -186,7 +186,8 @@ export default function AiHubTab() {
 
       {/* Action Bridge (AI -> App) */}
       <div className="card">
-        <div className="card-title"><Play size={16} /> Cầu nối lệnh điều khiển App (Tự bắt từ AI hoặc dán JSON)</div>
+        <div className="card-title"><Play size={16} /> Lệnh AI cho dự án hiện tại</div>
+        <p className="muted">Nếu kết quả AI thiếu mã yêu cầu, hãy dán JSON vào dự án muốn áp dụng rồi xem trước.</p>
         <textarea
           className="textarea"
           style={{ marginBottom: 8, fontFamily: 'Consolas, monospace', fontSize: 12 }}

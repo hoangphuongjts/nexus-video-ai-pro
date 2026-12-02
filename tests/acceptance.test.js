@@ -2854,3 +2854,65 @@ test('32. Timeline GHÉP giữ mốc thoại và phụ đề sau khi cắt lặn
     fs.rmSync(media.tmpDir, { recursive: true, force: true });
   }
 });
+
+test('33. Phản hồi AI A đến muộn khi đã gửi B giữ đúng dự án và hàng duyệt riêng', async () => {
+  const main = compileTsToTemp('src/main/modules/ai/AiHubModule.ts', 'AiReplyRouting');
+  const state = compileTsToTemp('src/shared/projectState.ts', 'PendingAiProjects');
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  Module._load = function (request, ...args) {
+    if (request === 'electron') return {};
+    return originalLoad.call(this, request, ...args);
+  };
+  try {
+    const { AiHubModule } = require(main.outFile);
+    const { applyAiActionToProjects, enqueueAiProposal, restoreProjectsState, sceneProposalRevision } = require(state.outFile);
+    const listeners = new Map();
+    const received = [];
+    const sent = [];
+    const hub = new AiHubModule();
+    hub.init({ resolve: (key) => key === 'store' ? { get: () => [], set: () => true }
+      : key === 'bus' ? { emit: (_, event) => received.push(event) } : {}, register() {} });
+    hub._ensureWindow = async (provider) => ({
+      show() {}, focus() {}, webContents: { id: provider === 'chatgpt' ? 31 : 32, send: (_, message) => sent.push(message) }
+    });
+    hub.registerIpc({ handle() {}, on: (channel, fn) => listeners.set(channel, fn) });
+    await hub.sendTask({ provider: 'chatgpt', requestId: 'qa-a', projectId: 'a', prompt: 'A', includeSkills: false });
+    await hub.sendTask({ provider: 'chatgpt', requestId: 'qa-b', projectId: 'b', prompt: 'B', includeSkills: false });
+    await hub.sendTask({ provider: 'gemini', requestId: 'qa-other', projectId: 'b', prompt: 'Other', includeSkills: false });
+    assert.match(sent[0].prompt, /requestId.*qa-a/);
+    assert.match(sent[1].prompt, /requestId.*qa-b/);
+    const observe = listeners.get('ai:actionDetected');
+    const sender = { sender: { id: 31 } };
+    observe(sender, { action: 'create_scenes', scenes: [{ visualPrompt: 'Cảnh A' }], requestId: 'qa-a', projectId: 'b', marketingTaskId: 'forged' });
+    observe(sender, { action: 'set_aspect_ratio', aspectRatio: '16:9', requestId: 'qa-b' });
+    observe(sender, { action: 'set_product', title: 'Thiếu mã', projectId: 'b' });
+    observe(sender, { action: 'set_product', title: 'Sai phiên', requestId: 'qa-other' });
+    hub.cancelTask('qa-a');
+    observe(sender, { action: 'set_product', title: 'Đã hủy', requestId: 'qa-a' });
+    const replies = received.filter((event) => event.channel === 'ai:action').map((event) => event.payload);
+    assert.deepEqual(replies.map((reply) => reply.lockedProjectId), ['a', 'b']);
+    assert.equal(replies[0].marketingTaskId, undefined);
+    const projects = ['a', 'b'].map((id) => ({ id, name: id, mode: 'detail', product: {}, scriptCfg: { aspectRatio: '9:16' }, scenes: [], capturedClips: [], updatedAt: '' }));
+    for (const [index, reply] of replies.entries()) {
+      const target = projects.find((project) => project.id === reply.lockedProjectId);
+      const proposal = { id: 'qa-' + index, command: reply };
+      target.pendingAiProposals = enqueueAiProposal(target.pendingAiProposals, proposal);
+      assert.equal(enqueueAiProposal(target.pendingAiProposals, proposal).length, 1);
+    }
+    const secondA = { id: 'qa-followup', command: { action: 'goto_step', step: 'step1', lockedProjectId: 'a' } };
+    projects[0].pendingAiProposals = enqueueAiProposal(projects[0].pendingAiProposals, secondA);
+    const restored = restoreProjectsState(JSON.parse(JSON.stringify(projects)), 'b');
+    assert.deepEqual(restored.projects[0].pendingAiProposals.map((proposal) => proposal.id), ['qa-0', 'qa-followup']);
+    assert.equal(restored.projects[1].pendingAiProposals[0].command.action, 'set_aspect_ratio');
+    const applied = applyAiActionToProjects(restored.projects, 'b', restored.projects[0].pendingAiProposals[0].command);
+    assert.equal(applied.nextProjects[0].scenes[0].visualPrompt, 'Cảnh A');
+    assert.equal(applied.nextProjects[1], restored.projects[1]);
+    assert.notEqual(sceneProposalRevision(restored.projects[0].scenes), sceneProposalRevision(applied.nextProjects[0].scenes));
+    assert.equal(applyAiActionToProjects([restored.projects[1]], 'b', replies[0]).applied, false);
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(main.tmpDir, { recursive: true, force: true });
+    fs.rmSync(state.tmpDir, { recursive: true, force: true });
+  }
+});
