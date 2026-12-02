@@ -22,7 +22,8 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('media:save', projectId, kind, fileName, data),
     resolve: (mediaId: string) => ipcRenderer.invoke('media:resolve', mediaId),
     pickSample: (projectId: string) => ipcRenderer.invoke('media:pickSample', projectId),
-    inspectSample: (projectId: string, mediaId: string) => ipcRenderer.invoke('media:inspectSample', projectId, mediaId)
+    inspectSample: (projectId: string, mediaId: string) => ipcRenderer.invoke('media:inspectSample', projectId, mediaId),
+    transcribeSample: (projectId: string, mediaId: string, language?: string) => ipcRenderer.invoke('media:transcribeSample', projectId, mediaId, language)
   },
   machineTraits: () => ipcRenderer.invoke('sys:machineTraits'),
   sysInfo: () => ipcRenderer.invoke('sys:info'),

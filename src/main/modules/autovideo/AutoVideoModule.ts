@@ -6,6 +6,7 @@ import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
 import type { ConfigStore } from '../../core/ConfigStore';
 import type { FfmpegModule } from '../media/FfmpegModule';
+import { recognizeLocalSpeech } from '../media/localSpeech';
 
 export type CopyrightStatus = 'pending' | 'owned' | 'licensed' | 'transformative_allowed' | 'rejected';
 
@@ -74,10 +75,11 @@ export class AutoVideoModule implements AppModule {
   }
 
   async checkEnv() {
+    const pythonCommand = process.env.NEXUS_PYTHON || 'python';
     const [ytdlp, python, whisper] = await Promise.all([
       this._checkCmd('yt-dlp', ['--version']),
-      this._checkCmd('python', ['--version']),
-      this._checkCmd('python', ['-c', 'import faster_whisper; print("ok")'])
+      this._checkCmd(pythonCommand, ['--version']),
+      this._checkCmd(pythonCommand, ['-c', 'import faster_whisper; print("ok")'])
     ]);
     return {
       ytdlp,
@@ -263,6 +265,9 @@ export class AutoVideoModule implements AppModule {
   }
 
   async transcribeWhisper(jobId: string, modelSize = 'small') {
+    if (!['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v2', 'turbo'].includes(modelSize)) {
+      return { ok: false, error: 'Mô hình Whisper không hợp lệ.' };
+    }
     const jobs = this.listJobs();
     const job = jobs.find((j) => j.id === jobId);
     if (!job) return { ok: false, error: 'Không tìm thấy job' };
@@ -277,43 +282,26 @@ export class AutoVideoModule implements AppModule {
     const audioName = `${job.id}-audio.wav`;
     const audioPath = this.ffmpeg.resolveSafe(audioName);
     const extract = await this.ffmpeg.run(
-      ['-i', job.videoPath, '-vn', '-ac', '1', '-ar', '16000', audioPath],
+      ['-i', job.videoPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', audioPath],
       `whisper-extract-${job.id}`
     );
     if (!extract.ok) return { ok: false, error: 'Tách audio thất bại: ' + extract.error };
 
-    const pyScript = `
-import json, sys
-from faster_whisper import WhisperModel
-model = WhisperModel("${modelSize}", device="cpu", compute_type="int8")
-segments, _ = model.transcribe(sys.argv[1], language="zh")
-out = []
-for s in segments:
-    def fmt(t):
-        h = int(t // 3600); m = int((t % 3600) // 60); sec = t % 60
-        return f"{h:02d}:{m:02d}:{sec:06.3f}".replace(".", ",")
-    out.append({"start": fmt(s.start), "end": fmt(s.end), "zh": s.text.strip(), "vi": ""})
-print(json.dumps(out, ensure_ascii=False))
-`.trim();
-
-    return new Promise((resolve) => {
-      execFile('python', ['-c', pyScript, audioPath], { timeout: 240000 }, (err, stdout, stderr) => {
-        if (err) {
-          return resolve({
-            ok: false,
-            error: `faster-whisper lỗi (kiểm tra python + faster-whisper đã cài chưa): ${stderr || err.message}`
-          });
-        }
-        try {
-          const parsed = JSON.parse(stdout.trim());
-          job.transcript = parsed;
-          this._saveJobs(jobs);
-          resolve({ ok: true, transcript: parsed, job });
-        } catch (parseErr: any) {
-          resolve({ ok: false, error: 'Không parse được JSON từ faster-whisper: ' + parseErr.message });
-        }
-      });
-    });
+    try {
+      const { segments } = await recognizeLocalSpeech(audioPath, { model: modelSize, language: 'zh', localOnly: false });
+      const timestamp = (seconds: number) => new Date(Math.max(0, seconds) * 1000).toISOString().slice(11, 23).replace('.', ',');
+      const transcript = segments.map((segment) => ({
+        start: timestamp(segment.startSec), end: timestamp(segment.endSec), zh: segment.text, vi: ''
+      }));
+      const currentJobs = this.listJobs();
+      const current = currentJobs.find((entry) => entry.id === jobId);
+      if (!current) return { ok: false, error: 'Không tìm thấy video nguồn.' };
+      current.transcript = transcript;
+      this._saveJobs(currentJobs);
+      return { ok: true, transcript, job: current };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'Không chép được lời thoại.' };
+    }
   }
 
   saveTranscript(jobId: string, transcript: AutoVideoJob['transcript']) {

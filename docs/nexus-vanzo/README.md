@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Chép lời video mẫu trên máy.** Whisper chép lời và lưu mốc riêng theo dự án. Đã thử từ giao diện với hai câu mẫu tiếng Anh và đưa kết quả vào cảnh Studio. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Nghiệm thu video mẫu trên Electron.** Nạp video qua hộp tệp Windows, dò mốc, tạo bản nháp và mở lại. Hai mẫu cho kết quả mốc khác nhau. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Xuất lô Làm nhanh.** Một nút xuất nhiều MP4 riêng trong dự án. Trên Electron dev, hai tệp xuất đúng, một việc lỗi được báo và một việc thiếu clip được bỏ qua. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { app, BrowserWindow, dialog, ipcMain, net, protocol } from 'electron';
@@ -12,6 +13,7 @@ import * as SysUtils from './core/SysUtils';
 
 import { ProxyModule } from './modules/proxy/ProxyModule';
 import { FfmpegModule } from './modules/media/FfmpegModule';
+import { recognizeLocalSpeech } from './modules/media/localSpeech';
 import { TtsModule } from './modules/tts/TtsModule';
 import { ElevenLabsProvider } from './modules/tts/providers/ElevenLabsProvider';
 import { VieNeuProvider, CitVoiceProvider } from './modules/tts/providers/HttpTtsProviders';
@@ -206,7 +208,7 @@ app.whenReady().then(async () => {
       return { ok: false, error: 'Không đọc được video mẫu. Hãy chọn lại tệp.' };
     }
   });
-  ipcMain.handle('media:inspectSample', (_e, projectId: string, mediaId: string) => {
+  const resolveProjectSample = (projectId: string, mediaId: string) => {
     if (typeof projectId !== 'string' || !projectId || typeof mediaId !== 'string') {
       return { ok: false, error: 'Thiếu mã dự án hoặc tệp video mẫu.' };
     }
@@ -216,8 +218,36 @@ app.whenReady().then(async () => {
       return { ok: false, error: 'Tệp video mẫu không hợp lệ hoặc thuộc dự án khác.' };
     }
     const media = mediaStore.resolveMedia(mediaId);
-    return media.exists ? ffmpegMod.inspectSampleVideo(media.path)
-      : { ok: false, error: 'Tệp video mẫu đã mất. Hãy nạp lại video.' };
+    return media.exists ? { ok: true as const, path: media.path }
+      : { ok: false as const, error: 'Tệp video mẫu đã mất. Hãy nạp lại video.' };
+  };
+  ipcMain.handle('media:inspectSample', (_e, projectId: string, mediaId: string) => {
+    const source = resolveProjectSample(projectId, mediaId);
+    return source.path ? ffmpegMod.inspectSampleVideo(source.path) : source;
+  });
+  ipcMain.handle('media:transcribeSample', async (_e, projectId: string, mediaId: string, language?: string) => {
+    const source = resolveProjectSample(projectId, mediaId);
+    if (!source.path) return source;
+    if (language && language !== 'vi' && language !== 'en') return { ok: false, error: 'Ngôn ngữ nhận dạng không hợp lệ.' };
+    const probe = await ffmpegMod.probeDuration(source.path, true);
+    if (!probe.ok || !probe.hasVideo || !probe.hasAudio) {
+      return { ok: false, error: 'Video mẫu không có luồng âm thanh đọc được.' };
+    }
+    const scannedSec = Math.min(probe.durationSec || 120, 120);
+    const workName = 'clone-audio-' + randomUUID() + '.wav';
+    try {
+      const extracted = await ffmpegMod.run([
+        '-nostdin', '-protocol_whitelist', 'file', '-i', source.path, '-t', String(scannedSec),
+        '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '@work/' + workName
+      ]);
+      if (!extracted.ok) return { ok: false, error: 'Không tách được âm thanh video mẫu.' };
+      const transcript = await recognizeLocalSpeech(ffmpegMod.resolveSafe(workName), { model: 'small', language, localOnly: true });
+      return { ok: true, transcript: { ...transcript, scannedSec } };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'Không nhận dạng được lời thoại.' };
+    } finally {
+      ffmpegMod.remove(workName);
+    }
   });
   registry.registerAllIpc(ipcMain, container);
 

@@ -234,8 +234,11 @@ export interface ProjectData {
     mediaId?: string;
     url?: string;
     inspection?: { durationSec: number; hasAudio: boolean; cutsSec: number[]; scannedSec: number };
+    transcript?: { language: string; scannedSec: number; segments: Array<{ startSec: number; endSec: number; text: string }> };
   };
   cloneNotes?: string;
+  cloneTranscriptLanguage?: '' | 'vi' | 'en';
+  cloneUseTranscript?: boolean;
   cloneDraftProduct?: string;
   cloneProducts: CloneProduct[];
   updatedAt: string;

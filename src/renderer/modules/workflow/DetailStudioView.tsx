@@ -107,9 +107,10 @@ export default function DetailStudioView() {
   const sampleVideo = activeProject.cloneSampleVideo;
   const sampleMediaId = sampleVideo?.mediaId;
   const sampleInspection = sampleVideo?.inspection;
+  const sampleTranscript = sampleVideo?.transcript;
   const cloneNewProduct = activeProject.cloneDraftProduct || '';
   const cloneNotes = activeProject.cloneNotes || '';
-  const [sampleJobs, setSampleJobs] = useState<Record<string, 'loading' | 'inspecting' | undefined>>({});
+  const [sampleJobs, setSampleJobs] = useState<Record<string, 'loading' | 'inspecting' | 'transcribing' | undefined>>({});
   const [samplePreview, setSamplePreview] = useState<{ mediaId: string; url: string }>();
   const [sampleErrors, setSampleErrors] = useState<Record<string, string | undefined>>({});
   const sampleJob = sampleJobs[activeProject.id];
@@ -533,9 +534,29 @@ export default function DetailStudioView() {
     }
   };
 
+  const transcribeCloneSample = async () => {
+    if (!sampleMediaId || sampleJob) return;
+    const projectId = activeProject.id;
+    setSampleJobs((jobs) => ({ ...jobs, [projectId]: 'transcribing' }));
+    setSampleErrors((errors) => ({ ...errors, [projectId]: undefined }));
+    try {
+      const result = await api.media.transcribeSample(projectId, sampleMediaId, activeProject.cloneTranscriptLanguage);
+      if (!result?.ok) throw new Error(result?.error || 'Không chép được lời thoại video mẫu.');
+      updateProjectById(projectId, (project) => project.cloneSampleVideo?.mediaId === sampleMediaId ? {
+        ...project, cloneSampleVideo: { ...project.cloneSampleVideo, transcript: result.transcript }
+      } : project);
+    } catch (error) {
+      setSampleErrors((errors) => ({ ...errors, [projectId]: error instanceof Error ? error.message : 'Không chép được lời thoại video mẫu.' }));
+    } finally {
+      setSampleJobs((jobs) => ({ ...jobs, [projectId]: undefined }));
+    }
+  };
+
   const handleClonePushDraft = () => {
     const parts = cloneNotes.split(/[•\n]/).map((line) => line.trim()).filter(Boolean).slice(0, 20);
-    const bounds = sampleInspection ? [0, ...sampleInspection.cutsSec.slice(0, 19), sampleInspection.scannedSec] : [];
+    const useSampleDialogue = scriptCfg.hasDialogue && activeProject.cloneUseTranscript && Boolean(sampleTranscript?.segments.length);
+    const bounds = sampleInspection ? [0, ...sampleInspection.cutsSec.slice(0, 19), sampleInspection.scannedSec]
+      : useSampleDialogue && sampleTranscript ? [0, sampleTranscript.scannedSec] : [];
     const count = parts.length || bounds.length - 1;
     if (count <= 0 || (scenes.length && !window.confirm('Thay toàn bộ cảnh hiện tại bằng bản nháp mới?'))) return;
     const prod = cloneNewProduct.trim() || product.title.trim() || 'Sản phẩm mới';
@@ -543,7 +564,10 @@ export default function DetailStudioView() {
       id: crypto.randomUUID(),
       index: i + 1,
       visualPrompt: parts[i] || `Dựng cảnh cho ${prod}, tham khảo đoạn ${bounds[i].toFixed(1)}–${bounds[i + 1].toFixed(1)} giây trong video mẫu. Bổ sung mô tả hình ảnh trước khi tạo.`,
-      dialogue: '',
+      dialogue: useSampleDialogue && bounds[i + 1] !== undefined ? (sampleTranscript?.segments || []).filter((segment) => {
+        const midpoint = (segment.startSec + segment.endSec) / 2;
+        return midpoint >= bounds[i] && midpoint < bounds[i + 1];
+      }).map((segment) => segment.text).join(' ') : '',
       durationSec: bounds[i + 1] === undefined ? 10 : Math.max(0.2, Number((bounds[i + 1] - bounds[i]).toFixed(2))),
       hasProduct: true,
       muteOnMerge: false,
@@ -805,6 +829,35 @@ export default function DetailStudioView() {
                 <div>{sampleInspection.cutsSec.length ? `Điểm cắt ước tính: ${sampleInspection.cutsSec.slice(0, 19).map((sec) => sec.toFixed(1) + ' giây').join(', ')}` : 'Chưa phát hiện điểm cắt rõ.'}</div>
                 {sampleInspection.scannedSec < sampleInspection.durationSec && <div>Đã dò {sampleInspection.scannedSec} giây đầu.</div>}
               </div>}
+              <div className="row" style={{ flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                <select className="select" aria-label="Ngôn ngữ lời thoại video mẫu" disabled={Boolean(sampleJob)}
+                  value={activeProject.cloneTranscriptLanguage || ''} onChange={(event) => {
+                    const cloneTranscriptLanguage = event.target.value as '' | 'vi' | 'en';
+                    updateProjectById(activeProject.id, (project) => ({ ...project, cloneTranscriptLanguage }));
+                  }}>
+                  <option value="">Tự nhận ngôn ngữ</option>
+                  <option value="vi">Tiếng Việt</option>
+                  <option value="en">Tiếng Anh</option>
+                </select>
+                <button className="btn" disabled={!sampleMediaId || Boolean(sampleJob) || sampleInspection?.hasAudio === false} onClick={() => void transcribeCloneSample()}>
+                  {sampleJob === 'transcribing' ? 'Đang chép lời thoại...' : 'Chép lời thoại trên máy'}
+                </button>
+              </div>
+              {sampleTranscript && <details style={{ marginBottom: 6 }}>
+                <summary>Lời chép từ video · {sampleTranscript.segments.length} đoạn</summary>
+                <div style={{ maxHeight: 120, overflow: 'auto' }}>
+                  {sampleTranscript.segments.length ? sampleTranscript.segments.map((segment, index) =>
+                    <div key={index}>{segment.startSec.toFixed(1)}–{segment.endSec.toFixed(1)} giây · {segment.text}</div>
+                  ) : <p>Không phát hiện lời thoại trong đoạn đã quét.</p>}
+                </div>
+                {sampleTranscript.segments.length > 0 && scriptCfg.hasDialogue && <label className="row">
+                  <input type="checkbox" checked={Boolean(activeProject.cloneUseTranscript)} onChange={(event) => {
+                    const cloneUseTranscript = event.target.checked;
+                    updateProjectById(activeProject.id, (project) => ({ ...project, cloneUseTranscript }));
+                  }} />
+                  Dùng lời chép làm thoại nháp
+                </label>}
+              </details>}
               <input
                 className="input"
                 style={{ fontSize: 12, marginBottom: 6 }}
@@ -826,7 +879,7 @@ export default function DetailStudioView() {
                   updateProjectById(activeProject.id, (current) => ({ ...current, cloneNotes }));
                 }}
               />
-              <button className="btn btn-yellow" style={{ width: '100%', fontSize: 11.5 }} disabled={Boolean(sampleJob) || (!cloneNotes.trim() && !sampleInspection)} onClick={handleClonePushDraft}>
+              <button className="btn btn-yellow" style={{ width: '100%', fontSize: 11.5 }} disabled={Boolean(sampleJob) || (!cloneNotes.trim() && !sampleInspection && !(scriptCfg.hasDialogue && activeProject.cloneUseTranscript && sampleTranscript?.segments.length))} onClick={handleClonePushDraft}>
                 Đưa bản nháp vào Studio
               </button>
 
