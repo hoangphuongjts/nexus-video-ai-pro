@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'path';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { BrowserWindow, dialog, nativeImage, session, type IpcMain } from 'electron';
 import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
@@ -78,6 +78,7 @@ export interface BatchJobInput {
   prompt: string;
   referenceImageUrl?: string;
   referenceImageMediaId?: string;
+  backgroundRef?: { image?: string; mediaId?: string };
   lockedCharacters?: any[];
   lockedProductImages?: string[];
 }
@@ -780,8 +781,8 @@ export class MuseLaneModule implements AppModule {
   // Resolve ảnh tham chiếu cho một lệnh gửi Muse, theo thứ tự ưu tiên:
   // 1. ảnh đầu cảnh của job video (referenceImageUrl dạng data URL, hoặc
   //    referenceImageMediaId / nexus-media:// -> đọc file qua MediaStore),
-  // 2. faceImages của lockedCharacters theo thứ tự cast (tối đa 5/nhân vật),
-  // 3. lockedProductImages (chỉ data URL; link http(s) từ shop thì bỏ qua —
+  // 2. ảnh bối cảnh, 3. mặt nhân vật theo thứ tự cast (tối đa 5/nhân vật),
+  // 4. lockedProductImages (chỉ data URL; link http(s) từ shop thì bỏ qua —
   //    preload không tải được qua CORS, prompt vẫn nhắc đính kèm tay).
   // Tối đa MAX_COMMAND_ATTACHMENTS ảnh/lệnh. Ảnh nào không resolve được thì
   // bỏ qua, không chặn job.
@@ -799,27 +800,32 @@ export class MuseLaneModule implements AppModule {
     };
     const pushMediaFile = (mediaId: unknown, baseName: string) => {
       if (out.length >= MAX_COMMAND_ATTACHMENTS) return;
-      if (typeof mediaId !== 'string' || !mediaId) return;
+      if (typeof mediaId !== 'string' || !mediaId || path.isAbsolute(mediaId)) return;
       try {
         const res = this.mediaStore?.resolveMedia(mediaId);
-        if (!res?.exists || !res.path) return;
-        const buf = readFileSync(res.path);
-        const ext = path.extname(res.path).toLowerCase();
+        if (!res?.exists || !res.path || !this.mediaStore) return;
+        const mediaPath = realpathSync(res.path);
+        const relative = path.relative(realpathSync(this.mediaStore.getMediaDir()), mediaPath);
+        if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
+        const ext = path.extname(mediaPath).toLowerCase();
+        if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) return;
+        const buf = readFileSync(mediaPath);
         const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
         out.push({ name: `${baseName}${extFor(mime)}`, mimeType: mime, base64: buf.toString('base64') });
       } catch { /* bỏ qua ảnh không đọc được */ }
     };
-    // 1. ảnh đầu cảnh (job video)
-    if (typeof payload?.referenceImageUrl === 'string' && payload.referenceImageUrl.startsWith('data:')) {
-      pushDataUrl(payload.referenceImageUrl, 'anh-dau-canh');
-    } else {
-      pushMediaFile(payload?.referenceImageMediaId, 'anh-dau-canh');
-      if (out.length === 0 && typeof payload?.referenceImageUrl === 'string' && payload.referenceImageUrl.startsWith('nexus-media://media/')) {
-        const rawKey = decodeURIComponent(payload.referenceImageUrl.replace(/^nexus-media:\/\/media\//, ''));
-        pushMediaFile(rawKey, 'anh-dau-canh');
+    const pushReference = (url: unknown, mediaId: unknown, name: string) => {
+      const before = out.length;
+      pushDataUrl(url, name);
+      if (out.length === before) pushMediaFile(mediaId, name);
+      const mediaPrefix = 'nexus-media://media/';
+      if (out.length === before && typeof url === 'string' && url.startsWith(mediaPrefix)) {
+        try { pushMediaFile(decodeURIComponent(url.slice(mediaPrefix.length)), name); } catch { /* URL không hợp lệ */ }
       }
-    }
-    // 2. ảnh mặt nhân vật theo thứ tự cast
+    };
+    pushReference(payload?.referenceImageUrl, payload?.referenceImageMediaId, 'anh-dau-canh');
+    pushReference(payload?.backgroundRef?.image, payload?.backgroundRef?.mediaId, 'boi-canh');
+    // Ảnh mặt nhân vật theo thứ tự cast
     const chars = Array.isArray(payload?.lockedCharacters) ? payload.lockedCharacters : [];
     chars.forEach((ch: any, ci: number) => {
       const faces = Array.isArray(ch?.faceImages) ? ch.faceImages : [];
@@ -827,7 +833,7 @@ export class MuseLaneModule implements AppModule {
         pushDataUrl(url, `nhan-vat-${ci + 1}-${safeName(ch?.name)}-anh-${fi + 1}`);
       });
     });
-    // 3. ảnh sản phẩm đã khóa (chỉ data URL)
+    // Ảnh sản phẩm đã khóa (chỉ data URL)
     const prods = Array.isArray(payload?.lockedProductImages) ? payload.lockedProductImages : [];
     prods.forEach((url: unknown, i: number) => pushDataUrl(url, `san-pham-${i + 1}`));
     return out;
@@ -850,7 +856,11 @@ export class MuseLaneModule implements AppModule {
     const products = Array.isArray(payload?.lockedProductImages)
       ? payload.lockedProductImages.filter((u: unknown) => typeof u === 'string' && !u.startsWith('data:'))
       : undefined;
-    return { ...payload, jobId, runId, attachments, lockedCharacters: chars, lockedProductImages: products };
+    const { backgroundRef: _background, referenceImageUrl: _sceneImage, ...metadata } = payload;
+    const prompt = attachments.some((image) => image.name.startsWith('boi-canh.'))
+      ? `${payload.prompt || ''}\nDùng tệp đính kèm boi-canh làm ảnh tham chiếu cho không gian và ánh sáng.`
+      : payload.prompt;
+    return { ...metadata, prompt, jobId, runId, attachments, lockedCharacters: chars, lockedProductImages: products };
   }
 
   private armImageWatch(task: TaskTriple) {
@@ -1738,6 +1748,10 @@ export class MuseLaneModule implements AppModule {
       ? payload.attachments as MuseAttachment[]
       : this.resolveCommandAttachments(payload);
     triple.attachments = attachments;
+    if ((payload?.backgroundRef?.image || payload?.backgroundRef?.mediaId) && !attachments.some((image) => image.name.startsWith('boi-canh.'))) {
+      this.emitToRenderer('muse:event', { laneId, projectId: triple.projectId, jobId, runId,
+        type: 'reference_missing', error: 'Không đọc được ảnh bối cảnh. Kiểm tra lại ảnh hoặc đính kèm tay trong Muse.' });
+    }
     lane.win.webContents.send('muse:command', this.buildMuseCommand(payload, jobId, runId, attachments));
     this.emitToRenderer('muse:event', { laneId, projectId: triple.projectId, jobId, runId, type: 'sent', payload });
     return { ok: true, runId };

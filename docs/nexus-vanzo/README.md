@@ -13,6 +13,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 ## Mốc hiện tại
 
+- **02/12/2026 · Ảnh bối cảnh trong gói Muse.** Đã kiểm tra trên Electron dev rằng mẫu có ảnh gửi tệp đính kèm, còn mẫu chỉ có mô tả không giữ ảnh cũ. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
+
 - **02/12/2026 · Đồng bộ xóa cảnh với hàng đợi Muse.** Tác vụ mất cảnh hoặc dự án đích được hủy trong Nexus. Kết quả đến muộn vào khay chờ gán. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).
 
 - **02/12/2026 · Nạp kết quả Muse sau gián đoạn.** Dùng ảnh hoặc MP4 đã tải từ lần chạy cũ để tiếp tục đúng cảnh. Đã kiểm tra trên Electron dev. Xem [biên bản kiểm chứng](sua-loi-p0-20261130.md).

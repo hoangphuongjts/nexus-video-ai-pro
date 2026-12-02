@@ -48,9 +48,12 @@ export async function queueCloneProducts(
     preferredAccountId: project.scriptCfg.preferredAccountId || 'auto',
     // Nhắc Muse dùng ảnh sản phẩm đã đính kèm làm tham chiếu (ảnh không tự
     // đính kèm — người dùng vẫn đính kèm tay trong cửa sổ Muse).
-    prompt: (selected[index].selectedImages?.length ?? 0) > 0
-      ? `${job.prompt}\nDùng ảnh sản phẩm đã đính kèm làm tham chiếu, giữ đúng sản phẩm trong ảnh.`
-      : job.prompt,
+    prompt: [
+      job.prompt,
+      selected[index].selectedImages?.length ? 'Dùng ảnh sản phẩm đã đính kèm làm tham chiếu, giữ đúng sản phẩm trong ảnh.' : '',
+      project.bgMode === 'reference' ? project.bgDescription || project.bgName : ''
+    ].filter(Boolean).join('\n'),
+    backgroundRef: project.bgMode === 'reference' ? { image: project.bgImage, mediaId: project.bgMediaId } : undefined,
     lockedCharacters: characters.filter((c) => resolveCastIds(project).includes(c.id)),
     lockedProductImages: selected[index].selectedImages
   }));

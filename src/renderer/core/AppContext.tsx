@@ -1002,7 +1002,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCastCharacterIds(castCharacterIds.filter((x) => x !== id));
   };
   const setBgMode = (bgMode: 'ai' | 'reference') => updateActiveProject((p) => ({ ...p, bgMode }));
-  const setBgImage = (bgImage: string) => updateActiveProject((p) => ({ ...p, bgImage }));
+  const setBgImage = (bgImage: string) => updateActiveProject((p) => ({ ...p, bgImage, bgMediaId: '', bgId: '', bgName: '', bgDescription: '' }));
   const setScriptCfg: React.Dispatch<React.SetStateAction<ScriptConfig>> = (val) =>
     updateActiveProject((p) => ({ ...p, scriptCfg: typeof val === 'function' ? val(p.scriptCfg) : val }));
   useEffect(() => {

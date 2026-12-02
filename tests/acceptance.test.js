@@ -2295,7 +2295,8 @@ test('18. Đính kèm ảnh tham chiếu vào lệnh Muse: main resolve data URL
         if (k === 'ffmpegModule') return { write: () => ({ ok: true }) };
         if (k === 'mediaStore') return {
           saveMedia: (_pid, _kind, fileName) => ({ ok: true, mediaId: `m-${fileName}`, mediaUrl: `nexus-media://media/${fileName}` }),
-          resolveMedia: (mediaId) => (mediaId === 'media-dau-canh' ? { ok: true, exists: true, path: scenePath } : { ok: false, exists: false })
+          getMediaDir: () => sceneDir,
+          resolveMedia: (mediaId) => (['media-dau-canh', 'media-boi-canh'].includes(mediaId) ? { ok: true, exists: true, path: scenePath } : { ok: false, exists: false })
         };
         return {};
       },
@@ -2316,6 +2317,7 @@ test('18. Đính kèm ảnh tham chiếu vào lệnh Muse: main resolve data URL
       projectId: 'proj-18', jobId: 'job-18', runId: 'run-18a', sceneId: 'sc-18', kind: 'image',
       prompt: 'TẠO NGAY một ảnh duy nhất.',
       referenceImageMediaId: 'media-dau-canh',
+      backgroundRef: { image: 'nexus-media://media/media-boi-canh' },
       lockedCharacters: chars,
       lockedProductImages: [dataUrl(), 'https://shop.example.com/anh.jpg', dataUrl(), dataUrl()]
     }).ok, true);
@@ -2325,10 +2327,18 @@ test('18. Đính kèm ảnh tham chiếu vào lệnh Muse: main resolve data URL
     assert.equal(cmd.attachments.length, 10, 'Tổng ảnh đính kèm bị cap ở 10');
     assert.equal(cmd.attachments[0].name, 'anh-dau-canh.png');
     assert.equal(cmd.attachments[0].base64, pngB64);
-    assert.match(cmd.attachments[1].name, /^nhan-vat-1-An-anh-1\.png$/);
+    assert.equal(cmd.attachments[1].name, 'boi-canh.png');
+    assert.equal(cmd.attachments[1].base64, pngB64);
+    assert.equal(cmd.backgroundRef, undefined);
+    assert.match(cmd.prompt, /Dùng tệp đính kèm boi-canh/);
+    assert.match(cmd.attachments[2].name, /^nhan-vat-1-An-anh-1\.png$/);
+    const inline = mod.resolveCommandAttachments({ backgroundRef: { image: dataUrl() } });
+    assert.deepEqual(inline, [{ name: 'boi-canh.png', mimeType: 'image/png', base64: pngB64 }]);
+    assert.deepEqual(mod.resolveCommandAttachments({ backgroundRef: { image: 'nexus-media://media/%zz' } }), []);
+    assert.deepEqual(mod.resolveCommandAttachments({ backgroundRef: { mediaId: scenePath } }), []);
     assert.equal(cmd.attachments.filter((a) => a.name.startsWith('nhan-vat-1-')).length, 5, 'Mỗi nhân vật tối đa 5 ảnh mặt (ảnh thứ 6 bị cắt)');
     assert.equal(cmd.attachments.filter((a) => a.name.startsWith('nhan-vat-2-')).length, 2);
-    assert.equal(cmd.attachments.filter((a) => a.name.startsWith('san-pham-')).length, 2, 'Ảnh sản phẩm thứ 3 (data URL) bị cắt vì đã đủ cap 10');
+    assert.equal(cmd.attachments.filter((a) => a.name.startsWith('san-pham-')).length, 1, 'Giữ một suất ảnh bối cảnh trong cap 10');
     // Link http(s) không resolve thành attachment (preload không tải được qua CORS)
     assert.equal(cmd.attachments.some((a) => (a.base64 || '').includes('shop.example')), false);
     // Lệnh lược byte trùng: lockedCharacters chỉ còn metadata, không còn faceImages

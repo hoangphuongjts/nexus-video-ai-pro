@@ -10,6 +10,7 @@ export function BackgroundLibraryModal({ open, onClose }: { open: boolean; onClo
   const [desc, setDesc] = useState('');
   const [imgUrl, setImgUrl] = useState('');
   const [mediaId, setMediaId] = useState('');
+  const [loadingImage, setLoadingImage] = useState(false);
 
   if (!open) return null;
 
@@ -21,18 +22,30 @@ export function BackgroundLibraryModal({ open, onClose }: { open: boolean; onClo
 
   const handleUploadBgImg = async (f?: File) => {
     if (!f) return;
+    setLoadingImage(true);
+    setMediaId('');
     const r = new FileReader();
+    r.onerror = () => { setLoadingImage(false); addLog('Không đọc được ảnh bối cảnh.', 'error'); };
     r.onload = async () => {
       const dataUrl = String(r.result || '');
       setImgUrl(dataUrl);
-      const saved = await api?.media?.save?.('shared-backgrounds', 'image', f.name, dataUrl);
-      if (saved?.ok) setMediaId(saved.mediaId);
+      try {
+        const saved = await api?.media?.save?.('shared-backgrounds', 'image', f.name, dataUrl);
+        if (saved?.ok) {
+          setMediaId(saved.mediaId || '');
+          setImgUrl(saved.mediaUrl || dataUrl);
+        }
+      } catch {
+        addLog('Ảnh bối cảnh sẽ được lưu cùng cấu hình thư viện.', 'warning');
+      } finally {
+        setLoadingImage(false);
+      }
     };
     r.readAsDataURL(f);
   };
 
   const handleAdd = () => {
-    if (!name.trim()) return;
+    if (!name.trim() || loadingImage) return;
     const item: BackgroundRef = {
       id: `bg-${Date.now()}`,
       name: name.trim(),
@@ -55,10 +68,10 @@ export function BackgroundLibraryModal({ open, onClose }: { open: boolean; onClo
       bgId: b.id,
       bgName: b.name,
       bgDescription: b.description,
-      bgImage: b.imageUrl || p.bgImage,
-      bgMediaId: b.mediaId || p.bgMediaId
+      bgImage: b.imageUrl || '',
+      bgMediaId: b.mediaId || ''
     }));
-    addLog(`Đã chọn bối cảnh "${b.name}" cho dự án ${activeProject.name} (chèn vào prompt cảnh).`);
+    addLog(`Đã chọn bối cảnh "${b.name}" cho dự án ${activeProject.name}.`);
     onClose();
   };
 
@@ -71,7 +84,7 @@ export function BackgroundLibraryModal({ open, onClose }: { open: boolean; onClo
         </div>
 
         <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 10 }}>
-          ℹ Với các provider chỉ nhận văn bản (Muse/Flow prompt), mô tả bối cảnh sẽ được đưa trực tiếp vào prompt tạo ảnh & video từng cảnh.
+          Mô tả bối cảnh đi vào prompt. Nexus chuẩn bị ảnh đã chọn để đính kèm khi mở tác vụ Muse.
         </div>
 
         <div className="row" style={{ marginBottom: 12 }}>
@@ -88,7 +101,7 @@ export function BackgroundLibraryModal({ open, onClose }: { open: boolean; onClo
           <div className="row">
             <label className="btn" style={{ cursor: 'pointer' }}>
               <Upload size={13} /> {imgUrl ? 'Đổi ảnh mẫu' : 'Nạp ảnh bối cảnh'}
-              <input type="file" accept="image/*" hidden onChange={(e) => handleUploadBgImg(e.target.files?.[0])} />
+              <input type="file" disabled={loadingImage} accept="image/*" hidden onChange={(e) => handleUploadBgImg(e.target.files?.[0])} />
             </label>
             <button className="btn btn-success" onClick={handleAdd}><Plus size={13} /> Lưu vào thư viện</button>
           </div>

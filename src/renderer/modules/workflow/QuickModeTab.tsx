@@ -140,7 +140,8 @@ export default function QuickModeTab() {
     slotId: `${product.id}-v${job.variantIndex || 1}`,
     aspectRatio: scriptCfg.aspectRatio,
     preferredAccountId: scriptCfg.preferredAccountId || 'auto',
-    prompt: `Review sản phẩm: ${product.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${product.price}.`} ${product.note}${castAnchor}`,
+    prompt: `Review sản phẩm: ${product.title}. ${noPriceMention ? 'Không nhắc giá trong video.' : `Giá: ${product.price}.`} ${product.note}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
+    backgroundRef: activeProject.bgMode === 'reference' ? { image: activeProject.bgImage, mediaId: activeProject.bgMediaId } : undefined,
     lockedCharacters: cast,
     lockedProductImages: product.selectedImages
   });
