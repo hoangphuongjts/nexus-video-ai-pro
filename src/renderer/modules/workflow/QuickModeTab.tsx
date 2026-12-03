@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2, Search, Square, Play, Eye, RotateCw } from 'lucide-react';
 import { useApp, type QuickProduct, type QuickJob, type SceneItem } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
+import ShopLoginButtons from '../../components/ShopLoginButtons';
 import UnassignedClipTray from './UnassignedClipTray';
 import MuseJobActions from './MuseJobActions';
 import { queueMuseScenes } from './museSceneJobs';
@@ -731,10 +732,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         </div>
 
         <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>TRANG SÀN</div>
-        <div className="row" style={{ marginBottom: 6 }}>
-          <button className="btn" style={{ flex: 1, fontSize: 11.5 }} onClick={() => api.shopShow(true, 'https://shopee.vn/buyer/login')}>Đăng nhập Shopee</button>
-          <button className="btn" style={{ flex: 1, fontSize: 11.5 }} onClick={() => api.shopShow(true, 'https://www.tiktok.com/login')}>Đăng nhập TikTok</button>
-        </div>
+        <ShopLoginButtons disabled={reading} />
         <div className="row" style={{ marginBottom: 14 }}>
           <button
             className="btn"

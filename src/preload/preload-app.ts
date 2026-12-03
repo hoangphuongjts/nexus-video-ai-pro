@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld('api', {
   shopBeginRead: () => ipcRenderer.invoke('shop:beginRead'),
   shopEndRead: () => ipcRenderer.invoke('shop:endRead'),
   shopShow: (visible: boolean, url?: string) => ipcRenderer.invoke('shop:show', visible, url),
+  shopLogin: (platform: 'shopee' | 'tiktok') => ipcRenderer.invoke('shop:login', platform),
+  onShopLoginStatus: (cb: (status: { platform: 'shopee' | 'tiktok'; status: 'ready' }) => void) => subscribe('shop:loginStatus', cb),
   shopImage: (url: string) => ipcRenderer.invoke('shop:image', url),
   onShopCaptcha: (cb: (p: any) => void) => subscribe('shop:captcha', cb),
   onShopVisibility: (cb: (p: any) => void) => subscribe('shop:visibility', cb),

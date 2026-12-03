@@ -12,6 +12,11 @@ import {
 } from '../../../shared/shopScrape';
 
 const SHOP_PARTITION = 'persist:shop';
+const SHOP_LOGIN = {
+  shopee: { url: 'https://shopee.vn/buyer/login', domain: 'shopee.vn' },
+  tiktok: { url: 'https://www.tiktok.com/login', domain: 'tiktok.com' }
+} as const;
+type ShopPlatform = keyof typeof SHOP_LOGIN;
 
 export class ShopScraperModule implements AppModule {
   id = 'shop-scraper';
@@ -21,6 +26,8 @@ export class ShopScraperModule implements AppModule {
   private bus!: EventBus;
   private win: BrowserWindow | null = null;
   private aborted = false;
+  private loginWatch?: { timer?: ReturnType<typeof setTimeout> };
+  private windowViewRevision = 0;
   /** Đang trong một lượt đọc link hàng loạt (từ QuickModeTab). Khi true,
    * readProduct không reset cờ dừng — cờ chỉ reset ở beginBatch(). */
   private batchActive = false;
@@ -39,6 +46,7 @@ export class ShopScraperModule implements AppModule {
     ipcMain.handle('shop:beginRead', () => this.beginBatch());
     ipcMain.handle('shop:endRead', () => this.endBatch());
     ipcMain.handle('shop:show', (_e, visible: boolean, url?: string) => this.show(visible, url));
+    ipcMain.handle('shop:login', (_e, platform: ShopPlatform) => this.openLogin(platform));
     ipcMain.handle('shop:image', (_e, url: string) => this.fetchImage(url));
   }
 
@@ -68,7 +76,10 @@ export class ShopScraperModule implements AppModule {
     });
 
     this.win.on('show', () => this.emitToRenderer('shop:visibility', { visible: true }));
-    this.win.on('hide', () => this.emitToRenderer('shop:visibility', { visible: false }));
+    this.win.on('hide', () => {
+      this.stopLoginWatch();
+      this.emitToRenderer('shop:visibility', { visible: false });
+    });
     this.win.on('close', (e) => {
       e.preventDefault();
       this.win?.hide();
@@ -78,6 +89,8 @@ export class ShopScraperModule implements AppModule {
   }
 
   async show(visible: boolean, targetUrl?: string) {
+    this.windowViewRevision++;
+    this.stopLoginWatch();
     const win = await this._ensureWindow(Boolean(visible));
     if (targetUrl) await win.loadURL(targetUrl);
     if (visible) {
@@ -87,6 +100,69 @@ export class ShopScraperModule implements AppModule {
       win.hide();
     }
     return { visible: Boolean(visible) };
+  }
+
+  private stopLoginWatch() {
+    if (this.loginWatch?.timer) clearTimeout(this.loginWatch.timer);
+    this.loginWatch = undefined;
+  }
+
+  private async isShopSignedIn(win: BrowserWindow, platform: ShopPlatform): Promise<boolean> {
+    const wc = win.webContents;
+    const url = new URL(wc.getURL() || 'about:blank');
+    const domain = SHOP_LOGIN[platform].domain;
+    if (url.protocol !== 'https:' || (url.hostname !== domain && !url.hostname.endsWith('.' + domain)) ||
+        /(?:^|\/)(?:login|sign-?in|auth|captcha|verify)(?:\/|$)/i.test(url.pathname) || wc.isLoadingMainFrame()) return false;
+    const signedIn = await wc.executeJavaScript(`(() => {
+      const visible = (element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible';
+      const shown = (selector) => Array.from(document.querySelectorAll(selector)).some(visible);
+      if (shown('input[type="password"], iframe[src*="captcha"], [id*="captcha" i][role="dialog"]')) return false;
+      const signedInSelector = ${JSON.stringify(platform === 'shopee'
+        ? 'header a[href*="/user/account/profile"], header a[href*="/user/purchase"], a[href*="/buyer/logout"]'
+        : 'header [data-e2e="profile-icon"], [data-e2e="top-avatar"], [data-e2e="logout"]')};
+      if (shown(signedInSelector)) return true;
+      return Array.from(document.querySelectorAll('button, a, [role="menuitem"]')).some((element) =>
+        visible(element) && /^(đăng xuất|log out|sign out)$/i.test((element.getAttribute('aria-label') || element.textContent || '').trim()));
+    })()`);
+    return signedIn === true && !win.isDestroyed() && wc.getURL() === url.href && !wc.isLoadingMainFrame();
+  }
+
+  async openLogin(platform: ShopPlatform) {
+    if (platform !== 'shopee' && platform !== 'tiktok') return { ok: false, error: 'Sàn đăng nhập không hợp lệ.' };
+    if (this.batchActive) return { ok: false, error: 'Đang đọc link. Hãy chờ hoặc dừng lượt đọc trước khi mở đăng nhập.' };
+    const revision = ++this.windowViewRevision;
+    this.stopLoginWatch();
+    const watch: { timer?: ReturnType<typeof setTimeout> } = {};
+    this.loginWatch = watch;
+    try {
+      const win = await this._ensureWindow(false);
+      if (this.loginWatch !== watch || this.windowViewRevision !== revision) return { ok: false };
+      win.show();
+      win.focus();
+      await this.loadWithTimeout(win, SHOP_LOGIN[platform].url, 20_000);
+      const isWatching = () => this.loginWatch === watch && !win.isDestroyed() && win.isVisible();
+      const deadline = Date.now() + 10 * 60_000;
+      const check = async () => {
+        if (!isWatching()) return;
+        const ready = await this.isShopSignedIn(win, platform).catch(() => false);
+        if (!isWatching()) return;
+        if (ready) {
+          this.stopLoginWatch();
+          win.hide();
+          this.emitToRenderer('shop:loginStatus', { platform, status: 'ready' });
+        } else if (Date.now() < deadline) {
+          watch.timer = setTimeout(() => void check(), 1000);
+          watch.timer.unref?.();
+        } else {
+          this.stopLoginWatch();
+        }
+      };
+      void check();
+      return { ok: true };
+    } catch {
+      if (this.loginWatch === watch) this.stopLoginWatch();
+      return { ok: false, error: 'Không mở được trang đăng nhập. Hãy kiểm tra kết nối rồi thử lại.' };
+    }
   }
 
   stop() {
@@ -296,6 +372,7 @@ export class ShopScraperModule implements AppModule {
     if (!isProductPageUrl(url)) {
       return { ok: false, errorKind: 'not-product', error: 'Link không phải trang sản phẩm Shopee / TikTok Shop.' };
     }
+    if (this.loginWatch) return { ok: false, error: 'Hãy hoàn tất hoặc đóng cửa sổ đăng nhập trước khi đọc link.' };
     // Chỉ reset cờ dừng khi đọc lẻ; trong lượt đọc hàng loạt, cờ dừng do nút
     // "Dừng đọc link" đặt phải sống qua mọi link trong lượt (xem beginBatch).
     if (!this.batchActive) this.aborted = false;
@@ -317,12 +394,16 @@ export class ShopScraperModule implements AppModule {
       // tự đọc lại link đang dở, thay vì bắt bấm "Đọc lại" tay từng sản phẩm.
       if (result.verifyKind && !this.aborted) {
         this.emitToRenderer('shop:captcha', { url: result.url, kind: result.verifyKind });
+        const autoOpened = !win.isVisible();
+        const revision = this.windowViewRevision;
         win.show();
         win.focus();
         const verified = await this.waitForManualVerify(win);
         if (verified && !this.aborted) {
           await this.waitForProductReady(win, 10000);
           if (!this.aborted) result = await this.extractProduct(win);
+          if (!this.aborted && autoOpened && !result.verifyKind && !this.isEmptyExtract(result) &&
+              this.windowViewRevision === revision && !win.isDestroyed()) win.hide();
         }
       }
       if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
@@ -382,6 +463,7 @@ export class ShopScraperModule implements AppModule {
   }
 
   async readMusic(url: string) {
+    if (this.loginWatch) return { ok: false, error: 'Hãy hoàn tất hoặc đóng cửa sổ đăng nhập trước khi đọc nhạc.' };
     if (!url || !/^https?:\/\//i.test(url)) {
       return { ok: false, error: 'URL TikTok không hợp lệ' };
     }
@@ -516,6 +598,7 @@ export class ShopScraperModule implements AppModule {
   }
 
   dispose(): void {
+    this.stopLoginWatch();
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
   }
 }

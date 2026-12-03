@@ -17,6 +17,7 @@ import {
 import { useApp, type QuickJob, type SceneItem, type SceneDialogueLine } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
+import ShopLoginButtons from '../../components/ShopLoginButtons';
 import { BackgroundLibraryModal, PresetLibraryModal } from '../../components/BackgroundAndPresetModals';
 import Step4MergeExportTab from './Step4MergeExportTab';
 import { queueMuseScenes } from './museSceneJobs';
@@ -1690,6 +1691,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
               Mở Shop
             </button>
           </div>
+          <ShopLoginButtons disabled={detailReadingShop} />
           {detailShopStatus && (
             <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 6 }}>{detailShopStatus}</div>
           )}

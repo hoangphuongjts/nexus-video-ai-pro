@@ -5175,3 +5175,62 @@ test('Muse video hides the dedicated login window after session verification and
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Shop login uses the correct site, hides only after confirmation, and leaves product viewing open', async () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/scraper/ShopScraperModule.ts', 'shopLogin');
+  Module._load = function (request, ...args) {
+    return request === 'electron' ? {} : originalLoad.call(this, request, ...args);
+  };
+  let shop;
+  try {
+    const { ShopScraperModule } = require(outFile);
+    shop = new ShopScraperModule();
+    let url = '';
+    let visible = false;
+    let signedIn = false;
+    let probes = 0;
+    const events = [];
+    const win = {
+      isVisible: () => visible, isDestroyed: () => false, focus() {},
+      show() { visible = true; }, hide() { visible = false; },
+      async loadURL(target) { url = target; },
+      webContents: {
+        getURL: () => url,
+        isLoadingMainFrame: () => false,
+        async executeJavaScript() { probes++; return signedIn; }
+      }
+    };
+    shop._ensureWindow = async () => win;
+    shop.emitToRenderer = (channel, payload) => events.push({ channel, ...payload });
+    assert.equal((await shop.openLogin('shopee')).ok, true);
+    assert.equal(url, 'https://shopee.vn/buyer/login');
+    assert.equal(visible, true);
+    assert.equal(probes, 0, 'Không dò xác nhận trên trang xác thực');
+    url = 'https://shopee.vn/';
+    assert.equal(await shop.isShopSignedIn(win, 'shopee'), false, 'Trang chủ khách chưa đủ để ẩn');
+    signedIn = true;
+    const deadline = Date.now() + 3200;
+    while (visible && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(visible, false);
+    assert.deepEqual(events, [{ channel: 'shop:loginStatus', platform: 'shopee', status: 'ready' }]);
+
+    assert.equal((await shop.openLogin('tiktok')).ok, true);
+    assert.equal(url, 'https://www.tiktok.com/login');
+    url = 'https://www.tiktok.com.evil.example/';
+    assert.equal(await shop.isShopSignedIn(win, 'tiktok'), false);
+    url = 'https://www.tiktok.com/';
+    const tiktokDeadline = Date.now() + 3200;
+    while (visible && Date.now() < tiktokDeadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(visible, false);
+    assert.equal(events[1].platform, 'tiktok');
+    await shop.show(true, 'https://shopee.vn/');
+    assert.equal(visible, true);
+    assert.equal(shop.loginWatch, undefined);
+  } finally {
+    shop?.stopLoginWatch();
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
