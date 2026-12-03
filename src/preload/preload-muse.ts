@@ -3,6 +3,8 @@ import { matchRunForImage, type PromptRunRecord } from '../shared/museImageAttri
 
 const seenVideos = new Set<string>();
 const seenImages = new Set<string>();
+const inFlightImages = new Set<string>();
+const observedMedia = new WeakSet<Element>();
 
 // Các lần chạy đã gửi lệnh trong lane này (mới nhất cuối cùng, giữ tối đa 10).
 // Chỉ dùng để đối chiếu ảnh theo NỘI DUNG prompt (xem museImageAttribution) —
@@ -10,10 +12,14 @@ const seenImages = new Set<string>();
 // của job đã hủy sẽ gán nhầm sang job đang chạy nếu chỉ dựa vào thời gian.
 const promptRuns: PromptRunRecord[] = [];
 
-function markExistingImagesSeen() {
+function markExistingMediaSeen() {
   document.querySelectorAll('img').forEach((img) => {
     const src = img.currentSrc || img.src;
-    if (src) seenImages.add(src);
+    if (src && img.complete && (img.naturalWidth || 0) > 0) seenImages.add(src);
+  });
+  document.querySelectorAll('video').forEach((v) => {
+    const src = v.currentSrc || v.src;
+    if (src) seenVideos.add(src);
   });
 }
 
@@ -36,13 +42,21 @@ async function tryCaptureVideo(video: HTMLVideoElement) {
   try {
     const res = await fetch(src);
     const buf = await res.arrayBuffer();
-    if (buf.byteLength < 10000) return; // Ignore tiny placeholders
+    if (buf.byteLength < 10000) {
+      seenVideos.delete(src);
+      return; // Ignore tiny placeholders
+    }
     const base64 = arrayBufferToBase64(buf);
+    // Đối chiếu video theo dấu vân tay prompt tương tự ảnh: chỉ gắn jobId/runId
+    // khi khớp DUY NHẤT 1 lần chạy; mơ hồ hoặc không khớp thì để trống để main
+    // đưa vào khay "Clip chờ gán", không gán mò.
+    const matched = matchRunForImage(video, promptRuns);
     ipcRenderer.send('muse:capturedVideo', {
       src,
       base64,
       width: video.videoWidth || 0,
-      height: video.videoHeight || 0
+      height: video.videoHeight || 0,
+      ...(matched ? { jobId: matched.jobId, runId: matched.runId } : {})
     });
   } catch {
     seenVideos.delete(src);
@@ -66,27 +80,30 @@ function isUiOrComposerImage(img: HTMLImageElement): boolean {
 
 async function tryCaptureImage(img: HTMLImageElement) {
   const src = img.currentSrc || img.src;
-  if (!src || seenImages.has(src)) return;
+  if (!src || seenImages.has(src) || inFlightImages.has(src)) return;
   if (isUiOrComposerImage(img)) {
     seenImages.add(src);
     return;
   }
-  // Lọc nhiễu giao diện (avatar, icon, thumbnail). Đây chỉ là bộ lọc nhiễu,
-  // KHÔNG phải tín hiệu gán ảnh — quyết định gán chỉ dựa vào dấu vân tay prompt.
+  // Ảnh chưa tải xong thì đợi sự kiện load, không đánh dấu seenImages sớm.
   const w = img.naturalWidth || 0;
   const h = img.naturalHeight || 0;
-  if ((w > 0 && w < 200) || (h > 0 && h < 200)) {
+  if (!img.complete || w === 0 || h === 0) return;
+  // Lọc nhiễu giao diện (avatar, icon, thumbnail). Đây chỉ là bộ lọc nhiễu,
+  // KHÔNG phải tín hiệu gán ảnh — quyết định gán chỉ dựa vào dấu vân tay prompt.
+  if (w < 200 || h < 200) {
     seenImages.add(src);
     return;
   }
 
-  seenImages.add(src);
+  inFlightImages.add(src);
   try {
     const res = await fetch(src);
     const buf = await res.arrayBuffer();
-    if (buf.byteLength < 10000) return; // Ignore tiny placeholders
+    if (buf.byteLength < 10000) return; // Placeholder nhỏ — không thêm vào seenImages để không nuốt ảnh tải chậm
     const mimeType = detectImageMimeType(src, res.headers.get('content-type') || '');
     const base64 = arrayBufferToBase64(buf);
+    seenImages.add(src);
     // Đối chiếu LẠI sau khi tải xong: trong lúc tải, job có thể đã hủy hoặc bị
     // thay bằng lần chạy mới. Chỉ đính kèm mã khi dấu vân tay prompt khớp ĐÚNG
     // MỘT lần chạy; không khớp hoặc khớp mơ hồ thì gửi KHÔNG kèm mã — main sẽ
@@ -101,18 +118,26 @@ async function tryCaptureImage(img: HTMLImageElement) {
     });
   } catch {
     seenImages.delete(src);
+  } finally {
+    inFlightImages.delete(src);
   }
 }
 
 function startCaptureObserver() {
   const scan = () => {
     document.querySelectorAll('video').forEach((v) => {
-      v.addEventListener('loadeddata', () => tryCaptureVideo(v), { once: true });
-      tryCaptureVideo(v);
+      if (!observedMedia.has(v)) {
+        observedMedia.add(v);
+        v.addEventListener('loadeddata', () => tryCaptureVideo(v), { once: true });
+      }
+      void tryCaptureVideo(v);
     });
     document.querySelectorAll('img').forEach((img) => {
-      img.addEventListener('load', () => tryCaptureImage(img), { once: true });
-      tryCaptureImage(img);
+      if (!observedMedia.has(img)) {
+        observedMedia.add(img);
+        img.addEventListener('load', () => tryCaptureImage(img), { once: true });
+      }
+      void tryCaptureImage(img);
     });
   };
   scan();
@@ -166,27 +191,56 @@ function sleep(ms: number): Promise<void> {
 
 function findComposer(): HTMLElement | null {
   return document.querySelector<HTMLElement>(
-    'textarea:not([disabled]), [contenteditable="true"][role="textbox"]'
+    'textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"], [contenteditable="true"]:not([aria-hidden="true"])'
   );
 }
 
-function findFileInput(composer: HTMLElement | null): HTMLInputElement | null {
-  const scope = composer?.closest('form') || document;
-  const inputs = Array.from(scope.querySelectorAll<HTMLInputElement>('input[type="file"]'));
-  if (inputs.length > 0) return inputs[0];
-  if (scope !== document) {
-    return document.querySelector<HTMLInputElement>('input[type="file"]');
+async function waitForComposer(timeoutMs = 3000): Promise<HTMLElement | null> {
+  const deadline = Date.now() + timeoutMs;
+  let composer = findComposer();
+  while (!composer && Date.now() < deadline) {
+    await sleep(200);
+    composer = findComposer();
   }
-  return null;
+  return composer;
+}
+
+function pickEnabledFileInput(root: ParentNode): HTMLInputElement | null {
+  const inputs = Array.from(root.querySelectorAll<HTMLInputElement>('input[type="file"]'))
+    .filter((input) => !input.disabled);
+  if (inputs.length === 0) return null;
+  return inputs.find((input) => /image/i.test(input.accept || '')) || inputs[0];
+}
+
+function findFileInput(composer: HTMLElement | null): HTMLInputElement | null {
+  const form = composer?.closest('form');
+  if (form) {
+    const inForm = pickEnabledFileInput(form);
+    if (inForm) return inForm;
+  }
+  return pickEnabledFileInput(document);
+}
+
+function composerScope(composer: HTMLElement | null): ParentNode {
+  if (!composer) return document.body;
+  const form = composer.closest('form');
+  if (form) return form;
+  const p1 = composer.parentElement;
+  if (p1 && p1 !== document.body && !p1.querySelector('article')) {
+    const p2 = p1.parentElement;
+    if (p2 && p2 !== document.body && p2.tagName !== 'MAIN' && !p2.querySelector('article')) return p2;
+    return p1;
+  }
+  return p1 || composer;
 }
 
 function countComposerImages(composer: HTMLElement | null): number {
-  const scope = composer?.closest('form') || document.body;
-  return scope.querySelectorAll('img').length;
+  return composerScope(composer).querySelectorAll('img').length;
 }
 
 async function tryAttachReferences(
-  inputs: AttachInput[]
+  inputs: AttachInput[],
+  composerEl?: HTMLElement | null
 ): Promise<{ attempted: number; attached: number; method?: string; reason?: string }> {
   const files: File[] = [];
   for (const att of inputs) {
@@ -197,7 +251,7 @@ async function tryAttachReferences(
     }
   }
   if (files.length === 0) return { attempted: inputs.length, attached: 0, reason: 'Không đọc được ảnh tham chiếu' };
-  const composer = findComposer();
+  const composer = composerEl || await waitForComposer();
   if (!composer) return { attempted: inputs.length, attached: 0, reason: 'Không tìm thấy ô soạn của Muse' };
   const dt = new DataTransfer();
   files.forEach((f) => dt.items.add(f));
@@ -231,9 +285,11 @@ async function tryAttachReferences(
     // Thử cách khác.
   }
 
-  // Cách 3: drop tổng hợp vào ô soạn.
+  // Cách 3: dragenter -> dragover -> drop tổng hợp vào ô soạn.
   const beforeDrop = countComposerImages(composer);
   try {
+    composer.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    composer.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
     composer.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
     await sleep(700);
     if (countComposerImages(composer) > beforeDrop) {
@@ -246,35 +302,34 @@ async function tryAttachReferences(
 }
 
 async function handleMuseCommand(req: any) {
-  // Ghi nhớ lần chạy + prompt để đối chiếu ảnh theo nội dung. Đồng thời đánh
-  // dấu toàn bộ ảnh đã có trong DOM là "đã thấy" (ảnh của các job trước còn
-  // trong lịch sử chat) để không xét chúng cho lần chạy này.
+  // Ghi nhớ lần chạy + prompt để đối chiếu ảnh/video theo nội dung. Đồng thời
+  // đánh dấu ảnh/video đã có trong DOM là "đã thấy" để không gán nhầm kết quả cũ.
   if ((req?.jobId || req?.runId) && typeof req?.prompt === 'string' && req.prompt.length > 0) {
     promptRuns.push({ jobId: req.jobId, runId: req.runId, prompt: req.prompt });
     if (promptRuns.length > 10) promptRuns.splice(0, promptRuns.length - 10);
-    markExistingImagesSeen();
+    markExistingMediaSeen();
   }
+
+  const input = await waitForComposer();
 
   // 1. Đính kèm ảnh tham chiếu (nếu có) trước khi điền prompt.
   let attachResult: { attempted: number; attached: number; method?: string; reason?: string } | null = null;
   if (Array.isArray(req?.attachments) && req.attachments.length > 0) {
-    attachResult = await tryAttachReferences(req.attachments);
+    attachResult = await tryAttachReferences(req.attachments, input);
   }
 
   // 2. Điền prompt như cũ (người dùng vẫn bấm Gửi tay trong Muse).
   let filled = false;
   if (req?.prompt) {
-    const input = document.querySelector<HTMLTextAreaElement | HTMLElement>(
-      'textarea:not([disabled]), [contenteditable="true"][role="textbox"]'
-    );
-    if (input) {
-      if (input instanceof HTMLTextAreaElement) {
+    const targetInput = (input || findComposer()) as (HTMLTextAreaElement | HTMLElement | null);
+    if (targetInput) {
+      if (targetInput instanceof HTMLTextAreaElement) {
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-        setter ? setter.call(input, req.prompt) : (input.value = req.prompt);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
+        setter ? setter.call(targetInput, req.prompt) : (targetInput.value = req.prompt);
+        targetInput.dispatchEvent(new Event('input', { bubbles: true }));
       } else {
-        input.textContent = req.prompt;
-        input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        targetInput.textContent = req.prompt;
+        targetInput.dispatchEvent(new InputEvent('input', { bubbles: true }));
       }
       filled = true;
     }

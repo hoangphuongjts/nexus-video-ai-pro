@@ -17,7 +17,7 @@ import type { MarketingRoomState } from '../../shared/marketingRoom';
 import { completeTask, failTask, createEmptyRoom, mergeRooms, normalizeRoom, reconcileRoomOnRestart } from '../../shared/marketingRoom';
 import { applyMuseJobStatusToRooms } from '../modules/ai/marketingExecutor';
 import { queueMuseScenes } from '../modules/workflow/museSceneJobs';
-import { nextStudioAutoStep, type StudioAutoRun } from '../modules/workflow/studioAutoCreate';
+import { nextStudioAutoStep, pauseStudioAutoWithoutScript, type StudioAutoRun } from '../modules/workflow/studioAutoCreate';
 
 export type ProjectMode = 'quick' | 'detail' | 'clone';
 
@@ -64,6 +64,7 @@ export interface SceneItem {
   visualPrompt: string;
   dialogue: string;
   durationSec?: number;
+  quickProductId?: string;
   quickProductTitle?: string;
   quickVariantIndex?: number;
   characterIds?: string[];
@@ -213,8 +214,10 @@ export interface UnassignedImage {
 
 export interface CloneProduct {
   id: string;
+  url?: string;
   title: string;
   price: string;
+  description?: string;
   images: string[];
   selectedImages: string[];
   scriptText: string;
@@ -240,6 +243,7 @@ export interface ProjectData {
   studioStep?: 'step1' | 'step2' | 'step3' | 'step4';
   studioView?: 'scenes' | 'merge';
   studioAutoRun?: StudioAutoRun;
+  quickScriptDraft?: { aspectRatio: ScriptConfig['aspectRatio']; hasDialogue: boolean; scenes: SceneItem[] };
   pendingAiProposals?: PendingAiProposal[];
   scriptResponseTimings?: Array<{ requestId: string; durationMs: number }>;
   commonStylePrompt?: string;
@@ -693,12 +697,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       sceneRevision: cmd.action === 'create_scenes' ? (expectedSceneRevision ?? sceneProposalRevision(target.scenes)) : undefined,
       command: { ...cmd, lockedProjectId: projectId, targetProjectId: projectId, projectId }
     };
-    updateProjectById(projectId, (project) => ({
-      ...project,
-      pendingAiProposals: proposal
-        ? enqueueAiProposal(project.pendingAiProposals, proposal)
-        : (project.pendingAiProposals || []).filter((item) => item.id !== dismissed?.id)
-    }));
+    updateProjectById(projectId, (project) => {
+      const next = {
+        ...project,
+        pendingAiProposals: proposal
+          ? enqueueAiProposal(project.pendingAiProposals, proposal)
+          : (project.pendingAiProposals || []).filter((item) => item.id !== dismissed?.id)
+      };
+      return dismissed?.command.action === 'create_scenes'
+        ? pauseStudioAutoWithoutScript(next, 'Đã hủy đề xuất kịch bản. Bấm Tiếp tục tự động để lập lại.')
+        : next;
+    });
     const taskId = dismissed?.command.marketingTaskId;
     if (taskId) updateMarketingRoom((room) => failTask(room, taskId, 'Người dùng đã hủy đề xuất kịch bản.'));
   }, [updateProjectById, updateMarketingRoom]);
@@ -792,12 +801,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
           setMarketingRoomState(room);
           void persistMarketingRoom(room);
-          const hadPerProjectRoom = restored.projects.some((p) => (p as any).marketingRoom);
-          const cleanedProjects = hadPerProjectRoom
-            ? restored.projects.map((p) => ({ ...p, marketingRoom: undefined }))
-            : restored.projects;
+          const cleanedProjects = restored.projects.map((project) => {
+            const migrated = (project as any).marketingRoom ? { ...project, marketingRoom: undefined } : project;
+            return pauseStudioAutoWithoutScript(migrated, 'Yêu cầu kịch bản bị gián đoạn khi đóng ứng dụng. Bấm Tiếp tục tự động để lập lại.');
+          });
           setProjects(cleanedProjects);
-          if (hadPerProjectRoom) void persistProjects(cleanedProjects);
+          if (cleanedProjects.some((project, index) => project !== restored.projects[index])) {
+            void persistProjects(cleanedProjects);
+          }
           setActiveProjectIdState(restored.activeProjectId);
         }
         setReadyForRestoredMuseQueue(true);
@@ -820,10 +831,51 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const fallbackId = activeProjectIdRef.current;
       let resolvedTarget = fallbackId;
       setProjects((prev) => {
-        const { nextProjects, targetProjectId } = applyCapturedClipToProjects(prev, fallbackId, clip);
+        const targetId = clip.projectId || fallbackId;
+        const targetProj = prev.find((p) => p.id === targetId);
+        const matchedJob = clip.jobId ? targetProj?.quickJobs?.find((j) => j.id === clip.jobId) : undefined;
+        const enrichedClip = !clip.sceneId && matchedJob?.sceneId
+          ? { ...clip, sceneId: matchedJob.sceneId }
+          : clip;
+        const { nextProjects, targetProjectId } = applyCapturedClipToProjects(prev, fallbackId, enrichedClip);
         resolvedTarget = targetProjectId;
-        persistProjects(nextProjects);
-        return nextProjects;
+        let finalProjects = nextProjects;
+        if (!enrichedClip.sceneId && matchedJob?.productId) {
+          finalProjects = nextProjects.map((project) => {
+            if (project.id !== targetProjectId) return project;
+            const capturedClips = project.capturedClips.map((c) =>
+              c.workName === enrichedClip.workName ? { ...c, includeInMerge: true } : c
+            );
+            let scenes = project.scenes;
+            if (project.mode === 'quick') {
+              const matchedProd = project.quickProducts?.find((qp) => qp.id === matchedJob.productId);
+              const title = (matchedProd?.title || matchedJob.title || '').trim();
+              const variantIndex = matchedJob.variantIndex || 1;
+              if (title && !scenes.some((sc) => sc.quickProductTitle === title && sc.quickVariantIndex === variantIndex)) {
+                scenes = [
+                  ...scenes,
+                  {
+                    id: `qscene-${matchedJob.productId}-v${variantIndex}-${Date.now()}`,
+                    index: scenes.length + 1,
+                    quickProductTitle: title,
+                    quickVariantIndex: variantIndex,
+                    visualPrompt: matchedJob.prompt || `Làm nhanh: ${title}`,
+                    dialogue: project.scriptCfg?.hasDialogue ? `Hôm nay mình giới thiệu ${title}.` : '',
+                    hasProduct: true,
+                    muteOnMerge: false,
+                    imageApproved: true,
+                    videoWorkName: enrichedClip.workName,
+                    videoMediaId: enrichedClip.mediaId,
+                    status: 'video_done' as const
+                  }
+                ];
+              }
+            }
+            return { ...project, capturedClips, scenes };
+          });
+        }
+        persistProjects(finalProjects);
+        return finalProjects;
       });
       addLog(`[Auto-Capture ${clip.laneId}] Đã gắn video MP4 vào dự án ${resolvedTarget}: ${clip.workName}`);
     });
@@ -969,9 +1021,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const discardProposal = () => {
-      updateProjectById(target.id, (project) => ({
-        ...project, pendingAiProposals: (project.pendingAiProposals || []).filter((item) => item.id !== proposal.id)
-      }));
+      updateProjectById(target.id, (project) => {
+        const next = { ...project, pendingAiProposals: (project.pendingAiProposals || []).filter((item) => item.id !== proposal.id) };
+        return cmd.action === 'create_scenes'
+          ? pauseStudioAutoWithoutScript(next, 'Đề xuất kịch bản không áp dụng được. Bấm Tiếp tục tự động để lập lại.')
+          : next;
+      });
       if (cmd.marketingTaskId) updateMarketingRoom((room) => failTask(room, cmd.marketingTaskId, 'Đề xuất kịch bản không áp dụng được.'));
     };
     if (proposal.sceneRevision && proposal.sceneRevision !== sceneProposalRevision(target.scenes)) {

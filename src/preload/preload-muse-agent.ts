@@ -24,6 +24,7 @@ interface ActiveWatch {
   baseline: string;
   lastTail: string;
   stablePolls: number;
+  overflowPolls: number;
   timer: ReturnType<typeof setInterval> | null;
 }
 
@@ -63,7 +64,7 @@ function isStreaming(): boolean {
   return Array.from(document.querySelectorAll('button')).some((b) => {
     const label = `${b.getAttribute('aria-label') || ''} ${(b.textContent || '').trim()}`;
     if (!/^(dừng|stop|cancel|hủy)/i.test(label.trim())) return false;
-    return (b as HTMLElement).offsetParent !== null;
+    return (b as HTMLElement).offsetParent !== null || b.getClientRects().length > 0;
   });
 }
 
@@ -85,6 +86,30 @@ function cleanTail(tail: string, prompt: string): string {
   return lines.join('\n').trim();
 }
 
+function extractFallbackTail(current: string, prompt: string): string {
+  const promptHead = prompt.trim().slice(0, 120);
+  if (promptHead) {
+    const lastIdx = current.lastIndexOf(promptHead);
+    if (lastIdx >= 0 && current.length - lastIdx <= 40000) {
+      const cleaned = cleanTail(current.slice(lastIdx), prompt);
+      if (cleaned.length >= 10) return cleaned;
+    }
+  }
+  const nodes = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[data-message-author-role="assistant"], [data-testid*="assistant"], [class*="assistant"]'
+    )
+  ).filter((el) => !el.closest('form, nav, header, aside'));
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const raw = (nodes[i].innerText || '').replace(/\r/g, '');
+    if (raw.length > 0 && raw.length <= 40000) {
+      const cleaned = cleanTail(raw, prompt);
+      if (cleaned.length >= 10) return cleaned;
+    }
+  }
+  return '';
+}
+
 function stopWatch() {
   if (active?.timer) clearInterval(active.timer);
   active = null;
@@ -93,7 +118,7 @@ function stopWatch() {
 function startWatch(requestId: string, prompt: string, baseline: string) {
   stopWatch();
   const watch: ActiveWatch = {
-    requestId, prompt, baseline, lastTail: '', stablePolls: 0, timer: null
+    requestId, prompt, baseline, lastTail: '', stablePolls: 0, overflowPolls: 0, timer: null
   };
   active = watch;
   watch.timer = setInterval(() => {
@@ -101,10 +126,30 @@ function startWatch(requestId: string, prompt: string, baseline: string) {
     const current = bodyText();
     const cut = commonPrefixLen(watch.baseline, current);
     const tailRaw = current.slice(cut);
-    // Trang đổi cấu trúc lớn (đuôi quá dài) thì không đối chiếu được —
-    // cứ chờ, main sẽ báo timeout rõ ràng thay vì trả văn bản rác.
-    if (tailRaw.length > 20000) return;
-    const tail = cleanTail(tailRaw, watch.prompt);
+    let tail = '';
+    if (tailRaw.length > 20000) {
+      // DOM phía trên chat dịch chuyển (lịch sử/sidebar đổi): thử bóc phần trả lời
+      // từ mốc câu hỏi cuối hoặc container assistant thay vì im lặng chờ hết 300s.
+      tail = extractFallbackTail(current, watch.prompt);
+      if (tail.length < 10) {
+        watch.lastTail = '';
+        watch.stablePolls = 0;
+        watch.overflowPolls += 1;
+        if (watch.overflowPolls >= 5 && !isStreaming()) {
+          stopWatch();
+          ipcRenderer.send('muse-agent:event', {
+            requestId,
+            type: 'error',
+            error: 'Giao diện Muse thay đổi cấu trúc lớn nên không trích xuất được câu trả lời — chuyển sang nhà cung cấp dự phòng.'
+          });
+        }
+        return;
+      }
+      watch.overflowPolls = 0;
+    } else {
+      watch.overflowPolls = 0;
+      tail = cleanTail(tailRaw, watch.prompt);
+    }
     if (tail.length < 10) {
       // Chưa có câu trả lời (hoặc chỉ có câu hỏi hiển thị lại): chờ tiếp.
       watch.lastTail = '';

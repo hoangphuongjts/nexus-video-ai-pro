@@ -426,6 +426,30 @@ export class MuseAgentModule implements AppModule {
     return { ok: true, status: 'ready' };
   }
 
+  private async waitForComposerReady(maxWaitMs = 4000): Promise<void> {
+    const wc: any = this.win?.webContents;
+    if (!wc || typeof wc.executeJavaScript !== 'function') return;
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      if (!this.win || this.win.isDestroyed()) return;
+      if (LOGIN_URL_RE.test(this.win.webContents.getURL() || '')) return;
+      const probe = await this.probeAgentSession();
+      if (probe.login || probe.composer) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  private async showForManualSend(): Promise<void> {
+    if (!this.win || this.win.isDestroyed()) {
+      const res = await this.ensure();
+      if (!res.ok) return;
+    }
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.show();
+      this.win.focus();
+    }
+  }
+
   private cancelPending(reason: string) {
     const pending = this.pending;
     if (!pending) return;
@@ -459,6 +483,11 @@ export class MuseAgentModule implements AppModule {
     const ensured = await this.ensure();
     if (!ensured.ok || !this.win || this.win.isDestroyed()) {
       return { ok: false, error: ensured.error || 'Không mở được cửa sổ Muse cho agent.' };
+    }
+    // Khi vừa mở cửa sổ mới (created: true), đợi ngắn cho SPA mount ô soạn
+    // trước khi probeAgentSession kiểm tra (tránh báo lỗi giả khi trang mới tải).
+    if (ensured.created) {
+      await this.waitForComposerReady();
     }
     // Kiểm tra thật trên URL: phiên có thể đã hết hạn dù trạng thái còn 'unchecked'.
     const url = this.win.webContents.getURL() || '';
@@ -571,9 +600,9 @@ export class MuseAgentModule implements AppModule {
     } else if (ev.type === 'error') {
       pending.resolve({ ok: false, error: String(ev.error || 'Muse agent báo lỗi — việc sẽ chuyển sang OpenAI hoặc thử lại sau.') });
     } else if (ev.type === 'manual_required') {
-      // Không tự bấm Gửi được: mở cửa sổ để người dùng bấm Gửi tay, vẫn chờ
-      // câu trả lời về trong thời gian timeout.
-      void this.ensureAndShow();
+      // Không tự bấm Gửi được: mở cửa sổ để người dùng bấm Gửi tay (KHÔNG bật
+      // loginWatch để tránh cửa sổ tự ẩn khi đang thao tác), vẫn chờ câu trả lời.
+      void this.showForManualSend();
       this.emitToRenderer('muse-agent:manual', { requestId: ev.requestId });
     }
     // 'prompt_sent': chỉ báo đã gửi, tiếp tục chờ câu trả lời.

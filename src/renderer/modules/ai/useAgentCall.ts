@@ -1,21 +1,42 @@
 import { useEffect, useRef, useState } from 'react';
 
+type AgentTtsRequest = {
+  provider: string;
+  text: string;
+  voiceId?: string;
+  language?: string;
+  fallbackVoiceId?: string;
+  endpoint?: string;
+  speed?: number;
+  fileName?: string;
+};
+
+type AgentTtsResult = {
+  ok: boolean;
+  dataUrl?: string;
+  mediaUrl?: string;
+  fileName?: string;
+  error?: string;
+};
+
 type AgentVoiceApi = {
   agentTranscribe: (audio: ArrayBuffer) => Promise<{ ok: boolean; text?: string; error?: string }>;
-  ttsSynthesize: (request: { provider: 'windows'; text: string }) => Promise<{ ok: boolean; dataUrl?: string; mediaUrl?: string; error?: string }>;
+  ttsSynthesize: (request: AgentTtsRequest) => Promise<AgentTtsResult>;
   ttsVoicesDetailed?: () => Promise<{ ok: boolean; voices?: Array<{ id?: string; name?: string; culture?: string }> }>;
+  ffmpeg?: { remove?: (name: string) => Promise<unknown> };
 };
 
 export function useAgentCall(
   api: AgentVoiceApi,
-  send: (text: string) => Promise<string>,
-  report: (state: string) => void
+  send: (text: string, signal?: AbortSignal) => Promise<string>,
+  report: (state: string) => void,
+  resolveTts?: (reply: string) => Promise<Partial<AgentTtsRequest>> | Partial<AgentTtsRequest>
 ) {
   const [active, setActive] = useState(false);
   const [muted, setMuted] = useState(false);
   const current = useRef<{ stop: () => void; toggle: () => boolean } | null>(null);
-  const handlers = useRef({ send, report });
-  handlers.current = { send, report };
+  const handlers = useRef({ send, report, resolveTts });
+  handlers.current = { send, report, resolveTts };
 
   useEffect(() => () => { current.current?.stop(); }, []);
 
@@ -29,9 +50,12 @@ export function useAgentCall(
     let playback: HTMLAudioElement | undefined;
     let recorder: MediaRecorder | undefined;
     let finishPlayback: (() => void) | undefined;
+    let activeAbort: AbortController | null = null;
 
     const stop = () => {
       stopped = true;
+      activeAbort?.abort();
+      activeAbort = null;
       if (frame) cancelAnimationFrame(frame);
       if (recorder?.state === 'recording') recorder.stop();
       stream?.getTracks().forEach((track) => track.stop());
@@ -96,6 +120,9 @@ export function useAgentCall(
                 }
                 processing = true;
                 handlers.current.report('Đang xử lý');
+                let tempFileName: string | undefined;
+                const turnAbort = new AbortController();
+                activeAbort = turnAbort;
                 try {
                   const result = await api.agentTranscribe(await new Blob(parts, { type: 'audio/webm' }).arrayBuffer());
                   if (stopped) return;
@@ -104,11 +131,41 @@ export function useAgentCall(
                     handlers.current.report('Đang nghe');
                     return;
                   }
-                  const reply = await handlers.current.send(result.text);
-                  if (stopped || !reply) return;
-                  const voice = await api.ttsSynthesize({ provider: 'windows', text: reply.slice(0, 3000) });
+                  const reply = await handlers.current.send(result.text, turnAbort.signal);
+                  if (stopped || !reply.trim()) return;
+                  const ttsPrefs = (await handlers.current.resolveTts?.(reply)) || {};
                   if (stopped) return;
-                  if (!voice.ok || !(voice.dataUrl || voice.mediaUrl)) throw new Error(voice.error || 'Không phát được giọng trả lời.');
+                  const spokenText = reply.trim().slice(0, 3000);
+                  const baseFileName = `agent-call-${Date.now()}`;
+                  const primaryProvider = ttsPrefs.provider || 'windows';
+                  let voice = await api.ttsSynthesize({
+                    ...ttsPrefs,
+                    provider: primaryProvider,
+                    text: spokenText,
+                    fileName: `${baseFileName}-1`
+                  });
+                  if (stopped) {
+                    if (voice?.fileName) void api.ffmpeg?.remove?.(voice.fileName).catch(() => {});
+                    return;
+                  }
+                  // Nếu provider đang cấu hình lỗi/chưa bật server, tự dự phòng về Windows SAPI.
+                  if ((!voice?.ok || !(voice.dataUrl || voice.mediaUrl)) && primaryProvider !== 'windows') {
+                    if (voice?.fileName) void api.ffmpeg?.remove?.(voice.fileName).catch(() => {});
+                    voice = await api.ttsSynthesize({
+                      provider: 'windows',
+                      text: spokenText,
+                      speed: ttsPrefs.speed,
+                      fileName: `${baseFileName}-win`
+                    });
+                    if (stopped) {
+                      if (voice?.fileName) void api.ffmpeg?.remove?.(voice.fileName).catch(() => {});
+                      return;
+                    }
+                  }
+                  tempFileName = voice?.fileName;
+                  if (!voice?.ok || !(voice.dataUrl || voice.mediaUrl)) {
+                    throw new Error(voice?.error || 'Không phát được giọng trả lời.');
+                  }
                   handlers.current.report('Agent đang nói');
                   playback = new Audio(voice.dataUrl || voice.mediaUrl);
                   await new Promise<void>((resolve, reject) => {
@@ -121,6 +178,19 @@ export function useAgentCall(
                   if (!stopped) handlers.current.report(error instanceof Error ? error.message : 'Lỗi gọi thoại.');
                   return;
                 } finally {
+                  if (activeAbort === turnAbort) activeAbort = null;
+                  if (playback) {
+                    playback.onended = null;
+                    playback.onerror = null;
+                    playback.pause();
+                    playback.removeAttribute('src');
+                    playback.load();
+                    playback = undefined;
+                  }
+                  finishPlayback = undefined;
+                  if (tempFileName) {
+                    void api.ffmpeg?.remove?.(tempFileName).catch(() => {});
+                  }
                   processing = false;
                 }
                 if (!stopped) handlers.current.report(mutedNow ? 'Mic đã tắt' : 'Đang nghe');

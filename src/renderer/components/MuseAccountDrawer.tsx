@@ -61,9 +61,42 @@ export default function MuseAccountDrawer() {
     return () => { unsub?.(); };
   }, [showMuseAccountDrawer]);
 
+  useEffect(() => {
+    if (!showMuseAccountDrawer) {
+      setProxyInputs({});
+      return;
+    }
+    if (accounts.length === 0 || !api?.proxyGet) return;
+    let cancelled = false;
+    Promise.all(
+      accounts.map(async (acc) => {
+        try {
+          const cfg = await api.proxyGet(acc.id);
+          if (!cfg || cfg.mode === 'direct' || !cfg.host) return [acc.id, ''] as const;
+          const scheme = cfg.mode === 'socks5' ? 'socks5://' : '';
+          const auth = cfg.username ? `${cfg.username}${cfg.password ? `:${cfg.password}` : ''}@` : '';
+          const port = cfg.port ? `:${cfg.port}` : '';
+          return [acc.id, `${scheme}${auth}${cfg.host}${port}`] as const;
+        } catch {
+          return [acc.id, ''] as const;
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      setProxyInputs((prev) => {
+        const next = { ...prev };
+        for (const [id, val] of entries) {
+          if (next[id] === undefined && val) next[id] = val;
+        }
+        return next;
+      });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [showMuseAccountDrawer, accounts]);
+
   if (!showMuseAccountDrawer) return null;
 
-  const readyCount = accounts.filter((a) => a.enabled && a.status !== 'need_login' && a.status !== 'quota' && a.status !== 'error').length;
+  const readyCount = accounts.filter((a) => a.enabled && (a.status === 'ready' || a.status === 'busy')).length;
   const filtered = accounts.filter((a) => !search.trim() || a.name.toLowerCase().includes(search.toLowerCase()));
 
   const handleAdd = async () => {
@@ -116,14 +149,20 @@ export default function MuseAccountDrawer() {
   const handleSaveProxy = async (acc: MuseAccountItem) => {
     const raw = (proxyInputs[acc.id] || '').trim();
     if (!raw) {
-      await api?.proxySet?.(acc.id, { enabled: false }, acc.partition);
+      await api?.proxySet?.(acc.id, { mode: 'direct', host: '', port: '' }, acc.partition);
       addLog(`Đã tắt proxy riêng cho ${acc.name}`);
       return;
     }
-    const [hostPort, auth] = raw.includes('@') ? raw.split('@').reverse() : [raw, ''];
+    const mode = /^socks5:\/\//i.test(raw) ? 'socks5' : 'http';
+    const cleaned = raw.replace(/^(?:socks5|https?):\/\//i, '');
+    const [hostPort, auth] = cleaned.includes('@') ? cleaned.split('@').reverse() : [cleaned, ''];
     const [host, portStr] = hostPort.split(':');
     const [username, password] = auth ? auth.split(':') : ['', ''];
-    await api?.proxySet?.(acc.id, { enabled: true, host, port: Number(portStr) || 8080, username, password }, acc.partition);
+    await api?.proxySet?.(
+      acc.id,
+      { mode, host: (host || '').trim(), port: String(Number(portStr) || 8080), username, password },
+      acc.partition
+    );
     addLog(`Đã lưu proxy cho ${acc.name} (mật khẩu không ghi vào log)`);
   };
 

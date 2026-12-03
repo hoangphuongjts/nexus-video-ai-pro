@@ -5,6 +5,7 @@ export interface StudioAutoRun {
   id: string;
   status: 'running' | 'paused' | 'ready';
   ignoredJobIds: string[];
+  sceneIds?: string[];
   reason?: string;
 }
 
@@ -21,9 +22,20 @@ export function startStudioAutoRun(id: string, jobs: QuickJob[]): StudioAutoRun 
   return { id, status: 'running', ignoredJobIds: jobs.filter((job) => !active(job)).map((job) => job.id) };
 }
 
+export function pauseStudioAutoWithoutScript(project: ProjectData, reason: string): ProjectData {
+  const run = project.studioAutoRun;
+  if (run?.status !== 'running' || project.scenes.length ||
+      project.pendingAiProposals?.some(({ command }) => command.action === 'create_scenes')) return project;
+  return { ...project, studioAutoRun: { ...run, status: 'paused', reason } };
+}
+
 export function nextStudioAutoStep(project: Pick<ProjectData, 'scenes' | 'quickJobs'>, run: StudioAutoRun): AutoStep {
-  if (!project.scenes.length) return { type: 'script' };
-  const videosMissing = project.scenes.filter((scene) => !hasSceneVideo(scene));
+  const sceneIds = run.sceneIds && new Set(run.sceneIds);
+  const scenes = sceneIds ? project.scenes.filter((scene) => sceneIds.has(scene.id)) : project.scenes;
+  if (!scenes.length) {
+    return sceneIds ? { type: 'pause', reason: 'Các cảnh của lô này đã bị xóa.' } : { type: 'script' };
+  }
+  const videosMissing = scenes.filter((scene) => !hasSceneVideo(scene));
   const imagesMissing = videosMissing.filter((scene) => !hasImage(scene));
   if (imagesMissing.length) return mediaStep('image', imagesMissing, project.quickJobs, run);
   if (videosMissing.some((scene) => !scene.imageApproved)) return { type: 'approve' };

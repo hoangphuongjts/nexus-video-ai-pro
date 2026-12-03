@@ -34,7 +34,9 @@ export async function queueMuseScenes(
     // thấy ảnh.
     const lockedCast = cast.filter((character) => character.faceLocked);
     const hasFaceRefs = cast.some((character) => (character.faceImages || []).length > 0);
-    const quickProduct = scene.quickProductTitle && project.quickProducts?.find((item) => item.title.trim() === scene.quickProductTitle);
+    const quickProduct = scene.quickProductId
+      ? project.quickProducts?.find((item) => item.id === scene.quickProductId)
+      : project.quickProducts?.find((item) => item.title.trim() === scene.quickProductTitle);
     const lockedProductImages = !scene.hasProduct ? []
       : quickProduct ? quickProduct.selectedImages
       : !scene.quickProductTitle || scene.quickProductTitle === project.product.title?.trim() ? project.product.lockedImages || [] : [];
@@ -49,6 +51,8 @@ export async function queueMuseScenes(
       : '';
     return {
       jobId: crypto.randomUUID(), projectId: project.id, sceneId: scene.id, kind,
+      productId: scene.quickProductId || '',
+      variantIndex: scene.quickVariantIndex,
       preferredAccountId: project.scriptCfg.preferredAccountId || 'auto',
       aspectRatio: project.scriptCfg.aspectRatio,
       prompt: [
@@ -69,7 +73,7 @@ export async function queueMuseScenes(
   });
   if (!payloads.length) return { count: 0, jobIds: [] };
   const jobs: QuickJob[] = payloads.map((item) => ({
-    id: item.jobId, kind, sceneId: item.sceneId, prompt: item.prompt, productId: '',
+    id: item.jobId, kind, sceneId: item.sceneId, prompt: item.prompt, productId: item.productId, variantIndex: item.variantIndex,
     title: (kind === 'image' ? 'Ảnh cảnh ' : 'Clip cảnh ') + scenes.find((scene) => scene.id === item.sceneId)?.index,
     status: 'queued', progress: 0, eta: '', stepText: 'Chờ tài khoản Muse'
   }));

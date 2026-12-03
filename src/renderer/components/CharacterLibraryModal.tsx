@@ -1,8 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { X, Upload, Plus, Trash2, Lock, Unlock, Sparkles } from 'lucide-react';
+import { X, Upload, Plus, Trash2, Lock, Unlock, Sparkles, Copy } from 'lucide-react';
 import { useApp, type CharacterRef } from '../core/AppContext';
 import { resolveCastIds } from '../../shared/projectState';
+import { VOICE_NAME_TO_PRESET, unmappedVoiceReason } from '../../shared/voiceNameMap';
 import VoiceLibraryModal from './VoiceLibraryModal';
+
+const CHARACTER_MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuyên gia, điềm tĩnh'];
+const UNMAPPED_REGIONAL_VOICES = [
+  'Bé gái Hà Nội',
+  'Bé trai Hà Nội',
+  'Nữ Miền Tây (Ngọt ngào)',
+  'Nam Miền Tây (Thân thiện)'
+];
+const REGIONAL_VOICE_OPTIONS = [...Object.keys(VOICE_NAME_TO_PRESET), ...UNMAPPED_REGIONAL_VOICES];
 
 export function generateCharacterFromIdea(ideaRaw: string, indexOffset = 1): CharacterRef {
   const idea = ideaRaw.trim();
@@ -25,10 +35,12 @@ export function generateCharacterFromIdea(ideaRaw: string, indexOffset = 1): Cha
   if (/năng động|vui|genz|trẻ trung|sôi nổi/i.test(lower)) mood = 'Vui tươi, năng động';
   else if (/chuyên gia|doanh nhân|uy tín|trầm|cổ/i.test(lower)) mood = 'Chuyên gia, điềm tĩnh';
 
+  const isAnimalSpeaking = /động vật|thú cưng|mèo|chó|vẹt|gấu|thỏ|cáo|hoạt hình|biết nói|nhép miệng/i.test(lower);
+
   const voice =
     gender === 'Nam'
-      ? region.includes('Nam') ? 'Nam Sài Gòn (Ấm)' : 'Nam Hà Nội (Trầm)'
-      : region.includes('Nam') ? 'Nữ Sài Gòn (Năng động)' : 'Nữ Hà Nội (Tự nhiên)';
+      ? region.includes('Nam') ? 'Nam Sài Gòn (Ấm áp)' : 'Nam Hà Nội (Tâm sự)'
+      : region.includes('Nam') ? 'Nữ Sài Gòn (Tự nhiên)' : 'Nữ Hà Nội (Bạn bè)';
 
   const shortName = idea.split(/[,.(]/)[0].trim().slice(0, 32) || `Nhân vật AI ${indexOffset}`;
   const seed = String(Math.floor(100000 + Math.random() * 899999));
@@ -45,6 +57,7 @@ export function generateCharacterFromIdea(ideaRaw: string, indexOffset = 1): Cha
     faceDescription: `Khối khóa khuôn mặt (${gender}, ${age} tuổi): giữ nguyên đường nét gương mặt, kiểu tóc, màu da và trang phục theo seed ${seed} trong mọi góc máy.`,
     faceImages: [],
     seed,
+    isAnimalSpeaking,
     locked: true,
     faceLocked: true
   };
@@ -164,6 +177,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
       faceDescription: 'Gương mặt sắc nét, giữ nguyên đường nét giữa các cảnh',
       faceImages: [],
       seed: String(Math.floor(100000 + Math.random() * 899999)),
+      isAnimalSpeaking: false,
       locked: true,
       faceLocked: true
     };
@@ -245,6 +259,15 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                   <option value="Miền Tây">Miền Tây</option>
                 </select>
               </div>
+              <div className="row" style={{ marginBottom: 8, gap: 12, flexWrap: 'wrap' }}>
+                <select className="select" style={{ width: 220 }} aria-label="Biểu cảm mặc định bản nháp" value={draftChar.mood} onChange={(e) => setDraftChar({ ...draftChar, mood: e.target.value })}>
+                  {CHARACTER_MOODS.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+                <label className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
+                  <input type="checkbox" checked={Boolean(draftChar.isAnimalSpeaking)} onChange={(e) => setDraftChar({ ...draftChar, isAnimalSpeaking: e.target.checked })} />
+                  <span>Nhân vật là động vật biết nói (nhép miệng như người)</span>
+                </label>
+              </div>
               <div className="row">
                 <button className="btn btn-success" onClick={handleSaveDraftChar}>Lưu hồ sơ vào thư viện</button>
                 <button className="btn" onClick={() => setDraftChar(null)}>Hủy bản nháp</button>
@@ -296,6 +319,25 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                   {shown.faceLocked ? <Lock size={13} /> : <Unlock size={13} />} Khóa khuôn mặt xuyên suốt
                 </button>
               </div>
+              {(shown.faceImages || []).length === 0 && (
+                <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 10, padding: 8, border: '1px dashed var(--border)', borderRadius: 6 }}>
+                  <div style={{ marginBottom: 6 }}>
+                    Chưa có ảnh khuôn mặt — có thể tải 1–5 ảnh góc khác nhau hoặc sao chép mô tả để tạo ảnh chân dung mẫu.
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ fontSize: 11 }}
+                    onClick={() => {
+                      const prompt = `Ảnh chân dung chính diện rõ mặt nền sạch: ${shown.name}, ${shown.gender}, ${shown.age} tuổi, biểu cảm ${shown.mood}. ${shown.appearance}. ${shown.faceDescription}`;
+                      navigator.clipboard?.writeText?.(prompt);
+                      addLog(`Đã sao chép mô tả tạo chân dung cho "${shown.name}".`);
+                    }}
+                  >
+                    <Copy size={12} /> Sao chép mô tả tạo chân dung
+                  </button>
+                </div>
+              )}
               <label className="label">Face Seed cố định</label>
               <input className="input" value={shown.seed} onChange={(e) => patchDraft({ seed: e.target.value })} />
             </div>
@@ -328,14 +370,50 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                 </div>
                 <div>
                   <label className="label">GIỌNG</label>
+                  {!shown.voiceBinding && (
+                    <select
+                      className="select"
+                      aria-label="Chọn giọng vùng miền cho nhân vật"
+                      style={{ marginBottom: 4 }}
+                      value={REGIONAL_VOICE_OPTIONS.includes(shown.voice) ? shown.voice : ''}
+                      onChange={(e) => {
+                        if (e.target.value) patchDraft({ voice: e.target.value });
+                      }}
+                    >
+                      <option value="">— Chọn nhanh giọng vùng miền —</option>
+                      {REGIONAL_VOICE_OPTIONS.map((v) => (
+                        <option key={v} value={v}>
+                          {v}{VOICE_NAME_TO_PRESET[v] ? '' : ' (chưa có giọng)'}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <input className="input" aria-label="Giọng nhân vật" value={shown.voice} readOnly={Boolean(shown.voiceBinding)}
                     onChange={(e) => patchDraft({ voice: e.target.value })} />
+                  {!shown.voiceBinding && unmappedVoiceReason(shown.voice) && (
+                    <div style={{ fontSize: 11, color: 'var(--warning)', marginTop: 3 }}>
+                      ⚠ {shown.voice}: {unmappedVoiceReason(shown.voice)}
+                    </div>
+                  )}
                   <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
                     <button className="btn" onClick={() => setPickingVoice(true)}>{shown.voiceBinding ? 'Đổi giọng đã khóa' : 'Chọn & khóa giọng'}</button>
                     {shown.voiceBinding && <button className="btn" onClick={() => patchDraft({ voiceBinding: undefined })}>Bỏ khóa giọng</button>}
                   </div>
                   {shown.voiceBinding && <small>{shown.voiceBinding.provider} · {shown.voiceBinding.voiceId}</small>}
                 </div>
+              </div>
+              <div className="grid-2" style={{ marginBottom: 8, alignItems: 'center' }}>
+                <div>
+                  <label className="label">BIỂU CẢM MẶC ĐỊNH</label>
+                  <select className="select" aria-label="Biểu cảm mặc định" value={shown.mood} onChange={(e) => patchDraft({ mood: e.target.value })}>
+                    {CHARACTER_MOODS.map((m) => <option key={m} value={m}>{m}</option>)}
+                    {!CHARACTER_MOODS.includes(shown.mood) && <option value={shown.mood}>{shown.mood}</option>}
+                  </select>
+                </div>
+                <label className="row" style={{ cursor: 'pointer', fontSize: 12, paddingTop: 14 }}>
+                  <input type="checkbox" checked={Boolean(shown.isAnimalSpeaking)} onChange={(e) => patchDraft({ isAnimalSpeaking: e.target.checked })} />
+                  <span>Động vật biết nói (nhép miệng như người)</span>
+                </label>
               </div>
               <label className="label">TRANG PHỤC, PHONG CÁCH</label>
               <input className="input" style={{ marginBottom: 12 }} value={shown.appearance} onChange={(e) => patchDraft({ appearance: e.target.value })} />

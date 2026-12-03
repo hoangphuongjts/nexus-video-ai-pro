@@ -82,10 +82,27 @@ export function mergeClipDuration(durationSec: number, speed: number): number {
   return mergeClipFrameCount(durationSec, speed) / MERGE_FPS;
 }
 
+/** Xây chuỗi bộ lọc `atempo` (FFmpeg giới hạn mỗi nút [0.5, 2.0]). */
+function buildAtempoChain(speed: number): string {
+  const clamped = Math.max(0.25, Math.min(4.0, speed));
+  const steps: string[] = [];
+  let rem = clamped;
+  while (rem > 2.0) {
+    steps.push('atempo=2.0');
+    rem /= 2.0;
+  }
+  while (rem < 0.5) {
+    steps.push('atempo=0.5');
+    rem /= 0.5;
+  }
+  steps.push('atempo=' + rem.toFixed(2));
+  return steps.join(',');
+}
+
 export function buildVoicePreparationArgs(input: string, output: string, speed: number, trimSilence: boolean): string[] {
   // Đảo tiếng để cắt đuôi bằng cùng bộ lọc, giữ nguyên các khoảng nghỉ giữa câu.
   const filters = trimSilence ? [TRIM_VOICE_START, 'areverse', TRIM_VOICE_START, 'areverse'] : [];
-  if (speed !== 1) filters.push('atempo=' + speed.toFixed(2));
+  if (speed !== 1) filters.push(buildAtempoChain(speed));
   return ['-i', '@work/' + input, '-vn', ...(filters.length ? ['-af', filters.join(',')] : []), '-c:a', 'pcm_s16le', '@work/' + output];
 }
 
@@ -93,7 +110,7 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
   const [w, h] = opts.aspectRatio === '16:9' ? [1920, 1080] : [1080, 1920];
   const speed = opts.playbackSpeed > 0 ? opts.playbackSpeed : 1;
   const ptsExpr = speed !== 1 ? `,setpts=${(1 / speed).toFixed(4)}*PTS` : '';
-  const atempoExpr = speed !== 1 ? `,atempo=${speed.toFixed(2)}` : '';
+  const atempoExpr = speed !== 1 ? `,${buildAtempoChain(speed)}` : '';
 
   const args: string[] = [];
   const filterParts: string[] = [];

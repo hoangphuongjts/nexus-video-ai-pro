@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Film, Music, Image as ImageIcon, Play, FolderOpen, Download, Upload, Sparkles, Volume2, AlertCircle } from 'lucide-react';
-import { useApp, type CompletedVideoItem, type MergeConfig } from '../../core/AppContext';
+import { useApp, type CompletedVideoItem, type MergeConfig, type ScriptConfig } from '../../core/AppContext';
 import { getMergeClipSelection, getQuickMergeVariants } from './mergeClipSelection';
 import { fitVoiceToScene, probeMergeInput } from './mergeMedia';
 import { hasSceneVideo } from '../../../shared/projectState';
@@ -8,6 +8,14 @@ import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import { buildMergeFfmpegArgs, buildSrtContent, buildVoicePreparationArgs, mergeClipDuration, type ClipInputSpec, type SubtitleCue, type VoiceSegmentSpec } from '../../../shared/ffmpegPipeline';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
 import { checkAgentMuse, checkAgentProvider, getProviderPreference } from '../ai/marketingExecutor';
+import { DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
+import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
+
+function resolveTtsSpeed(speed: ScriptConfig['speed'] | undefined): number {
+  if (speed === 'Chậm rãi') return 0.85;
+  if (speed === 'Nhanh') return 1.2;
+  return 1;
+}
 
 export interface CaptionGenerationContext {
   projectName?: string;
@@ -173,7 +181,10 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     if (variantPreviewSceneId) setSelectedSceneId(variantPreviewSceneId);
   }, [variantPreviewSceneId, setSelectedSceneId]);
   const mergeProductTitle = selectedVariant?.productTitle || product.title;
-  const variantProduct = selectedVariant && activeProject.quickProducts.find((item) => item.title.trim() === selectedVariant.productTitle);
+  const findVariantProduct = (variant: MergeVariant) => activeProject.quickProducts.find((item) =>
+    variant.productId ? item.id === variant.productId : item.title.trim() === variant.productTitle
+  );
+  const variantProduct = selectedVariant && findVariantProduct(selectedVariant);
   const baseMergeCfg: MergeConfig = activeProject.mergeCfg || {
     trimSilence: true,
     subEnabled: true,
@@ -275,10 +286,20 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
   };
   const [testingTts, setTestingTts] = useState(false);
   const [ttsPreviewUrl, setTtsPreviewUrl] = useState('');
+  const [ttsPreviewNote, setTtsPreviewNote] = useState('');
+  const testVoiceFileRef = useRef<string | null>(null);
   const [showVoiceModal, setShowVoiceModal] = useState(false);
   const useProjectSubfolder = mCfg.useProjectSubfolder ?? true;
   const excludedSceneIds = mCfg.excludedSceneIds || [];
   const { clips: orderedClips, extras, scopedScenes, missingScenes } = getMergeClipSelection(scenes, capturedClips, scopedSceneIds, excludedSceneIds);
+  const effectiveVoiceSummary = resolveDialogueVoice({
+    language: scriptCfg.language,
+    voiceName: scriptCfg.voiceName,
+    voiceId: scriptCfg.voiceId,
+    provider: scriptCfg.ttsProvider,
+    sampleText: scopedScenes[0]?.dialogue || scriptCfg.generalIdea,
+    defaultVoiceId: DEFAULT_VOICE_ID
+  });
 
   const toggleScene = (id: string, included: boolean) => {
     patchMerge({ excludedSceneIds: included ? excludedSceneIds.filter((value) => value !== id) : [...excludedSceneIds, id] });
@@ -293,32 +314,51 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     const unsub = api.onFfmpegProgress?.((p: any) => {
       if (renderingJobId.current && p?.jobId === renderingJobId.current && p.time) setRenderProgress(`Đang render... (${p.time})`);
     });
-    return () => { unsub?.(); };
+    return () => {
+      unsub?.();
+      if (testVoiceFileRef.current) {
+        void api?.ffmpeg?.remove?.(testVoiceFileRef.current).catch(() => {});
+        testVoiceFileRef.current = null;
+      }
+    };
   }, []);
 
   const handleTestVoice = async () => {
     setTestingTts(true);
     setRenderError('');
+    setTtsPreviewNote('');
+    if (testVoiceFileRef.current) {
+      void api?.ffmpeg?.remove?.(testVoiceFileRef.current).catch(() => {});
+      testVoiceFileRef.current = null;
+    }
     try {
       const ttsCfg = (await api.store.get('ttsCfg')) || {};
+      const voiceLib: any[] = (await api.store.get('voiceLibrary')) || [];
       const text = 'Xin chào, đây là giọng đọc thử nghiệm từ Nexus Video AI Pro.';
-      const voice = resolveStudioDialogue(scriptCfg, ttsCfg, [], undefined, text);
+      const voice = resolveStudioDialogue(scriptCfg, ttsCfg, voiceLib, undefined, text);
+      if (voice.note) addLog('[Giọng thoại] ' + voice.note);
+      if (voice.warning) addLog('[Giọng thoại] ' + voice.warning, 'warning');
       const res = await api.ttsSynthesize({
         provider: voice.provider,
         text,
         voiceId: voice.voiceId,
         language: voice.languageCode,
+        speed: resolveTtsSpeed(scriptCfg.speed),
         endpoint: voice.endpoint,
         fallbackVoiceId: voice.fallbackVoiceId || undefined,
         fileName: `tts-test-${Date.now()}`
       });
+      if (res?.fileName) testVoiceFileRef.current = res.fileName;
+      if (res?.note) addLog('[Giọng thoại] ' + res.note, 'warning');
+      const notes = [voice.note, voice.warning, res?.note].filter(Boolean).join(' · ');
+      if (notes) setTtsPreviewNote(notes);
       if (!res?.ok) {
         const msg = res?.error || 'Lỗi tạo giọng đọc thử';
-        setRenderError(`Lỗi TTS (${scriptCfg.ttsProvider}): ${msg}`);
-        addLog(`Lỗi thử giọng ${scriptCfg.ttsProvider}: ${msg}`, 'error');
+        setRenderError(`Lỗi TTS (${voice.provider}): ${msg}`);
+        addLog(`Lỗi thử giọng ${voice.provider}: ${msg}`, 'error');
       } else {
-        setTtsPreviewUrl(res.dataUrl || '');
-        addLog(`Thử giọng ${scriptCfg.ttsProvider} thành công`);
+        setTtsPreviewUrl(res.mediaUrl || res.dataUrl || '');
+        addLog(`Thử giọng ${voice.provider} (${voice.voiceId || 'mặc định'}) thành công`);
       }
     } catch (err: any) {
       setRenderError(`Lỗi TTS: ${err.message}`);
@@ -364,7 +404,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
     setGeneratingCaption(true);
     setCaptionStatus('Đang tạo caption bằng AI trong tab...');
     try {
-      const details = selectedVariant && selectedVariant.productTitle !== product.title.trim() ? variantProduct : product;
+      const details = selectedVariant ? (variantProduct || product) : product;
       const sceneDialogues = scopedScenes
         .flatMap((scene) => {
           const lines = getStudioSceneDialogue({ dialogue: scene.dialogue || '', dialogueLines: scene.dialogueLines });
@@ -526,6 +566,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
               text: ln.text,
               voiceId: dlg.voiceId,
               language: dlg.languageCode,
+              speed: resolveTtsSpeed(scriptCfg.speed),
               fallbackVoiceId: dlg.fallbackVoiceId || undefined,
               endpoint: dlg.endpoint,
               fileName: `voice-${jobId}-${++segCounter}`
@@ -534,16 +575,21 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
             if (!ttsRes?.ok || !ttsRes.fileName) {
               throw new Error(`Lỗi tạo giọng ở Cảnh #${item.sceneIndex || '?'} lượt #${li + 1} (${dlg.label}): ${ttsRes?.error || 'Không tạo được âm thanh'}`);
             }
+            preparedFiles.push(ttsRes.fileName);
             lineCursor = await addVoiceLine(ttsRes.fileName, ln.text, lineCursor, startSec + effDur, `${item.label} · lượt thoại ${li + 1}`);
           }
         }
       } else {
         for (const entry of clipTimeline) {
-          if (entry.item.dialogue?.trim()) {
+          const fallbackLine = getStudioSceneDialogue({ dialogue: entry.item.dialogue || '', dialogueLines: entry.item.dialogueLines })
+            .map((line) => line.text)
+            .join(' ')
+            .trim();
+          if (fallbackLine) {
             cues.push({
               startSec: entry.startSec,
               endSec: entry.startSec + entry.effDur,
-              text: entry.item.dialogue
+              text: fallbackLine
             });
           }
         }
@@ -640,6 +686,11 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
         createdAt: new Date().toISOString()
       };
       addCompletedVideo(doneVideoItem);
+      const exportedProduct = variant?.productId ? findVariantProduct(variant) : undefined;
+      const sourceUrl = exportedProduct?.sourceUrl || exportedProduct?.url;
+      if (sourceUrl) void api.driveMarkDone?.(sourceUrl, activeProject.id).catch(() => {
+        addLog('Đã xuất MP4, nhưng chưa cập nhật được trạng thái kho link.', 'warning');
+      });
       setLastExportedItem(doneVideoItem);
       const audioDetails = silentAudio ? 'Không có tiếng' : lufs !== undefined && truePeak !== undefined
         ? `${lufs} LUFS, TP ${truePeak} dBTP` : 'Chưa đo được âm lượng';
@@ -759,7 +810,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
       <div className="card" style={{ padding: 10, marginBottom: 12 }}>
         <div style={{ fontSize: 12, fontWeight: 700, color: '#facc15', marginBottom: 4 }}>TÓM TẮT ĐẦU VÀO TRƯỚC KHI XUẤT</div>
         <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-          Dự án: <strong>{activeProject.name}</strong> • Tỷ lệ: <strong>{scriptCfg.aspectRatio}</strong> • Clip: <strong>{orderedClips.length}</strong> • Giọng: <strong>{scriptCfg.ttsProvider}</strong> (<code>{scriptCfg.voiceId || 'mặc định'}</code>) • Thư mục: <code>{outputFolder}</code>
+          Dự án: <strong>{activeProject.name}</strong> • Tỷ lệ: <strong>{scriptCfg.aspectRatio}</strong> • Clip: <strong>{orderedClips.length}</strong> • Giọng: <strong>{effectiveVoiceSummary.provider}</strong> (<code>{effectiveVoiceSummary.voiceId || 'mặc định'}</code>) • Thư mục: <code>{outputFolder}</code>
         </div>
         {missingScenes.length > 0 && <p role="status">Chưa có clip cho {missingScenes.map((scene) => 'cảnh ' + scene.index).join(', ')}.</p>}
         {!scopedSceneIds && (scopedScenes.some(hasSceneVideo) || extras.length > 0) && (
@@ -913,6 +964,9 @@ export default function Step4MergeExportTab({ onExport, sceneIds }: { onExport?:
             </button>
           </div>
 
+          {ttsPreviewNote && (
+            <div style={{ fontSize: 11.5, color: '#facc15', marginBottom: 8 }}>ℹ {ttsPreviewNote}</div>
+          )}
           {ttsPreviewUrl && (
             <audio controls src={ttsPreviewUrl} style={{ width: '100%', height: 32, marginBottom: 8 }} />
           )}

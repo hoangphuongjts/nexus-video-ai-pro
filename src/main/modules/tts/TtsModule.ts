@@ -5,7 +5,8 @@ import type { Container } from '../../core/Container';
 import type { FfmpegModule } from '../media/FfmpegModule';
 import type { SecretStore } from '../../core/SecretStore';
 import type { ConfigStore } from '../../core/ConfigStore';
-import { CIT_DEFAULT_ENDPOINT, CIT_WRONG_ENDPOINT, VIENEU_DEFAULT_ENDPOINT } from '../../../shared/voiceNameMap';
+import { CIT_DEFAULT_ENDPOINT, CIT_WRONG_ENDPOINT, VIENEU_DEFAULT_ENDPOINT, isOfflinePresetName } from '../../../shared/voiceNameMap';
+import { kokoroVoiceLanguage } from '../../../shared/kokoroVoices';
 import { probeVoiceServers, voiceServerDefs } from '../../../shared/onboarding';
 
 export interface TtsRequest {
@@ -64,9 +65,19 @@ export class TtsModule implements AppModule {
     return Array.from(this.providers.values()).map((p) => ({ id: p.id, label: p.label }));
   }
 
+  private resolveSecretStore(container: Container): SecretStore | undefined {
+    for (const key of ['secrets', 'secretStore']) {
+      try {
+        const candidate = container.resolve<SecretStore>(key);
+        if (candidate && typeof candidate.getSecret === 'function') return candidate;
+      } catch {}
+    }
+    return undefined;
+  }
+
   init(container: Container): void {
     this.ffmpeg = container.resolve<FfmpegModule>('ffmpegModule');
-    try { this.secrets = container.resolve<SecretStore>('secretStore'); } catch {}
+    this.secrets = this.resolveSecretStore(container);
     try { this.store = container.resolve<ConfigStore>('store'); } catch {}
     container.register('ttsModule', this);
   }
@@ -117,7 +128,7 @@ export class TtsModule implements AppModule {
   async getStatus(): Promise<Record<string, { configured: boolean; ready?: boolean; detail: string }>> {
     const elKey = this.secrets?.getSecret('tts.elevenlabs.apiKey') || '';
     const citEndpoint = this.getCitEndpoint();
-    const vieneuEndpoint = (this.store?.get('tts.vieneu.endpoint') as string) || 'http://127.0.0.1:8000/tts';
+    const vieneuEndpoint = (this.store?.get('tts.vieneu.endpoint') as string) || VIENEU_DEFAULT_ENDPOINT;
     return {
       windows: {
         configured: process.platform === 'win32',
@@ -177,13 +188,19 @@ export class TtsModule implements AppModule {
       req.fallbackVoiceId !== req.voiceId &&
       /400|not found|voice_id/i.test(result.error || '')
     ) {
+      const fallbackKokoroLang = kokoroVoiceLanguage(req.fallbackVoiceId);
+      const fallbackIsVietnamese = !fallbackKokoroLang && isOfflinePresetName(req.fallbackVoiceId);
+      const retryLanguage = fallbackKokoroLang || (fallbackIsVietnamese ? 'vi' : undefined);
       const retry = await provider.synthesize(
-        { ...req, apiKey, endpoint, fileName: baseName, voiceId: req.fallbackVoiceId, language: 'vi' },
+        { ...req, apiKey, endpoint, fileName: baseName, voiceId: req.fallbackVoiceId, language: retryLanguage },
         this.ffmpeg.workDir
       );
       if (retry.ok && retry.fileName) {
         if (!retry.mediaUrl) retry.mediaUrl = `nexus-media://work/${encodeURIComponent(retry.fileName)}`;
-        retry.note = `Giọng Kokoro ${req.voiceId} lỗi (${(result.error || '').slice(0, 80)}) — đã tự đổi sang giọng Việt ${req.fallbackVoiceId} để thoại vẫn ra tiếng. Mở app CIT Voice Studio và tải model Kokoro để dùng giọng Kokoro.`;
+        const errSnippet = (result.error || '').slice(0, 80);
+        retry.note = fallbackIsVietnamese
+          ? `Giọng Kokoro ${req.voiceId} lỗi (${errSnippet}) — đã tự đổi sang giọng Việt ${req.fallbackVoiceId} để thoại vẫn ra tiếng. Mở app CIT Voice Studio và tải model Kokoro để dùng giọng Kokoro.`
+          : `Giọng ${req.voiceId} lỗi (${errSnippet}) — đã tự đổi sang giọng dự phòng ${req.fallbackVoiceId} để thoại vẫn ra tiếng.`;
         return retry;
       }
     }

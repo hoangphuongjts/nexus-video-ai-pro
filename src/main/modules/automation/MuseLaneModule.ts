@@ -751,19 +751,40 @@ export class MuseLaneModule implements AppModule {
   assignUnassignedImage(imageId: string, jobId: string, runId: string) {
     const held = this.unassignedImages.get(imageId);
     if (!held) return { ok: false, error: 'Không tìm thấy ảnh chờ gán.' };
-    const task = this.activeTaskByLane.get(held.laneId);
-    if (!runId || !task?.sceneId || task.kind !== 'image' || task.jobId !== jobId || task.runId !== runId) {
+    const activeTask = this.activeTaskByLane.get(held.laneId);
+    const runTask = runId ? this.runsByRunId.get(runId) : undefined;
+    const isActiveMatch = Boolean(
+      runId && activeTask?.sceneId && activeTask.kind === 'image' && activeTask.jobId === jobId && activeTask.runId === runId
+    );
+    const isRecoverableRunMatch = Boolean(
+      !isActiveMatch &&
+      runId &&
+      runTask?.sceneId &&
+      runTask.kind === 'image' &&
+      runTask.jobId === jobId &&
+      runTask.workerId === held.laneId &&
+      this.activeRunIdByJobId.get(jobId) === runId &&
+      !this.completedRunIds.has(runId) &&
+      !this.completedJobIds.has(jobId) &&
+      !this.canceledRunIds.has(runId) &&
+      !this.canceledJobIds.has(jobId)
+    );
+    if (!isActiveMatch && !isRecoverableRunMatch) {
       return { ok: false, error: 'Tác vụ đã đổi hoặc không thuộc cửa sổ Muse của ảnh.' };
     }
     if (held.mediaId && !this.mediaStore?.resolveMedia?.(held.mediaId).exists) {
       return { ok: false, error: 'Không còn tệp ảnh đã lưu.' };
     }
-    const result = this.handleCapturedImage(held.laneId, {
+    const data = {
       base64: held.base64 || '', mimeType: held.mimeType, width: held.width, height: held.height, jobId, runId
-    }, held);
+    };
+    const result: ReturnType<MuseLaneModule['handleCapturedImage']> = isActiveMatch
+      ? this.handleCapturedImage(held.laneId, data, held)
+      : this.saveCapturedImage(runTask!, held.laneId, data, held);
     if (!result.ok || result.unassigned || result.duplicateIgnored) {
       return { ok: false, error: result.error || 'Tác vụ không còn nhận ảnh.' };
     }
+    if (isRecoverableRunMatch) this.failedRunIds.delete(runId);
     this.unassignedImages.delete(imageId);
     if (!held.mediaId) {
       try { this.ffmpegModule.remove?.(imageId); } catch { /* ảnh đã gán */ }
@@ -831,17 +852,17 @@ export class MuseLaneModule implements AppModule {
     };
     pushReference(payload?.referenceImageUrl, payload?.referenceImageMediaId, 'anh-dau-canh');
     pushReference(payload?.backgroundRef?.image, payload?.backgroundRef?.mediaId, 'boi-canh');
-    // Ảnh mặt nhân vật theo thứ tự cast
+    // Ảnh mặt nhân vật theo thứ tự cast (data URL hoặc nexus-media://; link http đã prefetch ở dispatch)
     const chars = Array.isArray(payload?.lockedCharacters) ? payload.lockedCharacters : [];
     chars.forEach((ch: any, ci: number) => {
       const faces = Array.isArray(ch?.faceImages) ? ch.faceImages : [];
       faces.slice(0, 5).forEach((url: unknown, fi: number) => {
-        pushDataUrl(url, `nhan-vat-${ci + 1}-${safeName(ch?.name)}-anh-${fi + 1}`);
+        pushReference(url, undefined, `nhan-vat-${ci + 1}-${safeName(ch?.name)}-anh-${fi + 1}`);
       });
     });
-    // Ảnh sản phẩm đã khóa (chỉ data URL)
+    // Ảnh sản phẩm đã khóa (data URL hoặc nexus-media://; link http đã prefetch ở dispatch)
     const prods = Array.isArray(payload?.lockedProductImages) ? payload.lockedProductImages : [];
-    prods.forEach((url: unknown, i: number) => pushDataUrl(url, `san-pham-${i + 1}`));
+    prods.forEach((url: unknown, i: number) => pushReference(url, undefined, `san-pham-${i + 1}`));
     return out;
   }
 
@@ -1043,6 +1064,73 @@ export class MuseLaneModule implements AppModule {
     return { ok: true, queuedCount: incoming.length, acknowledgedJobIds: [...acknowledgedJobIds] };
   }
 
+  private async waitForLaneComposer(laneId: string, maxWaitMs = 4000): Promise<void> {
+    const lane = this.lanes.get(laneId);
+    const wc: any = lane?.win && !lane.win.isDestroyed() ? lane.win.webContents : null;
+    if (!wc || typeof wc.executeJavaScript !== 'function') return;
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      const cur = this.lanes.get(laneId);
+      if (!cur || cur.win.isDestroyed()) return;
+      try {
+        const ready = await cur.win.webContents.executeJavaScript(
+          `Boolean(document.querySelector('textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"], [contenteditable="true"], input[type="password"]'))`
+        );
+        if (ready) return;
+      } catch {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  private async fetchRemoteImageAsDataUrl(url: string): Promise<string | null> {
+    if (!/^https?:\/\//i.test(url)) return null;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return null;
+      const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/')) return null;
+      const mime = contentType.split(';')[0].trim();
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > 10 * 1024 * 1024) return null;
+      return `data:${mime};base64,${buf.toString('base64')}`;
+    } catch {
+      return null;
+    }
+  }
+
+  private async prefetchRemoteImagesForJob(job: BatchJobInput): Promise<BatchJobInput> {
+    const hasRemoteProd = Array.isArray(job.lockedProductImages) && job.lockedProductImages.some((u) => typeof u === 'string' && /^https?:\/\//i.test(u));
+    const hasRemoteFace = Array.isArray(job.lockedCharacters) && job.lockedCharacters.some((c) =>
+      Array.isArray(c?.faceImages) && c.faceImages.some((u: unknown) => typeof u === 'string' && /^https?:\/\//i.test(u))
+    );
+    if (!hasRemoteProd && !hasRemoteFace) return job;
+
+    let budget = MAX_COMMAND_ATTACHMENTS;
+    const lockedCharacters = Array.isArray(job.lockedCharacters)
+      ? await Promise.all(job.lockedCharacters.map(async (c) => {
+        if (!Array.isArray(c?.faceImages) || budget <= 0) return c;
+        const faceImages = await Promise.all(c.faceImages.slice(0, 5).map(async (u: unknown) => {
+          if (typeof u !== 'string' || !/^https?:\/\//i.test(u) || budget <= 0) return u;
+          budget -= 1;
+          return (await this.fetchRemoteImageAsDataUrl(u)) || u;
+        }));
+        return { ...c, faceImages };
+      }))
+      : job.lockedCharacters;
+
+    const lockedProductImages = Array.isArray(job.lockedProductImages)
+      ? await Promise.all(job.lockedProductImages.map(async (u) => {
+        if (typeof u !== 'string' || !/^https?:\/\//i.test(u) || budget <= 0) return u;
+        budget -= 1;
+        return (await this.fetchRemoteImageAsDataUrl(u)) || u;
+      }))
+      : job.lockedProductImages;
+
+    return { ...job, lockedCharacters, lockedProductImages };
+  }
+
   private async _dispatchAvailableLanes(): Promise<void> {
     if (this.waitingForProjectRestore) return;
     if (this.isDispatching) {
@@ -1060,12 +1148,15 @@ export class MuseLaneModule implements AppModule {
             const prepared = await this.ensure(laneId);
             if (prepared.canceled) continue;
             if (!prepared.ok) throw new Error('Không mở được phiên Muse.');
+            if (prepared.created) await this.waitForLaneComposer(laneId);
             if (!this.batchQueue.includes(headJob) || this.activeTaskByLane.has(laneId)) continue;
 
             const refreshed = this.accounts.find((item) => item.id === accountId);
             if (this.agentAccountId() === accountId || this.runningTaskCount() >= (this.globalConcurrency ?? Infinity) ||
                 (refreshed && (!refreshed.enabled || ['paused', 'quota', 'need_login', 'error'].includes(refreshed.status) ||
                   this.runningTaskCount(accountId) >= (refreshed.maxConcurrent ?? Infinity)))) continue;
+            const jobToSend = await this.prefetchRemoteImagesForJob(headJob);
+            if (!this.batchQueue.includes(headJob) || this.activeTaskByLane.has(laneId)) continue;
             // Commit the handoff before sending so a crash cannot replay an uncertain job.
             if (!this.replaceBatchQueue(this.batchQueue.filter((job) => job !== headJob))) {
               this.emitToRenderer('muse:jobStatus', {
@@ -1075,7 +1166,7 @@ export class MuseLaneModule implements AppModule {
               });
               return;
             }
-            const sent = this.send(laneId, headJob);
+            const sent = this.send(laneId, jobToSend);
             if (sent.ok) {
               this.lastDispatchByAccount.set(accountId, ++this.dispatchOrder);
               this.emitToRenderer('muse:jobStatus', {
@@ -1887,6 +1978,9 @@ export class MuseLaneModule implements AppModule {
     this.accountRecoveryStopped = true;
     if (this.accountRecoveryTimer) clearTimeout(this.accountRecoveryTimer);
     this.accountRecovery.clear();
+    for (const timer of this.imageWatchTimers.values()) clearTimeout(timer);
+    this.imageWatchTimers.clear();
+    this.imageWatchAttempts.clear();
     for (const { controller } of this.openingLanes.values()) controller.abort();
     this.openingLanes.clear();
     for (const lane of this.lanes.values()) {

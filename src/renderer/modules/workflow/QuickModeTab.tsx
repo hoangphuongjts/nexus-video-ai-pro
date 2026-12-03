@@ -1,11 +1,49 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2, Search, Square, Play, Eye, RotateCw } from 'lucide-react';
-import { useApp, type QuickProduct, type QuickJob } from '../../core/AppContext';
+import { useApp, type QuickProduct, type QuickJob, type SceneItem } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import UnassignedClipTray from './UnassignedClipTray';
 import MuseJobActions from './MuseJobActions';
-import { markUnacknowledgedQuickJobs } from '../../../shared/projectState';
+import { queueMuseScenes } from './museSceneJobs';
+import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
+import { markUnacknowledgedQuickJobs, validateCreateScenesPayload } from '../../../shared/projectState';
 import { parseProductLine, pickProductTitle } from '../../../shared/quickProductLine';
+import { DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, isOfflinePresetName, resolvePresetForVoiceName } from '../../../shared/voiceNameMap';
+import { KOKORO_VOICES, kokoroVoiceByVoiceName, kokoroVoiceLabel } from '../../../shared/kokoroVoices';
+
+const QUICK_VISUAL_STYLES = ['Vlog thực tế', 'Điện ảnh', 'Review sản phẩm', 'Livestream bán hàng', 'Hoài cổ 90s', 'Hoạt hình 3D'];
+const QUICK_MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuyên gia, điềm tĩnh'];
+const QUICK_LANGUAGES = [
+  'Tự nhận theo ý tưởng',
+  'Tiếng Việt',
+  'English',
+  '中文',
+  'Français',
+  '日本語',
+  'Português',
+  'हिन्दी',
+  '한국어',
+  'ไทย',
+  'Bahasa Indonesia',
+  'Bahasa Melayu',
+  'Filipino',
+  'Español'
+];
+const QUICK_REGIONS = ['Miền Bắc (Hà Nội)', 'Miền Nam (Sài Gòn)', 'Miền Tây'];
+const QUICK_VOICES_BY_REGION: Record<string, string[]> = {
+  'Miền Bắc (Hà Nội)': [
+    'Nữ Hà Nội (Bạn bè)',
+    'Nữ Hà Nội (Chuẩn)',
+    'Nữ Hà Nội (Dịu dàng)',
+    'Nam Hà Nội (Chuẩn)',
+    'Nam Hà Nội (Tâm sự)',
+    'Nam Hà Nội (Trẻ trung)',
+    'Bé gái Hà Nội',
+    'Bé trai Hà Nội'
+  ],
+  'Miền Nam (Sài Gòn)': ['Nữ Sài Gòn (Tự nhiên)', 'Nữ Sài Gòn (Chuyên nghiệp)', 'Nam Sài Gòn (Ấm áp)'],
+  'Miền Tây': ['Nữ Miền Tây (Ngọt ngào)', 'Nam Miền Tây (Thân thiện)']
+};
 
 export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => void }) {
   const {
@@ -37,6 +75,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     updateProjectById(activeProject.id, (p) => ({ ...p, quickJobs: updater(p.quickJobs || []) }));
 
   const [linksText, setLinksText] = useState('');
+  const [draftingProjectId, setDraftingProjectId] = useState('');
+  const [draftError, setDraftError] = useState<{ projectId: string; message: string }>();
+  const quickDraft = activeProject.quickScriptDraft;
+  const autoRun = activeProject.studioAutoRun;
   const [reading, setReading] = useState(false);
   const [rereadingId, setRereadingId] = useState<string | null>(null);
   const [noPriceMention, setNoPriceMention] = useState(true);
@@ -367,6 +409,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
 
   const buildQueueEntry = (job: QuickJob, product: QuickProduct) => ({
     jobId: job.id,
+    sceneId: job.sceneId,
     projectId: activeProject.id,
     productId: product.id,
     variantIndex: job.variantIndex || 1,
@@ -379,10 +422,15 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     // lane nào chưa đọc 2 trường này vẫn làm đúng.
     template: scriptCfg.template,
     sceneCount: scriptCfg.sceneCount,
+    visualStyle: scriptCfg.visualStyle,
+    mood: scriptCfg.mood,
+    language: scriptCfg.language,
+    voiceName: scriptCfg.voiceName,
+    ttsProvider: scriptCfg.ttsProvider,
     // Mô tả gửi đủ 1500 ký tự như ô UI (P1-4) — trước đây chỉ slice(0, 500).
     // Giá chỉ nhắc khi tắt checkbox "Không nhắc giá" và giá đọc được (P2-2:
     // trước đây giá rỗng vẫn sinh ra "Giá: ." trong prompt).
-    prompt: `Review sản phẩm: ${product.title}. Mẫu kịch bản: ${scriptCfg.template}. Số cảnh: ${scriptCfg.sceneCount}. ${product.description ? `Mô tả: ${product.description.slice(0, 1500)} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : product.price ? `Giá: ${product.price}.` : ''} ${product.note}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
+    prompt: `Review sản phẩm: ${product.title}. Mẫu kịch bản: ${scriptCfg.template}. Số cảnh: ${scriptCfg.sceneCount}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}. ${product.description ? `Mô tả: ${product.description.slice(0, 1500)} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : product.price ? `Giá: ${product.price}.` : ''} ${product.note}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
     backgroundRef: activeProject.bgMode === 'reference' ? { image: activeProject.bgImage, mediaId: activeProject.bgMediaId } : undefined,
     lockedCharacters: cast,
     lockedProductImages: product.selectedImages
@@ -400,7 +448,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       if (fresh) {
         updateProjectById(targetProjectId, (project) => ({
           ...project,
-          quickJobs: [...submittedJobs, ...project.quickJobs.filter((job) => !submittedIdSet.has(job.id))]
+          quickJobs: [...submittedJobs, ...project.quickJobs.filter((job) => !submittedIdSet.has(job.id))],
+          scenes: syncQuickScenes(project.scenes || [], entries),
+          ...migrateQuickMergeSettings(project, entries)
         }));
       }
       const receipt = await api.museEnqueueBatch(entries.map(({ job, product }) => buildQueueEntry(job, product)));
@@ -432,11 +482,20 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       return addLog('Sản phẩm chưa có tên hoặc chưa chọn ảnh sẽ bị bỏ qua.', 'warning');
     }
     const countVariants = Math.max(1, Math.min(3, variantsPerProd || 1));
+    const existingScenes = activeProject.scenes || [];
     const entries = validProducts.flatMap((product) => Array.from({ length: countVariants }, (_, index) => {
       const variantIndex = index + 1;
+      const existingScene = existingScenes.find((scene) =>
+        scene.quickProductId === product.id && (scene.quickVariantIndex || 1) === variantIndex
+      ) || existingScenes.find((scene) =>
+        !scene.quickProductId && (scene.quickVariantIndex || 1) === variantIndex &&
+        jobs.some((job) => job.sceneId === scene.id && job.productId === product.id) &&
+        !jobs.some((job) => job.sceneId === scene.id && job.productId && job.productId !== product.id)
+      );
       const job: QuickJob = {
         id: crypto.randomUUID(),
         productId: product.id,
+        sceneId: existingScene?.id || crypto.randomUUID(),
         variantIndex,
         title: countVariants > 1 ? `${product.title} (Biến thể ${variantIndex})` : product.title,
         status: 'queued',
@@ -447,13 +506,92 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       return { job, product };
     }));
     await submitJobs(entries, true);
-    // Kho link: sản phẩm đã đưa vào làm video → trạng thái "đã làm video".
-    for (const product of validProducts) {
-      if (product.url) void api.driveMarkDone?.(product.sourceUrl || product.url, activeProject.id).catch(() => {});
+
+  };
+
+  const handleDraftBatch = async () => {
+    if (draftingProjectId || !validProducts.length || quickDraft || autoRun?.status === 'running') return;
+    const projectId = activeProject.id;
+    setDraftingProjectId(projectId);
+    setDraftError(undefined);
+    try {
+      const sceneCount = Math.min(20, Math.max(1, scriptCfg.sceneCount || 1));
+      const variantCount = Math.min(3, Math.max(1, variantsPerProd || 1));
+      const scenes: SceneItem[] = [];
+      for (const product of validProducts) {
+        for (let variant = 1; variant <= variantCount; variant++) {
+          const label = `${product.title}, biến thể ${variant}`;
+          const prompt = [
+            `Viết đúng ${sceneCount} cảnh cho video sản phẩm "${label}", tỷ lệ ${scriptCfg.aspectRatio}.`,
+            `Mẫu: ${scriptCfg.template}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}.`,
+            `Thông tin sản phẩm: ${product.description.slice(0, 1500)}. Ghi chú: ${product.note}.`,
+            noPriceMention ? 'Không nhắc giá.' : (product.price ? `Giá đã đọc: ${product.price}.` : 'Không tự thêm giá.'),
+            scriptCfg.hasDialogue ? `Viết lời thoại bằng ${scriptCfg.language}, vừa với thời lượng từng cảnh.` : 'Không có lời thoại; dialogue để trống.',
+            scriptCfg.generalIdea, castAnchor,
+            'Chỉ trả JSON với action create_scenes, aspectRatio, scenes gồm visualPrompt, dialogue, durationSec và hasProduct.'
+          ].filter(Boolean).join('\n');
+          const result = await api.ai.generateScript({ prompt, projectId, includeSkills: true, previewInStudio: true });
+          if (!result?.ok || !result.text) throw new Error(`${label}: ${result?.error || 'Không nhận được kịch bản AI.'}`);
+          let payload: unknown;
+          try { payload = JSON.parse(result.text); }
+          catch { throw new Error(`${label}: AI trả về JSON không hợp lệ.`); }
+          const checked = validateCreateScenesPayload(payload, {
+            expectedAspectRatio: scriptCfg.aspectRatio,
+            hasDialogue: scriptCfg.hasDialogue,
+            validCharacterIds: cast.map((character) => character.id)
+          });
+          if (!checked.ok || checked.normalizedScenes?.length !== sceneCount) {
+            throw new Error(`${label}: ${checked.errors[0] || `Kịch bản cần đúng ${sceneCount} cảnh.`}`);
+          }
+          scenes.push(...checked.normalizedScenes.map((scene) => ({
+            ...scene, id: crypto.randomUUID(), quickProductId: product.id, quickProductTitle: product.title, quickVariantIndex: variant
+          })));
+        }
+      }
+      updateProjectById(projectId, (project) => ({
+        ...project, quickScriptDraft: { scenes, aspectRatio: scriptCfg.aspectRatio, hasDialogue: scriptCfg.hasDialogue }
+      }));
+    } catch (error) {
+      setDraftError({ projectId, message: error instanceof Error ? error.message : 'Không lập được kịch bản.' });
+    } finally {
+      setDraftingProjectId('');
     }
   };
 
+  const handleApplyQuickDraft = () => {
+    if (!quickDraft || autoRun?.status === 'running') return;
+    const draftProductIds = new Set(quickDraft.scenes.map((scene) => scene.quickProductId));
+    if (quickDraft.aspectRatio !== scriptCfg.aspectRatio || quickDraft.hasDialogue !== scriptCfg.hasDialogue ||
+        [...draftProductIds].some((id) => !products.some((product) => product.id === id && product.selectedImages.length))) {
+      setDraftError({ projectId: activeProject.id, message: 'Tỷ lệ, lời thoại hoặc ảnh sản phẩm đã thay đổi. Hãy bỏ đề xuất và lập lại.' });
+      return;
+    }
+    const affected = new Set(quickDraft.scenes.map((scene) => JSON.stringify([scene.quickProductId, scene.quickVariantIndex])));
+    const replaces = activeProject.scenes.some((scene) => affected.has(JSON.stringify([scene.quickProductId, scene.quickVariantIndex])));
+    if (replaces && !window.confirm('Thay toàn bộ cảnh hiện có của các phiên bản trong lô này?')) return;
+    const id = crypto.randomUUID();
+    updateProjectById(activeProject.id, (project) => {
+      if (project.quickScriptDraft !== quickDraft || project.studioAutoRun?.status === 'running') return project;
+      const keep = project.scenes.filter((scene) => !affected.has(JSON.stringify([scene.quickProductId, scene.quickVariantIndex])));
+      return {
+        ...project,
+        quickScriptDraft: undefined,
+        scenes: [...keep, ...quickDraft.scenes].map((scene, index) => ({ ...scene, index: index + 1 })),
+        studioView: 'scenes',
+        studioStep: 'step2',
+        studioAutoRun: { ...startStudioAutoRun(id, project.quickJobs), sceneIds: quickDraft.scenes.map((scene) => scene.id) }
+      };
+    });
+    onOpenStudio?.();
+  };
+
   const handleRetryJob = async (job: QuickJob) => {
+    const scene = activeProject.scenes.find((item) => item.id === job.sceneId);
+    if (scene && job.kind && scene.quickProductId && !job.prompt?.startsWith('Review sản phẩm:') ) {
+      try { await queueMuseScenes(api, activeProject, characters, [scene], job.kind, updateProjectById); }
+      catch (error) { addLog(error instanceof Error ? error.message : 'Không thử lại được tác vụ cảnh.', 'error'); }
+      return;
+    }
     const product = products.find((item) => item.id === job.productId);
     if (!product) return addLog('Không tìm thấy sản phẩm nguồn để thử lại.', 'warning');
     await submitJobs([{
@@ -463,13 +601,107 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   };
 
   const handleResumeQueued = async () => {
-    const queued = jobs.filter((job) => job.status === 'queued');
+    const queued = jobs.filter((job) => job.status === 'queued' && !activeProject.scenes.some((scene) => scene.id === job.sceneId && scene.quickProductId && job.kind));
     const entries = queued.flatMap((job) => {
       const product = products.find((item) => item.id === job.productId);
       return product ? [{ job, product }] : [];
     });
     if (entries.length < queued.length) addLog('[Làm nhanh] Bỏ qua việc có sản phẩm nguồn đã bị xóa.', 'warning');
     await submitJobs(entries, false);
+  };
+
+  function migrateQuickMergeSettings(project: typeof activeProject, entries: { job: QuickJob; product: QuickProduct }[]) {
+    const quickMergeContent = { ...project.quickMergeContent };
+    let quickMergeVariantKey = project.quickMergeVariantKey;
+    for (const { job, product } of entries) {
+      const oldScene = project.scenes.find((scene) => scene.id === job.sceneId && !scene.quickProductId);
+      if (!oldScene?.quickProductTitle || project.quickProducts.filter((item) => item.title.trim() === oldScene.quickProductTitle.trim()).length !== 1) continue;
+      const variant = job.variantIndex || 1;
+      const oldKey = JSON.stringify([oldScene.quickProductTitle.trim(), variant]);
+      const newKey = JSON.stringify(['product', product.id, variant]);
+      if (quickMergeContent[oldKey] && !quickMergeContent[newKey]) quickMergeContent[newKey] = quickMergeContent[oldKey];
+      if (quickMergeVariantKey === oldKey) quickMergeVariantKey = newKey;
+    }
+    return { quickMergeContent, quickMergeVariantKey };
+  }
+
+  function syncQuickScenes(currentScenes: SceneItem[], entries: { job: QuickJob; product: QuickProduct }[]): SceneItem[] {
+    const next = [...currentScenes];
+    for (const { job, product } of entries) {
+      if (!job.sceneId) continue;
+      const idx = next.findIndex((scene) => scene.id === job.sceneId);
+      const variantIndex = job.variantIndex || 1;
+      const basePrompt = `Làm nhanh: ${job.title}. ${scriptCfg.visualStyle}, ${scriptCfg.aspectRatio}. ${product.description ? product.description.slice(0, 200) : ''}`;
+      if (idx >= 0) {
+        next[idx] = {
+          ...next[idx],
+          quickProductId: product.id,
+          quickProductTitle: product.title,
+          quickVariantIndex: variantIndex,
+          hasProduct: true,
+          imageApproved: true
+        };
+      } else {
+        next.push({
+          id: job.sceneId,
+          index: next.length + 1,
+          quickProductId: product.id,
+          quickProductTitle: product.title,
+          quickVariantIndex: variantIndex,
+          visualPrompt: basePrompt,
+          dialogue: scriptCfg.hasDialogue ? `Hôm nay mình giới thiệu ${product.title}.` : '',
+          hasProduct: true,
+          muteOnMerge: false,
+          imageApproved: true,
+          status: 'pending'
+        });
+      }
+    }
+    return next.map((scene, index) => ({ ...scene, index: index + 1 }));
+  }
+
+  const handleQuickVoiceChange = (voiceName: string) => {
+    const kokoro = kokoroVoiceByVoiceName(voiceName);
+    if (kokoro) {
+      setScriptCfg((s) => ({ ...s, voiceName, voiceId: kokoro.code, ttsProvider: 'cit' }));
+      return;
+    }
+    setScriptCfg((s) => {
+      const preset = resolvePresetForVoiceName(voiceName, s.ttsProvider);
+      return {
+        ...s,
+        voiceName,
+        voiceId: s.ttsProvider === 'cit' || s.ttsProvider === 'vieneu' ? (preset || DEFAULT_VOICE_ID) : ''
+      };
+    });
+  };
+
+  const handleQuickProviderChange = (ttsProvider: typeof scriptCfg.ttsProvider) => {
+    setScriptCfg((s) => {
+      if (kokoroVoiceByVoiceName(s.voiceName) && ttsProvider !== 'cit') {
+        return {
+          ...s,
+          ttsProvider,
+          voiceName: DEFAULT_VOICE_NAME,
+          voiceId: ttsProvider === 'vieneu' ? DEFAULT_VOICE_ID : ''
+        };
+      }
+      const preset = resolvePresetForVoiceName(s.voiceName, ttsProvider);
+      if (preset) return { ...s, ttsProvider, voiceId: preset };
+      if (isOfflinePresetName(s.voiceId)) return { ...s, ttsProvider, voiceId: '' };
+      return { ...s, ttsProvider };
+    });
+  };
+
+  const canQuickMerge = (activeProject.capturedClips || []).length > 0 || jobs.some((job) => job.status === 'done');
+
+  const handleOpenQuickMerge = () => {
+    updateProjectById(activeProject.id, (project) => ({
+      ...project,
+      studioView: 'merge',
+      studioStep: 'step4'
+    }));
+    onOpenStudio?.();
   };
 
 
@@ -480,7 +712,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           <span style={{ fontSize: 12, color: 'var(--muted)' }}>
             Dán link sản phẩm, đọc link rồi tạo video hàng loạt — giống Vanzo.
           </span>
-          <button className="btn" onClick={onOpenStudio}>Mở Studio (ghép / xuất)</button>
+          <div className="row" style={{ gap: 6 }}>
+            {canQuickMerge && (
+              <button className="btn btn-ruby" onClick={handleOpenQuickMerge}>
+                Ghép & Xuất MP4
+              </button>
+            )}
+            <button className="btn" onClick={onOpenStudio}>Mở Studio (ghép / xuất)</button>
+          </div>
         </div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: '300px 1fr', gap: 16, alignItems: 'start' }}>
@@ -578,11 +817,83 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         </div>
 
         <label className="label">SỐ PHIÊN BẢN MỖI SẢN PHẨM</label>
-        <select className="select" style={{ marginBottom: 10 }} value={variantsPerProd} onChange={(e) => setVariantsPerProd(Number(e.target.value))}>
+        <select className="select" style={{ marginBottom: 8 }} value={variantsPerProd} onChange={(e) => setVariantsPerProd(Number(e.target.value))}>
           <option value={1}>1 video</option>
           <option value={2}>2 video</option>
           <option value={3}>3 video</option>
         </select>
+
+        <div className="grid-2" style={{ marginBottom: 8 }}>
+          <div>
+            <label className="label">PHONG CÁCH</label>
+            <select className="select" value={scriptCfg.visualStyle} onChange={(e) => setScriptCfg((s) => ({ ...s, visualStyle: e.target.value }))}>
+              {QUICK_VISUAL_STYLES.map((style) => (
+                <option key={style} value={style}>{style}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="label">BIỂU CẢM</label>
+            <select className="select" value={scriptCfg.mood} onChange={(e) => setScriptCfg((s) => ({ ...s, mood: e.target.value }))}>
+              {QUICK_MOODS.map((mood) => (
+                <option key={mood} value={mood}>{mood}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid-2" style={{ marginBottom: 8 }}>
+          <div>
+            <label className="label">NGÔN NGỮ</label>
+            <select className="select" value={scriptCfg.language} onChange={(e) => setScriptCfg((s) => ({ ...s, language: e.target.value }))}>
+              {scriptCfg.language === 'Tự nhận (Tiếng Việt)' && (
+                <option value="Tự nhận (Tiếng Việt)">Tự nhận (Tiếng Việt)</option>
+              )}
+              {QUICK_LANGUAGES.map((lang) => (
+                <option key={lang} value={lang}>{lang}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="label">VÙNG MIỀN</label>
+            <select className="select" value={scriptCfg.region} onChange={(e) => setScriptCfg((s) => ({ ...s, region: e.target.value }))}>
+              {QUICK_REGIONS.map((region) => (
+                <option key={region} value={region}>{region}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid-2" style={{ marginBottom: 10 }}>
+          <div>
+            <label className="label">BỘ ĐỌC TTS</label>
+            <select className="select" value={scriptCfg.ttsProvider} onChange={(e) => handleQuickProviderChange(e.target.value as any)}>
+              <option value="vieneu">VieNeu-TTS</option>
+              <option value="elevenlabs">ElevenLabs</option>
+              <option value="cit">CIT Voice</option>
+              <option value="windows">Windows</option>
+            </select>
+          </div>
+          <div>
+            <label className="label">GIỌNG ĐỌC</label>
+            <select className="select" value={scriptCfg.voiceName} onChange={(e) => handleQuickVoiceChange(e.target.value)}>
+              <optgroup label={`Giọng ${scriptCfg.region}`}>
+                {(QUICK_VOICES_BY_REGION[scriptCfg.region] || QUICK_VOICES_BY_REGION[QUICK_REGIONS[0]]).map((voiceName) => (
+                  <option key={voiceName} value={voiceName}>{voiceName}</option>
+                ))}
+              </optgroup>
+              {!Object.values(QUICK_VOICES_BY_REGION).flat().includes(scriptCfg.voiceName) && !kokoroVoiceByVoiceName(scriptCfg.voiceName) && (
+                <option value={scriptCfg.voiceName}>{scriptCfg.voiceName}</option>
+              )}
+              <optgroup label="Giọng đa ngôn ngữ Kokoro">
+                {KOKORO_VOICES.map((voice) => {
+                  const label = kokoroVoiceLabel(voice);
+                  return <option key={voice.code} value={label}>{label}</option>;
+                })}
+              </optgroup>
+            </select>
+          </div>
+        </div>
 
         <label className="row" style={{ cursor: 'pointer', fontSize: 12.5 }}>
           <input type="checkbox" checked={noPriceMention} onChange={(e) => setNoPriceMention(e.target.checked)} />
@@ -771,8 +1082,22 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             </div>
           ))}
 
-          <button className="btn btn-yellow" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px' }} disabled={submitting} onClick={handleStartBatch}>
-            <Play size={15} /> 3. TẠO {validProducts.length * variantsPerProd} VIDEO CHO {validProducts.length} SẢN PHẨM
+          <button className="btn btn-yellow" type="button" disabled={Boolean(draftingProjectId) || !validProducts.length || Boolean(quickDraft) || autoRun?.status === 'running'} onClick={handleDraftBatch}>
+            {draftingProjectId === activeProject.id ? 'Đang lập kịch bản…' : 'Lập kịch bản nhiều cảnh cho lô'}
+          </button>
+          {draftError?.projectId === activeProject.id && <p role="alert">{draftError.message}</p>}
+          {quickDraft && <section className="card" aria-label="Kịch bản nhiều cảnh">
+            <p>{quickDraft.scenes.length} cảnh chờ duyệt</p>
+            <ol>{quickDraft.scenes.map((scene) => <li key={scene.id}>
+              <strong>{scene.quickProductTitle} · Biến thể {scene.quickVariantIndex}</strong> · {scene.visualPrompt}
+              {scene.dialogue && <p>{scene.dialogue}</p>}
+            </li>)}</ol>
+            <button className="btn btn-yellow" type="button" disabled={autoRun?.status === 'running'} onClick={handleApplyQuickDraft}>Duyệt kịch bản và tạo ảnh</button>
+            <button className="btn" type="button" onClick={() => updateProjectById(activeProject.id, (project) => ({ ...project, quickScriptDraft: undefined }))}>Bỏ đề xuất</button>
+          </section>}
+          {autoRun?.sceneIds && <p role="status">{studioAutoStatus(activeProject, autoRun)}</p>}
+          <button className="btn" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px' }} disabled={submitting || autoRun?.status === 'running'} onClick={handleStartBatch}>
+            <Play size={15} /> 3. TẠO {validProducts.length * variantsPerProd} VIDEO CHO {validProducts.length} SẢN PHẨM · 1 CLIP / VIDEO
           </button>
         </div>
 

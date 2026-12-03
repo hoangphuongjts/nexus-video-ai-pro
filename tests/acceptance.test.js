@@ -3283,11 +3283,20 @@ test('28. MuseLaneModule: làm sạch token/credentials/JSON nhạy cảm trong 
 test('29. Tự động tạo Studio: chờ duyệt, nối bước theo từng dự án và dừng khi job lỗi', () => {
   const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/studioAutoCreate.ts', 'StudioAutoCreate');
   try {
-    const { nextStudioAutoStep, startStudioAutoRun, studioAutoStatus } = require(outFile);
+    const { nextStudioAutoStep, startStudioAutoRun, studioAutoStatus, pauseStudioAutoWithoutScript } = require(outFile);
     const run = { id: 'run', status: 'running', ignoredJobIds: [] };
     const projectA = { scenes: [], quickJobs: [] };
     const projectB = { scenes: [{ id: 'b', index: 1, imageApproved: true }], quickJobs: [] };
     assert.equal(nextStudioAutoStep(projectA, run).type, 'script');
+    const waitingForScript = { ...projectA, studioAutoRun: run };
+    const paused = pauseStudioAutoWithoutScript(waitingForScript, 'Kịch bản bị gián đoạn');
+    assert.equal(paused.studioAutoRun.status, 'paused');
+    assert.equal(paused.studioAutoRun.id, run.id);
+    assert.match(studioAutoStatus(paused, paused.studioAutoRun), /gián đoạn/);
+    const proposed = { ...waitingForScript, pendingAiProposals: [{ command: { action: 'create_scenes' } }] };
+    assert.equal(pauseStudioAutoWithoutScript(proposed, 'ignored'), proposed);
+    const hasScenes = { ...projectB, studioAutoRun: run };
+    assert.equal(pauseStudioAutoWithoutScript(hasScenes, 'ignored'), hasScenes);
     assert.equal(nextStudioAutoStep(projectB, run).kind, 'image', 'Cờ duyệt cũ không thay thế được tệp ảnh');
 
     const scene = { id: 'a', index: 1, imageApproved: false };
@@ -3354,6 +3363,15 @@ test('30. Ghép phim chỉ lấy clip đúng cảnh và clip bổ sung đã ch�
     assert.deepEqual(stored.extras, []);
     assert.deepEqual(stored.missingScenes, []);
     assert.equal(getQuickMergeVariants([mediaScene])[0].ready, true);
+    const sameTitle = [
+      { ...mediaScene, id: 'one', quickProductId: 'product-1' },
+      { ...mediaScene, id: 'two', quickProductId: 'product-2' }
+    ];
+    const separated = getQuickMergeVariants(sameTitle);
+    assert.deepEqual(separated.map(({ productId, sceneIds }) => [productId, sceneIds]), [
+      ['product-1', ['one']], ['product-2', ['two']]
+    ]);
+    assert.notEqual(separated[0].key, separated[1].key);
     const variants = [
       { ...firstScene, quickProductTitle: 'Đèn A', quickVariantIndex: 1 },
       { ...scenes[1], quickProductTitle: 'Đèn A', quickVariantIndex: 2, dialogue: 'Thoại B' },

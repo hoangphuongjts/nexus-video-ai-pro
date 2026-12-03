@@ -31,7 +31,7 @@ import ProxySettingsTab from './modules/settings/ProxySettingsTab';
 import LogsTab from './modules/logs/LogsTab';
 import MuseAccountDrawer from './components/MuseAccountDrawer';
 
-function TopBar({ onOpenWizard, onOpenUpdate }: { onOpenWizard: () => void; onOpenUpdate: () => void }) {
+function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp }: { onOpenWizard: () => void; onOpenUpdate: () => void; onOpenQuickHelp: () => void }) {
   const {
     projects,
     activeProjectId,
@@ -52,7 +52,7 @@ function TopBar({ onOpenWizard, onOpenUpdate }: { onOpenWizard: () => void; onOp
     const updateSum = (st: any) => {
       if (!st) return;
       const list = Array.isArray(st.accounts) ? st.accounts : [];
-      const ready = list.filter((a: any) => a.enabled && a.status !== 'need_login' && a.status !== 'quota' && a.status !== 'error').length;
+      const ready = list.filter((a: any) => a.enabled && (a.status === 'ready' || a.status === 'busy')).length;
       setMuseSummary({
         ready,
         total: list.length || 2,
@@ -135,7 +135,7 @@ function TopBar({ onOpenWizard, onOpenUpdate }: { onOpenWizard: () => void; onOp
         <button className="btn" style={{ padding: '4px 7px' }} title="Mở lại hướng dẫn lần đầu" onClick={onOpenWizard}>
           <BookOpen size={14} /> Hướng dẫn
         </button>
-        <button className="btn" style={{ padding: '4px 7px' }} title="Studio" onClick={() => setActiveTab('step1')}>
+        <button className="btn" style={{ padding: '4px 7px' }} title="Trợ giúp nhanh & Quy trình" onClick={onOpenQuickHelp}>
           <HelpCircle size={14} />
         </button>
         <button className={`btn ${activeTab === 'logs' ? 'btn-yellow' : ''}`} style={{ padding: '4px 7px' }} title="Báo lỗi & Nhật ký" onClick={() => setActiveTab('logs')}>
@@ -210,10 +210,44 @@ function NewProjectModal() {
   );
 }
 
+function QuickHelpModal({ open, onClose, onOpenWizard }: { open: boolean; onClose: () => void; onOpenWizard: () => void }) {
+  if (!open) return null;
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+          <div style={{ fontSize: 15, fontWeight: 800, color: '#facc15' }}>
+            TRỢ GIÚP NHANH — QUY TRÌNH NEXUS VIDEO AI PRO
+          </div>
+          <button className="btn" style={{ padding: 4 }} onClick={onClose} title="Đóng">
+            <X size={15} />
+          </button>
+        </div>
+        <div style={{ fontSize: 13, lineHeight: 1.65 }}>
+          <p style={{ marginTop: 0 }}>
+            <strong>3 chế độ làm video:</strong> bấm <strong>+ Mới</strong> để chọn <em>Làm nhanh</em> (nhiều link Shopee/TikTok), <em>Chi tiết</em> (4 bước trong Studio), hoặc <em>Sao chép ý tưởng</em> (theo video mẫu).
+          </p>
+          <p>
+            <strong>Tách riêng 2 loại tài khoản Muse:</strong> tài khoản Muse làm video (quản lý ở nút <em>Muse x/y</em> trên thanh đầu) chỉ tạo ảnh/clip; tài khoản Muse cho agent (cấu hình ở tab <em>AI Agent → ⚙ Cài đặt</em>) chỉ chạy việc chữ &amp; lập kịch bản.
+          </p>
+          <p style={{ marginBottom: 14 }}>
+            <strong>4 bước Studio:</strong> Bước 1 (Sản phẩm &amp; Tư liệu) → Bước 2 (Kịch bản &amp; Giọng đọc) → Bước 3 (Tạo &amp; Duyệt ảnh/clip từng cảnh) → Bước 4 (Ghép phim, phụ đề &amp; xuất MP4).
+          </p>
+        </div>
+        <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+          <button className="btn" onClick={onOpenWizard}>Mở lại Hướng dẫn 5 bước</button>
+          <button className="btn btn-ruby" onClick={onClose}>Đã hiểu</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ShellContent() {
   const { activeTab, activeProject } = useApp();
   const [showWizard, setShowWizard] = React.useState(false);
   const [showUpdateModal, setShowUpdateModal] = React.useState(false);
+  const [showQuickHelp, setShowQuickHelp] = React.useState(false);
   // Dự án Làm nhanh mặc định mở tab đầy đủ (QuickModeTab); bấm "Mở Studio"
   // mới chuyển sang Studio (ghép/xuất, luồng bản nháp cũ). Đổi dự án thì về lại tab đầy đủ.
   const [quickStudioOpen, setQuickStudioOpen] = React.useState(false);
@@ -260,12 +294,13 @@ function ShellContent() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      <TopBar onOpenWizard={() => setShowWizard(true)} onOpenUpdate={() => setShowUpdateModal(true)} />
+      <TopBar onOpenWizard={() => setShowWizard(true)} onOpenUpdate={() => setShowUpdateModal(true)} onOpenQuickHelp={() => setShowQuickHelp(true)} />
       <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         {renderBody()}
       </div>
       <NewProjectModal />
       <MuseAccountDrawer />
+      <QuickHelpModal open={showQuickHelp} onClose={() => setShowQuickHelp(false)} onOpenWizard={() => { setShowQuickHelp(false); setShowWizard(true); }} />
       <OnboardingWizard open={showWizard} onClose={() => setShowWizard(false)} />
       <UpdateCheckModal open={showUpdateModal} onClose={() => setShowUpdateModal(false)} />
     </div>

@@ -12,19 +12,20 @@ interface MergeClip {
 
 export function getQuickMergeVariants(scenes: ProjectSceneLike[]) {
   const groups = new Map<string, {
-    key: string; productTitle: string; variantIndex: number; sceneIds: string[]; ready: boolean;
+    key: string; productId?: string; productTitle: string; variantIndex: number; sceneIds: string[]; ready: boolean;
   }>();
   for (const scene of scenes) {
     const productTitle = scene.quickProductTitle?.trim();
     const variantIndex = scene.quickVariantIndex;
     if (!productTitle || typeof variantIndex !== 'number' || !Number.isInteger(variantIndex) || variantIndex < 1) continue;
-    const key = JSON.stringify([productTitle, variantIndex]);
+    const productId = scene.quickProductId;
+    const key = JSON.stringify(productId ? ['product', productId, variantIndex] : [productTitle, variantIndex]);
     const group = groups.get(key);
     if (group) {
       group.sceneIds.push(scene.id);
       group.ready = group.ready && hasSceneVideo(scene);
     } else {
-      groups.set(key, { key, productTitle, variantIndex, sceneIds: [scene.id], ready: hasSceneVideo(scene) });
+      groups.set(key, { key, productId, productTitle, variantIndex, sceneIds: [scene.id], ready: hasSceneVideo(scene) });
     }
   }
   return [...groups.values()];

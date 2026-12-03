@@ -60,6 +60,7 @@ import {
 import { useAgentCall } from './useAgentCall';
 import Step4MergeExportTab from '../workflow/Step4MergeExportTab';
 import MuseJobActions from '../workflow/MuseJobActions';
+import { resolveStudioDialogue } from '../workflow/studioDialogueVoice';
 
 type Message = { role: 'user' | 'assistant'; text: string };
 
@@ -214,7 +215,8 @@ export default function AgentWorkspace() {
   const [returnReason, setReturnReason] = useState('');
   const [museReady, setMuseReady] = useState<{ ready: boolean; reason?: string }>({ ready: false });
   const [agentProvider, setAgentProvider] = useState<{ ready: boolean; reason?: string }>({ ready: false });
-  const [agentMuse, setAgentMuse] = useState<{ ready: boolean; reason?: string; accountName?: string; designatedAccountId?: string; lastCheckedAt?: string }>({ ready: false });
+  const [agentMuse, setAgentMuse] = useState<{ ready: boolean; reason?: string; accountName?: string; designatedAccountId?: string; lastCheckedAt?: string; busy?: boolean }>({ ready: false });
+  const [confirmClearDone, setConfirmClearDone] = useState(false);
   const [providerPref, setProviderPref] = useState<AgentProviderPreference>('auto');
   const [museAccounts, setMuseAccounts] = useState<Array<{ id: string; name: string; status: string; enabled: boolean; isAgentAccount?: boolean }>>([]);
   const [hasMetrics, setHasMetrics] = useState(false);
@@ -235,11 +237,69 @@ export default function AgentWorkspace() {
   const roomWrapRef = useRef<HTMLDivElement>(null);
   const roomRef = useRef(marketingRoom);
   roomRef.current = marketingRoom;
+  const agentMuseBusyRef = useRef(false);
+  agentMuseBusyRef.current = Boolean(agentMuse.busy);
+  const replyWaitersRef = useRef(new Map<string, { finish: (res: { ok: boolean; text?: string; error?: string }) => void }>());
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
-    return () => { live.current = false; };
+    return () => {
+      live.current = false;
+      for (const waiter of Array.from(replyWaitersRef.current.values())) {
+        waiter.finish({ ok: false, error: 'Đã rời khỏi phòng làm việc.' });
+      }
+      replyWaitersRef.current.clear();
+    };
   }, []);
+
+  useEffect(() => {
+    if (replyWaitersRef.current.size === 0) return;
+    const managerAgent = marketingRoom.agents.find((a) => a.roleId === 'manager');
+    for (const [taskId, waiter] of Array.from(replyWaitersRef.current.entries())) {
+      const t = marketingRoom.tasks.find((x) => x.id === taskId);
+      if (!t) {
+        waiter.finish({ ok: false, error: 'Yêu cầu đã bị xóa khỏi phòng.' });
+        continue;
+      }
+      if (t.status === 'done') {
+        waiter.finish({ ok: true, text: t.output?.text || '' });
+        continue;
+      }
+      if (t.status === 'failed') {
+        waiter.finish({ ok: false, error: t.waitReason || t.history?.[t.history.length - 1]?.note || 'Trưởng phòng không trả lời được.' });
+        continue;
+      }
+      if (t.status === 'ready' && t.blockedUntil) {
+        waiter.finish({ ok: false, error: t.waitReason || 'Chưa có nhà cung cấp chữ sẵn sàng.' });
+        continue;
+      }
+      if (t.status === 'ready' && managerAgent && !managerAgent.accepting && !managerAgent.currentTaskId) {
+        waiter.finish({ ok: false, error: 'Trưởng phòng đang tạm nghỉ — hãy bấm "Bật nhận việc" để trả lời.' });
+      }
+    }
+  }, [marketingRoom]);
+
+  function waitForReplyTask(taskId: string, signal?: AbortSignal, timeoutMs = 310_000): Promise<{ ok: boolean; text?: string; error?: string }> {
+    if (signal?.aborted) return Promise.resolve({ ok: false, error: 'Đã ngắt cuộc gọi.' });
+    return new Promise((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        replyWaitersRef.current.delete(taskId);
+      };
+      const finish = (res: { ok: boolean; text?: string; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(res);
+      };
+      const onAbort = () => finish({ ok: false, error: 'Đã ngắt cuộc gọi.' });
+      const timer = setTimeout(() => finish({ ok: false, error: 'Hết thời gian chờ Trưởng phòng trả lời.' }), timeoutMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      replyWaitersRef.current.set(taskId, { finish });
+    });
+  }
 
   const ctx: MarketingCtx = useMemo(() => ({
     api,
@@ -332,6 +392,7 @@ export default function AgentWorkspace() {
           }
         } finally {
           executingRef.current.delete(task.id);
+          void refreshCapabilities();
         }
       }
     };
@@ -342,25 +403,38 @@ export default function AgentWorkspace() {
 
   // --- Trạng thái năng lực: 2 nhà cung cấp chữ (Muse agent + OpenAI) + tài khoản Muse video + số liệu ---
   const refreshCapabilities = useCallback(async () => {
-    const [a, m, am, pref, accs] = await Promise.all([
+    const [a, m, am, rawAgentState, pref, accs] = await Promise.all([
       checkAgentProvider(api),
       checkMuseReady(api),
       checkAgentMuse(api),
+      api?.museAgent?.getState?.().catch(() => undefined),
       getProviderPreference(api),
       api?.museAccounts?.getState?.().catch(() => undefined)
     ]);
+    if (!live.current) return;
     setAgentProvider(a);
     setMuseReady(m);
-    setAgentMuse(am);
+    setAgentMuse({
+      ...am,
+      designatedAccountId: rawAgentState?.designatedAccountId || (am as any).designatedAccountId,
+      busy: Boolean(rawAgentState?.busy)
+    });
     setProviderPref(pref);
     setMuseAccounts(Array.isArray(accs?.accounts) ? accs.accounts : []);
     try {
       const items: any[] = await api?.publish?.list?.();
-      setHasMetrics(Array.isArray(items) && items.some((it) => it.metrics && (it.metrics.views > 0 || it.metrics.likes > 0 || it.metrics.comments > 0)));
+      if (live.current) {
+        setHasMetrics(Array.isArray(items) && items.some((it) => it.metrics && (it.metrics.views > 0 || it.metrics.likes > 0 || it.metrics.comments > 0)));
+      }
     } catch { /* bỏ qua */ }
   }, [api]);
   useEffect(() => {
     let stop = false;
+    void api?.store?.get?.('agent:model').then((saved: unknown) => {
+      if (!stop && typeof saved === 'string' && saved.trim()) {
+        setModel(saved.trim());
+      }
+    }).catch(() => {});
     const refresh = async () => {
       if (stop) return;
       await refreshCapabilities();
@@ -369,7 +443,20 @@ export default function AgentWorkspace() {
     const unsub = api?.museAccounts?.onChanged?.(() => { void refresh(); });
     const unsubAgent = api?.museAgent?.onChanged?.(() => { void refresh(); });
     const unsubManual = api?.museAgent?.onManual?.(() => {
-      if (live.current) setNotice('Muse agent không tự bấm Gửi được — bấm Gửi trong cửa sổ agent vừa mở, câu trả lời sẽ về khi Muse trả lời xong.');
+      if (!live.current) return;
+      const runningTasks = roomRef.current.tasks.filter((t) => t.status === 'running' && executingRef.current.has(t.id));
+      const activeTask = runningTasks.find((t) => (t.waitReason || '').includes('Muse')) || runningTasks[0];
+      if (activeTask) {
+        updateMarketingRoom((r) => ({
+          ...r,
+          tasks: r.tasks.map((t) => (t.id === activeTask.id && t.status === 'running'
+            ? { ...t, waitReason: 'Muse agent không tự bấm Gửi — bấm Gửi trong cửa sổ agent vừa mở.' }
+            : t))
+        }));
+        setNotice(`Cần bấm Gửi tay cho "${activeTask.title}" (dự án: ${activeTask.projectName}) trong cửa sổ Muse agent vừa mở — câu trả lời sẽ về khi Muse trả lời xong.`);
+      } else {
+        setNotice(`Muse agent không tự bấm Gửi được (đang xử lý yêu cầu ở dự án "${project.name}") — bấm Gửi trong cửa sổ agent vừa mở, câu trả lời sẽ về khi Muse trả lời xong.`);
+      }
     });
     const unsubLoginReady = api?.museAgent?.onLoginReady?.(() => {
       if (live.current) setNotice('Đã đăng nhập tài khoản Muse cho agent — cửa sổ đã tự ẩn như Vanzo.');
@@ -445,12 +532,16 @@ export default function AgentWorkspace() {
     };
   }
 
-  async function sendManager(text: string, mode: 'reply' | 'plan'): Promise<string> {
+  async function sendManager(
+    text: string,
+    mode: 'reply' | 'plan',
+    opts?: { signal?: AbortSignal; fromVoice?: boolean }
+  ): Promise<string> {
     const brief = text.trim();
     if (!brief || busy) return '';
     setBusy(true);
-    setNotice('');
-    setInput('');
+    setNotice(mode === 'reply' && opts?.fromVoice ? 'Đang chờ Trưởng phòng trả lời…' : '');
+    if (!opts?.fromVoice) setInput('');
     appendChatLocal(brief);
     const now = new Date().toISOString();
     if (mode === 'plan') {
@@ -474,28 +565,51 @@ export default function AgentWorkspace() {
       };
       updateMarketingRoom((r) => ({ ...r, tasks: [...r.tasks, task] }));
       setNotice('Đã giao Trưởng phòng lập kế hoạch — việc sẽ chạy qua tài khoản Muse cho agent, dự phòng bằng OpenAI.');
-    } else {
-      const task: MarketingTask = {
-        id: `mkt-${Date.now()}-reply`,
-        projectId: project.id,
-        projectName: project.name,
-        roleId: 'manager',
-        kind: 'manager-reply',
-        title: 'Trả lời trong chat',
-        detail: brief,
-        priority: 1,
-        dependsOn: [],
-        criteria: 'Trả lời đúng yêu cầu của anh bằng tiếng Việt.',
-        status: 'ready',
-        source: 'system',
-        createdAt: now,
-        updatedAt: now,
-        history: [{ at: now, note: 'Anh nhắn trong chat' }]
-      };
-      updateMarketingRoom((r) => ({ ...r, tasks: [...r.tasks, task] }));
+      setBusy(false);
+      return '';
     }
-    setBusy(false);
-    return '';
+    const taskId = `mkt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-reply`;
+    const task: MarketingTask = {
+      id: taskId,
+      projectId: project.id,
+      projectName: project.name,
+      roleId: 'manager',
+      kind: 'manager-reply',
+      title: 'Trả lời trong chat',
+      detail: brief,
+      priority: 1,
+      dependsOn: [],
+      criteria: 'Trả lời đúng yêu cầu của anh bằng tiếng Việt.',
+      status: 'ready',
+      source: 'system',
+      createdAt: now,
+      updatedAt: now,
+      history: [{ at: now, note: opts?.fromVoice ? 'Anh hỏi qua gọi thoại' : 'Anh nhắn trong chat' }]
+    };
+    const waiterPromise = waitForReplyTask(taskId, opts?.signal);
+    updateMarketingRoom((r) => ({ ...r, tasks: [...r.tasks, task] }));
+    try {
+      const res = await waiterPromise;
+      if (opts?.signal?.aborted) {
+        if (agentMuseBusyRef.current && roomRef.current.agents.find((a) => a.roleId === 'manager')?.currentTaskId === taskId) {
+          void api?.museAgent?.cancel?.();
+        }
+        return '';
+      }
+      if (!res.ok) {
+        const errMsg = res.error || 'Trưởng phòng chưa trả lời được.';
+        if (opts?.fromVoice) throw new Error(errMsg);
+        if (live.current) setNotice(errMsg);
+        return '';
+      }
+      const replyText = (res.text || '').trim();
+      if (!replyText && opts?.fromVoice) {
+        throw new Error('Trưởng phòng trả lời trống.');
+      }
+      return replyText;
+    } finally {
+      if (live.current) setBusy(false);
+    }
   }
 
   function planFromTemplate() {
@@ -512,7 +626,32 @@ export default function AgentWorkspace() {
     addLog(`[Phòng Marketing] Đã lập kế hoạch theo mẫu: ${built.summary}`);
   }
 
-  const voice = useAgentCall(api, (text) => sendManager(text, 'reply'), (state) => { if (live.current) setNotice(state); });
+  const voice = useAgentCall(
+    api,
+    (text, signal) => sendManager(text, 'reply', { signal, fromVoice: true }),
+    (state) => { if (live.current) setNotice(state); },
+    async (replyText) => {
+      const speed = numericTtsSpeed(project.scriptCfg?.speed);
+      try {
+        const ttsCfg = (await api?.store?.get?.('ttsCfg')) || {};
+        const voiceLib = (await api?.store?.get?.('voiceLibrary')) || [];
+        const resolved = resolveStudioDialogue(project.scriptCfg, ttsCfg, voiceLib, undefined, replyText);
+        return {
+          provider: resolved.provider || project.scriptCfg?.ttsProvider || 'windows',
+          voiceId: resolved.voiceId,
+          language: resolved.languageCode,
+          fallbackVoiceId: resolved.fallbackVoiceId || undefined,
+          endpoint: resolved.endpoint,
+          speed
+        };
+      } catch {
+        return {
+          provider: project.scriptCfg?.ttsProvider || 'windows',
+          speed
+        };
+      }
+    }
+  );
 
   // --- Tài khoản Muse chạy agent (tách riêng với tài khoản Muse làm video) ---
   async function addAgentAccount() {
@@ -574,6 +713,42 @@ export default function AgentWorkspace() {
         : 'Ưu tiên: chỉ dùng khóa OpenAI.');
   }
 
+  async function cancelAgentMuse() {
+    const res = await api?.museAgent?.cancel?.();
+    if (live.current) {
+      setNotice(res?.ok ? 'Đã hủy yêu cầu đang chạy trên Muse Agent.' : (res?.error || 'Không hủy được yêu cầu Muse Agent.'));
+    }
+    void refreshCapabilities();
+  }
+
+  const clearableTaskIds = useMemo(() => findClearableTaskIds(allTasks, projectFilter), [allTasks, projectFilter]);
+  useEffect(() => {
+    setConfirmClearDone(false);
+  }, [projectFilter, clearableTaskIds.size]);
+
+  function clearFinishedTasks() {
+    if (clearableTaskIds.size === 0) {
+      setConfirmClearDone(false);
+      return;
+    }
+    const count = clearableTaskIds.size;
+    updateMarketingRoom((r) => {
+      const nextRemove = findClearableTaskIds(r.tasks, projectFilter);
+      if (nextRemove.size === 0) return r;
+      return {
+        ...r,
+        tasks: r.tasks.filter((t) => !nextRemove.has(t.id)),
+        agents: r.agents.map((a) => (a.currentTaskId && nextRemove.has(a.currentTaskId) ? { ...a, currentTaskId: null } : a)),
+        handoffs: r.handoffs.filter((h) => !nextRemove.has(h.taskId)),
+        updatedAt: new Date().toISOString()
+      };
+    });
+    if (selectedTaskId && clearableTaskIds.has(selectedTaskId)) setSelectedTaskId(null);
+    if (mergeTaskId && clearableTaskIds.has(mergeTaskId)) setMergeTaskId(null);
+    setConfirmClearDone(false);
+    setNotice(`Đã dọn ${count} việc đã hoàn tất/lỗi khỏi bảng Tiến độ.`);
+  }
+
   // --- Thao tác trên việc đã chọn ---
   function retryTask(task: MarketingTask) {
     updateMarketingRoom((r) => ({
@@ -631,6 +806,20 @@ export default function AgentWorkspace() {
           </select>
         </div>
         <button className="btn btn-ruby" style={{ width: '100%', marginTop: 8, justifyContent: 'center' }} onClick={() => setCampaignOpen(true)}>＋ Giao chiến dịch mới</button>
+        {clearableTaskIds.size > 0 && !confirmClearDone && (
+          <button className="btn" style={{ width: '100%', marginTop: 6, justifyContent: 'center' }} onClick={() => setConfirmClearDone(true)}>
+            Dọn việc đã xong / lỗi ({clearableTaskIds.size})
+          </button>
+        )}
+        {clearableTaskIds.size > 0 && confirmClearDone && (
+          <div className="card" style={{ marginTop: 6, borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.08)' }}>
+            <p style={{ margin: '0 0 6px' }}>Xóa {clearableTaskIds.size} việc đã hoàn tất/lỗi{projectFilter === 'all' ? ' trong phòng chung' : ' của dự án đang chọn'}? Việc đang chạy hoặc còn phụ thuộc được giữ lại.</p>
+            <div className="row">
+              <button className="btn btn-danger" onClick={clearFinishedTasks}>Xác nhận dọn</button>
+              <button className="btn" onClick={() => setConfirmClearDone(false)}>Hủy</button>
+            </div>
+          </div>
+        )}
 
         {pendingAiAction && (
           <div className="card" style={{ borderColor: '#eab308', background: 'rgba(234, 179, 8, 0.08)' }}>
@@ -896,6 +1085,9 @@ export default function AgentWorkspace() {
             {voice.active
               ? <><button className="btn" onClick={voice.toggleMute}>{voice.muted ? 'Bật mic' : 'Tắt mic'}</button><button className="btn btn-danger" onClick={voice.stop}>Kết thúc gọi</button></>
               : <button className="btn" disabled={busy} onClick={voice.start}>Bắt đầu gọi</button>}
+            {agentMuse.busy && (
+              <button className="btn btn-danger" onClick={() => { void cancelAgentMuse(); }}>Hủy yêu cầu Muse</button>
+            )}
           </div>
           {(notice || busy) && <p role="status">{notice || 'Đang xử lý…'}</p>}
         </div>
@@ -921,6 +1113,9 @@ export default function AgentWorkspace() {
             <p>{agentMuse.lastCheckedAt ? `Kiểm tra phiên lần cuối: ${new Date(agentMuse.lastCheckedAt).toLocaleString('vi-VN')}.` : 'Chưa kiểm tra phiên lần nào — bấm "Kiểm tra phiên" để xác minh.'}</p>
             <div className="row" style={{ flexWrap: 'wrap' }}>
               <button className="btn" disabled={!agentMuse.designatedAccountId} onClick={() => { void checkAgentSession(); }}>Kiểm tra phiên</button>
+              {agentMuse.busy && (
+                <button className="btn btn-danger" onClick={() => { void cancelAgentMuse(); }}>Hủy yêu cầu Muse</button>
+              )}
             </div>
             <label>Đổi tài khoản cho agent
               <select className="input" aria-label="Tài khoản Muse cho agent" value={agentMuse.designatedAccountId || ''} onChange={(e) => { void changeDesignation(e.target.value); }}>
@@ -946,7 +1141,9 @@ export default function AgentWorkspace() {
             <button className="btn" onClick={async () => {
               const result = key.trim() ? await api.secret.set('ai.openai.apiKey', key.trim()) : { ok: true };
               if (!result.ok) return setNotice(result.error || 'Không lưu được khóa.');
-              await api.store.set('agent:model', model.trim());
+              const nextModel = model.trim() || 'gpt-4.1-mini';
+              await api.store.set('agent:model', nextModel);
+              setModel(nextModel);
               setKey('');
               setNotice('Đã lưu cấu hình.');
               void refreshCapabilities();
@@ -1021,6 +1218,38 @@ function deriveMediaProgress(room: any, projects: ProjectData[]): any {
     }
   }
   return next;
+}
+
+function numericTtsSpeed(speed: unknown): number {
+  if (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) return speed;
+  if (speed === 'Nhanh') return 1.25;
+  if (speed === 'Chậm rãi') return 0.85;
+  return 1;
+}
+
+/** Tìm các việc đã hoàn tất/lỗi có thể dọn an toàn (không xóa việc mà
+ *  việc còn lại đang phụ thuộc qua `dependsOn`). */
+function findClearableTaskIds(tasks: MarketingTask[], projectFilter: string): Set<string> {
+  const remove = new Set<string>(
+    tasks
+      .filter((t) => (projectFilter === 'all' || t.projectId === projectFilter) && (t.status === 'done' || t.status === 'failed'))
+      .map((t) => t.id)
+  );
+  if (remove.size === 0) return remove;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const t of tasks) {
+      if (remove.has(t.id)) continue;
+      for (const depId of t.dependsOn || []) {
+        if (remove.has(depId)) {
+          remove.delete(depId);
+          changed = true;
+        }
+      }
+    }
+  }
+  return remove;
 }
 
 function DeskCard({ roleId, room, selected, onSelect }: { roleId: string; room: any; selected: boolean; onSelect: () => void }) {

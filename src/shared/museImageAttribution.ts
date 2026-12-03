@@ -46,9 +46,28 @@ export function normalizePromptText(value: string): string {
     .trim();
 }
 
+const BOILERPLATE_MARKER_RE =
+  /TẠO NGAY một ảnh duy nhất|FACE-LOCK seed:|Dùng ảnh tham chiếu đã đính kèm|Dùng tệp đính kèm boi-canh|LƯU Ý QUAN TRỌNG:\s*lần gửi trước Muse/i;
+
+const BOILERPLATE_LINE_RE =
+  /^(?:TẠO NGAY một ảnh duy nhất.*|Nhân vật\s+["“]?.*?["”]?\s+đã KHÓA CỨNG\s*\(FACE-LOCK seed:[^)]*\).*|Dùng ảnh tham chiếu đã đính kèm.*|Dùng tệp đính kèm boi-canh.*|LƯU Ý QUAN TRỌNG:\s*lần gửi trước Muse.*)$/i;
+
+// Bóc phần boilerplate dùng chung của queueMuseScenes / watchdog để phần vân tay
+// nằm gọn vào nội dung mô tả riêng từng cảnh; chỉ áp dụng khi prompt thực sự
+// chứa marker của pipeline Muse (giữ nguyên hành vi với prompt thông thường).
+function stripMuseBoilerplate(prompt: string): string {
+  if (!BOILERPLATE_MARKER_RE.test(prompt)) return prompt;
+  const kept = prompt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !BOILERPLATE_LINE_RE.test(line))
+    .join(' ');
+  return normalizePromptText(kept).length >= 40 ? kept : prompt;
+}
+
 // Đoạn đặc trưng (dấu vân tay) của một prompt. Prompt ngắn thì dùng toàn bộ.
 export function promptFingerprint(prompt: string): string {
-  const text = normalizePromptText(prompt);
+  const text = normalizePromptText(stripMuseBoilerplate(prompt));
   if (text.length <= 160) return text;
   const start = Math.floor(text.length * 0.35);
   return text.slice(start, start + 160);

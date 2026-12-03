@@ -103,7 +103,7 @@ export class FfmpegModule implements AppModule {
     );
 
     return new Promise((resolve) => {
-      const proc = spawn(ffmpegBin, ['-y', ...mappedArgs], { cwd: this.workDir });
+      const proc = spawn(ffmpegBin, ['-y', ...mappedArgs], { cwd: this.workDir, timeout: 300000, windowsHide: true });
       let stderr = '';
 
       proc.stderr.on('data', (chunk) => {
@@ -118,9 +118,11 @@ export class FfmpegModule implements AppModule {
         }
       });
 
-      proc.on('close', (code) => {
+      proc.on('close', (code, signal) => {
         if (code === 0) resolve({ ok: true, jobId, workDir: this.workDir });
-        else resolve({ ok: false, jobId, code: code ?? -1, error: stderr.slice(-800) });
+        else if (signal === 'SIGTERM' && code === null) {
+          resolve({ ok: false, jobId, code: -1, error: 'FFmpeg xử lý vượt quá thời gian chờ.' });
+        } else resolve({ ok: false, jobId, code: code ?? -1, error: stderr.slice(-800) });
       });
 
       proc.on('error', (err) => resolve({ ok: false, jobId, error: err.message }));
@@ -142,10 +144,22 @@ export class FfmpegModule implements AppModule {
       const proc = spawn(ffmpegBin, args, { cwd: this.workDir, timeout: 10000, windowsHide: true });
       let stderr = '';
       proc.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
-      proc.on('close', () => {
+      proc.on('close', (_code, signal) => {
         const match = stderr.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)/);
         if (!match) {
-          resolve({ ok: false, error: 'Không đọc được thời lượng media' });
+          if (signal === 'SIGTERM') {
+            resolve({ ok: false, error: 'Kiểm tra thời lượng media vượt quá thời gian chờ.' });
+            return;
+          }
+          if (/Invalid data found|moov atom not found/i.test(stderr)) {
+            resolve({ ok: false, error: 'Tệp media bị hỏng hoặc định dạng không hợp lệ.' });
+            return;
+          }
+          const hasAnyStream = /Stream #\d+:\d+/i.test(stderr);
+          resolve({
+            ok: false,
+            error: hasAnyStream ? 'Không đọc được thời lượng media' : 'Tệp không có luồng âm thanh hoặc hình ảnh hợp lệ.'
+          });
           return;
         }
         const hours = Number(match[1]);
@@ -161,6 +175,10 @@ export class FfmpegModule implements AppModule {
   }
 
   async inspectSampleVideo(target: string): Promise<{ ok: boolean; durationSec?: number; hasAudio?: boolean; cutsSec?: number[]; scannedSec?: number; frames?: SampleFrame[]; error?: string }> {
+    const ffmpegBin = getFfmpegPath();
+    if (!ffmpegBin || !fs.existsSync(ffmpegBin)) {
+      return { ok: false, error: 'Không tìm thấy ffmpeg.exe' };
+    }
     const probe = await this.probeDuration(target, true);
     if (!probe.ok || !probe.hasVideo || !probe.durationSec) {
       return { ok: false, error: 'Tệp mẫu không có luồng video đọc được.' };
@@ -168,7 +186,7 @@ export class FfmpegModule implements AppModule {
 
     const scannedSec = Math.min(probe.durationSec, 120);
     const result = await new Promise<{ ok: boolean; cutsSec?: number[]; error?: string }>((resolve) => {
-      const proc = spawn(getFfmpegPath(), [
+      const proc = spawn(ffmpegBin, [
         '-hide_banner', '-loglevel', 'info', '-nostdin', '-protocol_whitelist', 'file',
         '-threads', '1', '-t', String(scannedSec), '-i', target, '-map', '0:v:0', '-an', '-sn', '-dn',
         '-vf', "scale=320:-2,select='gt(scene,0.30)',showinfo", '-f', 'null', '-'
@@ -207,8 +225,10 @@ export class FfmpegModule implements AppModule {
   }
 
   private readSampleFrame(target: string, atSec: number): Promise<string | undefined> {
+    const ffmpegBin = getFfmpegPath();
+    if (!ffmpegBin || !fs.existsSync(ffmpegBin)) return Promise.resolve(undefined);
     return new Promise((resolve) => {
-      execFile(getFfmpegPath(), [
+      execFile(ffmpegBin, [
         '-hide_banner', '-loglevel', 'error', '-nostdin', '-protocol_whitelist', 'file',
         '-threads', '1', '-ss', atSec.toFixed(3), '-i', target, '-map', '0:v:0',
         '-frames:v', '1', '-vf', 'scale=200:200:force_original_aspect_ratio=decrease:force_divisible_by=2',
@@ -234,14 +254,17 @@ export class FfmpegModule implements AppModule {
       const proc = spawn(
         ffmpegBin,
         ['-i', resolved, '-af', `loudnorm=I=${targetLufs}:TP=-1.5:LRA=11:print_format=json`, '-f', 'null', '-'],
-        { cwd: this.workDir }
+        { cwd: this.workDir, timeout: 60000, windowsHide: true }
       );
       let stderr = '';
       proc.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
-      proc.on('close', () => {
+      proc.on('close', (_code, signal) => {
         const jsonMatch = stderr.match(/\{[\s\S]*"input_i"\s*:[\s\S]*\}/);
         if (!jsonMatch) {
-          resolve({ ok: false, error: 'Không đọc được số đo LUFS/TP từ FFmpeg' });
+          resolve({
+            ok: false,
+            error: signal === 'SIGTERM' ? 'Đo âm lượng FFmpeg vượt quá thời gian chờ.' : 'Không đọc được số đo LUFS/TP từ FFmpeg'
+          });
           return;
         }
         try {

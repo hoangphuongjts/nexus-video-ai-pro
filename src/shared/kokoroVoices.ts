@@ -71,13 +71,35 @@ export const DIALOGUE_LANGUAGE_TO_CODE: Record<string, string | null> = {
   'Tiếng Việt': 'vi',
   'English': 'en',
   '中文': 'zh',
+  'Español': 'es',
+  'Français': 'fr',
+  '日本語': 'ja',
+  'Português': 'pt',
+  'हिन्दी': 'hi',
   '한국어': 'ko',
   'ไทย': 'th',
   'Bahasa Indonesia': 'id',
   'Bahasa Melayu': 'ms',
-  'Filipino': 'fil',
-  'Español': 'es'
+  'Filipino': 'fil'
 };
+
+// Danh sách tùy chọn ngôn ngữ thoại dùng chung cho UI (đủ 7 ngôn ngữ Kokoro đã kiểm chứng).
+export const DIALOGUE_LANGUAGE_OPTIONS: string[] = [
+  'Tự nhận theo ý tưởng',
+  'Tiếng Việt',
+  'English',
+  '中文',
+  'Español',
+  'Français',
+  '日本語',
+  'Português',
+  'हिन्दी',
+  '한국어',
+  'ไทย',
+  'Bahasa Indonesia',
+  'Bahasa Melayu',
+  'Filipino'
+];
 
 // Ngôn ngữ thoại chưa có giọng Kokoro (không bịa voice_id cho các tiếng này).
 export const KOKORO_UNSUPPORTED_LANGUAGE_LABELS: Record<string, string> = {
@@ -148,19 +170,23 @@ export function kokoroVoiceLanguage(voiceId: string | undefined | null): string 
 
 // Đoán mã ngôn ngữ từ lời thoại (chỉ dùng khi ngôn ngữ thoại để 'Tự nhận').
 // Heuristic đơn giản, đủ để quyết định dùng preset Việt hay giọng Kokoro:
-// - Chữ tiếng Việt có dấu (ă, đ, ơ, ư + dấu thanh) -> vi.
-// - Kana -> ja; Hangul -> ko; chữ Thái -> th; Devanagari -> hi; chữ Hán -> zh.
-// - Còn lại (chữ Latin không dấu) -> en. Chuỗi rỗng -> vi (mặc định an toàn:
-//   không bao giờ đoán nhầm sang Kokoro khi chưa có chữ).
+// - Chuỗi rỗng hoặc không có chữ cái -> vi (mặc định an toàn).
+// - Ký tự đặc trưng tiếng Việt (ă, đ, ơ, ư + dấu hỏi/ngã/nặng/mũ) -> vi.
+// - Kana (kể cả halfwidth) -> ja; Hangul -> ko; chữ Thái -> th; Devanagari -> hi; chữ Hán -> zh.
+// - Ký tự đặc trưng tiếng Tây Ban Nha / Pháp (khi không có chữ Việt đặc trưng) -> es / fr.
+// - Dấu thanh Latin chung (á/à/é/è/í/ó/ò/ú/ù/â/ê/ô) -> vi; còn lại -> en.
 export function detectDialogueLanguageCode(text: string | undefined | null): string {
   const t = (text || '').trim();
-  if (!t) return 'vi';
-  if (/[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/i.test(t)) return 'vi';
-  if (/[぀-ヿ]/.test(t)) return 'ja';
-  if (/[가-힯]/.test(t)) return 'ko';
+  if (!t || !/\p{L}/u.test(t)) return 'vi';
+  if (/[ăđơưảãạấầẩẫậắằẳẵặẻẽẹếềểễệỉĩịỏõọốồổỗộớờởỡợủũụứừửữựỷỹỵ]/i.test(t)) return 'vi';
+  if (/[぀-ヿ･-ﾟ]/.test(t)) return 'ja';
+  if (/[가-힯ᄀ-ᇿ㄰-㆏]/.test(t)) return 'ko';
   if (/[ก-๛]/.test(t)) return 'th';
   if (/[ऀ-ॿ]/.test(t)) return 'hi';
   if (/[㐀-鿿豈-﫿]/.test(t)) return 'zh';
+  if (/[ñ¿¡]/i.test(t)) return 'es';
+  if (/[çœæëïüÿ]/i.test(t)) return 'fr';
+  if (/[áàâéèêíìóòôúùý]/i.test(t)) return 'vi';
   return 'en';
 }
 

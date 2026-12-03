@@ -28,37 +28,131 @@ result = {"language": info.language, "segments": [
 print(json.dumps(result, ensure_ascii=False))
 `.trim();
 
-export function recognizeLocalSpeech(
+export function getPythonCandidates(): string[] {
+  const raw = [process.env.NEXUS_PYTHON?.trim(), 'python', 'py', 'python3'].filter(Boolean) as string[];
+  return Array.from(new Set(raw));
+}
+
+export function isWindowsStorePythonStub(err: any, stdout = '', stderr = ''): boolean {
+  if (err?.code === 9009) return true;
+  const combined = `${stdout}\n${stderr}`;
+  return /Microsoft Store|was not found;\s*run without arguments|WindowsApps\\python/i.test(combined);
+}
+
+export interface PythonExecResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  missingOrStub?: boolean;
+  error?: any;
+}
+
+export function execPythonCandidate(
+  cmd: string,
+  args: string[],
+  opts: { timeout: number; maxBuffer?: number; env?: NodeJS.ProcessEnv }
+): Promise<PythonExecResult> {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { ...opts, windowsHide: true }, (error, stdout, stderr) => {
+      const out = String(stdout || '');
+      const errOut = String(stderr || '');
+      if (!error && !isWindowsStorePythonStub(null, out, errOut)) {
+        resolve({ ok: true, stdout: out, stderr: errOut });
+        return;
+      }
+      const missingOrStub = error?.code === 'ENOENT' || isWindowsStorePythonStub(error, out, errOut);
+      resolve({ ok: false, missingOrStub, error, stdout: out, stderr: errOut });
+    });
+  });
+}
+
+export async function findWorkingPython(
+  checkArgs: string[] = ['--version']
+): Promise<{ ok: boolean; command?: string; version?: string; stubDetected?: boolean }> {
+  let stubDetected = false;
+  for (const cmd of getPythonCandidates()) {
+    const res = await execPythonCandidate(cmd, checkArgs, { timeout: 6000 });
+    if (res.ok) {
+      const version = (res.stdout || res.stderr).trim().split(/\r?\n/)[0] || 'OK';
+      return { ok: true, command: cmd, version, stubDetected };
+    }
+    if (res.missingOrStub && isWindowsStorePythonStub(res.error, res.stdout, res.stderr)) {
+      stubDetected = true;
+    }
+  }
+  return { ok: false, stubDetected };
+}
+
+function parseLastTranscriptJson(stdout: string): LocalTranscript | null {
+  const lines = String(stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].startsWith('{')) continue;
+    try {
+      const data = JSON.parse(lines[i]) as LocalTranscript;
+      if (typeof data?.language === 'string' && Array.isArray(data?.segments)) {
+        return {
+          language: data.language,
+          segments: data.segments.filter(
+            (segment) =>
+              Number.isFinite(segment?.startSec) &&
+              Number.isFinite(segment?.endSec) &&
+              segment.endSec > segment.startSec &&
+              typeof segment.text === 'string' &&
+              segment.text.trim().length > 0
+          )
+        };
+      }
+    } catch {
+      // Thử dòng trước đó nếu có log phụ ở stdout
+    }
+  }
+  return null;
+}
+
+export async function recognizeLocalSpeech(
   audioPath: string,
   { model, language, localOnly }: { model: string; language?: string; localOnly: boolean }
 ): Promise<LocalTranscript> {
-  return new Promise((resolve, reject) => {
-    execFile(process.env.NEXUS_PYTHON || 'python', ['-c', whisperScript, audioPath, model, language || '', String(localOnly)], {
+  const args = ['-c', whisperScript, audioPath, model, language || '', String(localOnly)];
+  const env = { ...process.env, PYTHONIOENCODING: 'utf-8', ...(localOnly ? { HF_HUB_OFFLINE: '1' } : {}) };
+  let sawStub = false;
+
+  for (const cmd of getPythonCandidates()) {
+    const res = await execPythonCandidate(cmd, args, {
       timeout: 240000,
       maxBuffer: 2 * 1024 * 1024,
-      windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', ...(localOnly ? { HF_HUB_OFFLINE: '1' } : {}) }
-    }, (error, stdout, stderr) => {
-      if (error) {
-        if (error.code === 'ENOENT') return reject(new Error('Không tìm thấy Python. Hãy thêm Python vào PATH hoặc cấu hình NEXUS_PYTHON.'));
-        if (stderr.includes("No module named 'faster_whisper'")) return reject(new Error('Python chưa có gói faster-whisper.'));
-        if (localOnly && /LocalEntryNotFoundError|offline mode|Cannot find an appropriate cached snapshot/i.test(stderr)) {
-          return reject(new Error('Chưa có mô hình Whisper nhỏ trong bộ nhớ đệm của máy.'));
-        }
-        return reject(new Error(error.killed ? 'Nhận dạng lời thoại vượt quá thời gian chờ.' : 'Không nhận dạng được lời thoại bằng Whisper.'));
-      }
-      try {
-        const data = JSON.parse(stdout.trim()) as LocalTranscript;
-        if (typeof data.language !== 'string' || !Array.isArray(data.segments)) throw new Error();
-        resolve({
-          language: data.language,
-          segments: data.segments.filter((segment) =>
-            Number.isFinite(segment?.startSec) && Number.isFinite(segment?.endSec) && segment.endSec > segment.startSec &&
-            typeof segment.text === 'string' && segment.text.trim().length > 0)
-        });
-      } catch {
-        reject(new Error('Whisper trả về dữ liệu lời thoại không đọc được.'));
-      }
+      env
     });
-  });
+    if (res.ok === false) {
+      if (res.missingOrStub) {
+        if (isWindowsStorePythonStub(res.error, res.stdout, res.stderr)) sawStub = true;
+        continue;
+      }
+      if (res.stderr.includes("No module named 'faster_whisper'")) {
+        throw new Error('Python chưa có gói faster-whisper.');
+      }
+      if (res.stderr.includes("No module named 'numpy'")) {
+        throw new Error('Python chưa có gói numpy để xử lý âm thanh Whisper.');
+      }
+      if (localOnly && /LocalEntryNotFoundError|offline mode|Cannot find an appropriate cached snapshot/i.test(res.stderr)) {
+        throw new Error('Chưa có mô hình Whisper nhỏ trong bộ nhớ đệm của máy.');
+      }
+      throw new Error(res.error?.killed ? 'Nhận dạng lời thoại vượt quá thời gian chờ.' : 'Không nhận dạng được lời thoại bằng Whisper.');
+    }
+
+    const parsed = parseLastTranscriptJson(res.stdout);
+    if (!parsed) {
+      throw new Error('Whisper trả về dữ liệu lời thoại không đọc được.');
+    }
+    return parsed;
+  }
+
+  throw new Error(
+    sawStub
+      ? 'Python trên Windows đang trỏ vào alias Microsoft Store. Hãy cài Python 3.10+ thật vào PATH hoặc cấu hình NEXUS_PYTHON.'
+      : 'Không tìm thấy Python. Hãy thêm Python vào PATH hoặc cấu hình NEXUS_PYTHON.'
+  );
 }

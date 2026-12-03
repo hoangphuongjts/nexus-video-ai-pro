@@ -3,6 +3,8 @@ import path from 'path';
 import type { TtsProvider, TtsRequest, TtsResult } from '../TtsModule';
 import { CIT_DEFAULT_ENDPOINT, VIENEU_DEFAULT_ENDPOINT } from '../../../../shared/voiceNameMap';
 
+const HTTP_TTS_TIMEOUT_MS = 30000;
+
 async function callHttpTts(
   providerId: string,
   providerLabel: string,
@@ -17,6 +19,7 @@ async function callHttpTts(
     const res = await fetch(url, {
       method: 'POST',
       headers,
+      signal: AbortSignal.timeout(HTTP_TTS_TIMEOUT_MS),
       body: JSON.stringify({
         text: req.text,
         voice: req.voiceId,
@@ -56,6 +59,10 @@ async function callHttpTts(
       }
     }
 
+    if (!buf || buf.length === 0) {
+      return { ok: false, error: `${providerLabel} trả về dữ liệu âm thanh rỗng` };
+    }
+
     const outName = `${req.fileName || `${providerId}-${Date.now()}`}${ext}`;
     const outPath = path.join(workDir, outName);
     fs.writeFileSync(outPath, buf);
@@ -68,6 +75,9 @@ async function callHttpTts(
       dataUrl: `data:${mime};base64,${buf.toString('base64')}`
     };
   } catch (err: any) {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      return { ok: false, error: `${providerLabel} (${url}) phản hồi quá thời gian chờ (${HTTP_TTS_TIMEOUT_MS / 1000}s)` };
+    }
     return { ok: false, error: `Không kết nối được ${providerLabel} (${url}): ${err.message}` };
   }
 }

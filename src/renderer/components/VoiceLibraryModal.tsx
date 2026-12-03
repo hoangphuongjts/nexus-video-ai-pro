@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Volume2, Plus, Trash2, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../core/AppContext';
 import { BROKEN_VOICE_ID_FIXES } from '../../shared/voiceNameMap';
@@ -20,75 +20,75 @@ export interface VoicePreset {
 const DEFAULT_VOICES: VoicePreset[] = [
   {
     id: 'vp-vieneu-hn-nu',
-    name: 'Nữ Hà Nội (Review tự nhiên)',
+    name: 'Nữ Hà Nội (Bạn bè)',
     provider: 'vieneu',
     voiceId: 'Trúc Ly',
     region: 'Miền Bắc (Hà Nội)',
-    description: 'VieNeu-TTS v3 Turbo • Nữ Bắc • Tự nhiên • Offline, miễn phí — cần mở server VieNeu (cổng 8000)'
+    description: 'VieNeu-TTS v3 Turbo • Trúc Ly (Nữ Bắc, tự nhiên) • Offline, miễn phí — cần mở server VieNeu (cổng 8000)'
   },
   {
     id: 'vp-vieneu-sg-nu',
-    name: 'Nữ Sài Gòn (Năng động)',
+    name: 'Nữ Sài Gòn (Chuyên nghiệp)',
     provider: 'vieneu',
     voiceId: 'Thùy Dung',
     region: 'Miền Nam (Sài Gòn)',
-    description: 'VieNeu-TTS v3 Turbo • Nữ Nam • Tin tức • Offline, miễn phí — cần mở server VieNeu (cổng 8000)'
+    description: 'VieNeu-TTS v3 Turbo • Thùy Dung (Nữ Nam, tin tức) • Offline, miễn phí — cần mở server VieNeu (cổng 8000)'
   },
   {
     id: 'vp-vieneu-hn-nam',
-    name: 'Nam Hà Nội (Chuyên gia)',
+    name: 'Nam Hà Nội (Tâm sự)',
     provider: 'vieneu',
     voiceId: 'Thiện Minh',
     region: 'Miền Bắc (Hà Nội)',
-    description: 'VieNeu-TTS v3 Turbo • Nam Bắc • Kể chuyện • Offline, miễn phí — cần mở server VieNeu (cổng 8000)'
+    description: 'VieNeu-TTS v3 Turbo • Thiện Minh (Nam Bắc, kể chuyện) • Offline, miễn phí — cần mở server VieNeu (cổng 8000)'
   },
   {
     id: 'vp-vieneu-ngoc-huyen',
-    name: 'Ngọc Huyền — Nữ Bắc',
+    name: 'Nữ Hà Nội (Chuẩn)',
     provider: 'vieneu',
     voiceId: 'Ngọc Huyền',
     region: 'Miền Bắc (Hà Nội)',
-    description: 'VieNeu-TTS v3 Turbo • Nữ Bắc • Tự nhiên • Offline, miễn phí'
+    description: 'VieNeu-TTS v3 Turbo • Ngọc Huyền (Nữ Bắc, chuẩn) • Offline, miễn phí'
   },
   {
     id: 'vp-vieneu-doan-trang',
-    name: 'Đoan Trang — Nữ Bắc',
+    name: 'Nữ Hà Nội (Dịu dàng)',
     provider: 'vieneu',
     voiceId: 'Đoan Trang',
     region: 'Miền Bắc (Hà Nội)',
-    description: 'VieNeu-TTS v3 Turbo • Nữ Bắc • Tự nhiên • Offline, miễn phí'
+    description: 'VieNeu-TTS v3 Turbo • Đoan Trang (Nữ Bắc, dịu dàng) • Offline, miễn phí'
   },
   {
     id: 'vp-vieneu-hai-dang',
-    name: 'Hải Đăng — Nam Bắc',
+    name: 'Nam Hà Nội (Chuẩn)',
     provider: 'vieneu',
     voiceId: 'Hải Đăng',
     region: 'Miền Bắc (Hà Nội)',
-    description: 'VieNeu-TTS v3 Turbo • Nam Bắc • Tự nhiên • Giọng mặc định của SDK • Offline, miễn phí'
+    description: 'VieNeu-TTS v3 Turbo • Hải Đăng (Nam Bắc, mặc định SDK) • Offline, miễn phí'
   },
   {
     id: 'vp-vieneu-quoc-tuan',
-    name: 'Quốc Tuấn — Nam Bắc',
+    name: 'Nam Hà Nội (Trẻ trung)',
     provider: 'vieneu',
     voiceId: 'Quốc Tuấn',
     region: 'Miền Bắc (Hà Nội)',
-    description: 'VieNeu-TTS v3 Turbo • Nam Bắc • Tự nhiên • Offline, miễn phí'
+    description: 'VieNeu-TTS v3 Turbo • Quốc Tuấn (Nam Bắc, trẻ trung) • Offline, miễn phí'
   },
   {
     id: 'vp-vieneu-kim-thanh',
-    name: 'Kim Thanh — Nữ Nam',
+    name: 'Nữ Sài Gòn (Tự nhiên)',
     provider: 'vieneu',
     voiceId: 'Kim Thanh',
     region: 'Miền Nam (Sài Gòn)',
-    description: 'VieNeu-TTS v3 Turbo • Nữ Nam • Đọc truyện • Offline, miễn phí'
+    description: 'VieNeu-TTS v3 Turbo • Kim Thanh (Nữ Nam, đọc truyện) • Offline, miễn phí'
   },
   {
     id: 'vp-vieneu-thai-son',
-    name: 'Thái Sơn — Nam Nam',
+    name: 'Nam Sài Gòn (Ấm áp)',
     provider: 'vieneu',
     voiceId: 'Thái Sơn',
     region: 'Miền Nam (Sài Gòn)',
-    description: 'VieNeu-TTS v3 Turbo • Nam Nam • Kể chuyện • Offline, miễn phí'
+    description: 'VieNeu-TTS v3 Turbo • Thái Sơn (Nam Nam, ấm áp) • Offline, miễn phí'
   },
   {
     id: 'vp-el-matt',
@@ -116,19 +116,19 @@ const DEFAULT_VOICES: VoicePreset[] = [
   },
   {
     id: 'vp-cit-nu',
-    name: 'CIT Studio — Trúc Ly (Nữ Bắc)',
+    name: 'Nữ Hà Nội (Bạn bè)',
     provider: 'cit',
     voiceId: 'Trúc Ly',
-    region: 'Tiếng Việt',
-    description: 'CIT Voice Studio (offline, miễn phí) • Nữ Bắc • Tự nhiên • Cần mở ứng dụng CIT Voice Studio (cổng 8001)'
+    region: 'Miền Bắc (Hà Nội)',
+    description: 'CIT Voice Studio (offline, miễn phí) • Trúc Ly (Nữ Bắc, tự nhiên) • Cần mở ứng dụng CIT Voice Studio (cổng 8001)'
   },
   {
     id: 'vp-cit-nam',
-    name: 'CIT Studio — Hải Đăng (Nam Bắc)',
+    name: 'Nam Hà Nội (Chuẩn)',
     provider: 'cit',
     voiceId: 'Hải Đăng',
-    region: 'Tiếng Việt',
-    description: 'CIT Voice Studio (offline, miễn phí) • Nam Bắc • Tự nhiên • Giọng mặc định của CIT • Cần mở ứng dụng CIT Voice Studio (cổng 8001)'
+    region: 'Miền Bắc (Hà Nội)',
+    description: 'CIT Voice Studio (offline, miễn phí) • Hải Đăng (Nam Bắc, mặc định CIT) • Cần mở ứng dụng CIT Voice Studio (cổng 8001)'
   },
   // Giọng Kokoro (model Kokoro-82M tải thêm trong CIT, 24 kHz, miễn phí): mỗi giọng
   // chỉ đọc đúng MỘT thứ tiếng — tên hiển thị ghi rõ ngôn ngữ để không chọn nhầm.
@@ -169,6 +169,15 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
   const [testingId, setTestingId] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [sapiNotice, setSapiNotice] = useState('');
+  const previewTempFileRef = useRef<string | null>(null);
+
+  const cleanupPreviewTemp = () => {
+    const prevFile = previewTempFileRef.current;
+    previewTempFileRef.current = null;
+    if (prevFile) void api?.ffmpeg?.remove?.(prevFile).catch?.(() => {});
+  };
+
+  useEffect(() => () => cleanupPreviewTemp(), []);
 
   const [newName, setNewName] = useState('');
   const [newProvider, setNewProvider] = useState<'vieneu' | 'elevenlabs' | 'cit' | 'windows'>('elevenlabs');
@@ -177,7 +186,10 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
   const [newDesc, setNewDesc] = useState('');
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      cleanupPreviewTemp();
+      return;
+    }
     void refreshTtsStatus();
     (async () => {
       const saved = await api?.store?.get?.('voiceLibrary');
@@ -186,13 +198,20 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
       // các preset mặc định mới còn thiếu (theo id). Không migrate thì người dùng cũ
       // vẫn thấy preset hỏng dù DEFAULT_VOICES đã sửa.
       let migrated = false;
+      const defaultById = new Map(DEFAULT_VOICES.map((d) => [d.id, d]));
       list = list.map((v) => {
+        let next = v;
         const fix = BROKEN_VOICE_ID_FIXES[v.voiceId];
         if (fix) {
           migrated = true;
-          return { ...v, voiceId: fix };
+          next = { ...next, voiceId: fix };
         }
-        return v;
+        const canonical = defaultById.get(v.id);
+        if (canonical && next.name !== canonical.name) {
+          migrated = true;
+          next = { ...next, name: canonical.name, region: canonical.region };
+        }
+        return next;
       });
       for (const d of DEFAULT_VOICES) {
         if (!list.some((x) => x.id === d.id)) {
@@ -263,11 +282,13 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
   };
 
   const handlePreview = async (v: VoicePreset) => {
+    cleanupPreviewTemp();
     setTestingId(v.id);
     setErrorMsg('');
     setPreviewStatus('Đang tạo âm thanh...');
     try {
       const ttsCfg = (await api?.store?.get?.('ttsCfg')) || {};
+      const speedFactor = scriptCfg.speed === 'Chậm rãi' ? 0.85 : scriptCfg.speed === 'Nhanh' ? 1.18 : 1.0;
       // Nghe thử giọng Kokoro phải dùng câu mẫu đúng thứ tiếng của giọng đó (câu mẫu
       // mặc định là tiếng Việt — gửi sang Kokoro sẽ lỗi 400 vì Kokoro không đọc
       // được tiếng Việt).
@@ -277,10 +298,14 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
       const res = await api.ttsSynthesize({
         provider: v.provider,
         voiceId: v.voiceId,
+        speed: speedFactor,
         text: previewText,
         endpoint: v.provider === 'vieneu' ? ttsCfg.vieneuEndpoint : v.provider === 'cit' ? ttsCfg.citEndpoint : undefined,
         fileName: `voice-lib-test-${Date.now()}`
       });
+      if (typeof res?.fileName === 'string' && res.fileName.startsWith('voice-lib-test-')) {
+        previewTempFileRef.current = res.fileName;
+      }
       if (!res?.ok) {
         setPreviewStatus('');
         setErrorMsg(`Lỗi thử giọng "${v.name}": ${res?.error || 'Không tạo được âm thanh'}`);
@@ -388,10 +413,14 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
             controls
             autoPlay
             src={previewUrl}
-            onEnded={() => setPreviewStatus('Đã phát xong')}
+            onEnded={() => {
+              setPreviewStatus('Đã phát xong');
+              cleanupPreviewTemp();
+            }}
             onError={() => {
               setPreviewStatus('Lỗi phát');
               setErrorMsg('Lỗi phát: Trình duyệt không thể giải mã tệp âm thanh thử.');
+              cleanupPreviewTemp();
             }}
             style={{ width: '100%', height: 34, marginBottom: 10 }}
           />

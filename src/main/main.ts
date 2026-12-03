@@ -262,10 +262,17 @@ app.whenReady().then(async () => {
         '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '@work/' + workName
       ]);
       if (!extracted.ok) return { ok: false, error: 'Không tách được âm thanh video mẫu.' };
-      const transcript = await recognizeLocalSpeech(ffmpegMod.resolveSafe(workName), { model: 'small', language, localOnly: true });
+      const localOnly = !Boolean(store.get('whisper.allowDownload'));
+      const transcript = await recognizeLocalSpeech(ffmpegMod.resolveSafe(workName), { model: 'small', language, localOnly });
       return { ok: true, transcript: { ...transcript, scannedSec } };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : 'Không nhận dạng được lời thoại.' };
+      const msg = error instanceof Error ? error.message : 'Không nhận dạng được lời thoại.';
+      return {
+        ok: false,
+        error: msg.includes('Chưa có mô hình Whisper nhỏ')
+          ? 'Chưa có mô hình Whisper "small" trong bộ nhớ đệm của máy. Hãy kiểm tra môi trường Python/faster-whisper ở tab AutoVideo hoặc tải mô hình trước.'
+          : msg
+      };
     } finally {
       ffmpegMod.remove(workName);
     }

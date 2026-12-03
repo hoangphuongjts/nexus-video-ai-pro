@@ -166,7 +166,8 @@ contextBridge.exposeInMainWorld('api', {
     importArticle: (url: string) => ipcRenderer.invoke('autovideo:importArticle', url),
     setCopyright: (jobId: string, status: string, note: string) =>
       ipcRenderer.invoke('autovideo:setCopyright', jobId, status, note),
-    transcribe: (jobId: string, model?: string) => ipcRenderer.invoke('autovideo:transcribe', jobId, model),
+    transcribe: (jobId: string, model?: string, language?: string) =>
+      ipcRenderer.invoke('autovideo:transcribe', jobId, model, language),
     saveTranscript: (jobId: string, transcript: any[]) =>
       ipcRenderer.invoke('autovideo:saveTranscript', jobId, transcript),
     renderDraft: (opts: unknown) => ipcRenderer.invoke('autovideo:renderDraft', opts)

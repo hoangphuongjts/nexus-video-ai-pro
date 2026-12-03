@@ -25,8 +25,19 @@ import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
 import UnassignedClipTray from './UnassignedClipTray';
 import { dialogueReviewInstruction, hasSceneVideo, reviewSceneImage, reviewSceneVideo, stageSceneImage, stageSceneVideo, sceneProposalRevision, validateCreateScenesPayload } from '../../../shared/projectState';
-import { DEFAULT_VOICE_ID } from '../../../shared/voiceNameMap';
-import { resolveDialogueVoice } from '../../../shared/kokoroVoices';
+import {
+  DEFAULT_VOICE_ID,
+  DEFAULT_VOICE_NAME,
+  isOfflinePresetName,
+  resolvePresetForVoiceName,
+  unmappedVoiceReason
+} from '../../../shared/voiceNameMap';
+import {
+  KOKORO_VOICES,
+  kokoroVoiceByVoiceName,
+  kokoroVoiceLabel,
+  resolveDialogueVoice
+} from '../../../shared/kokoroVoices';
 import { parseProductLine } from '../../../shared/quickProductLine';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
 
@@ -42,6 +53,42 @@ const TEMPLATES = [
 
 const VISUAL_STYLES = ['Vlog thực tế', 'Điện ảnh', 'Review sản phẩm', 'Livestream bán hàng', 'Hoài cổ 90s', 'Hoạt hình 3D'];
 const MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuyên gia, điềm tĩnh'];
+
+const LANGUAGES = [
+  'Tự nhận theo ý tưởng',
+  'Tiếng Việt',
+  'English',
+  '中文',
+  'Français',
+  '日本語',
+  'Português',
+  'हिन्दी',
+  '한국어',
+  'ไทย',
+  'Bahasa Indonesia',
+  'Bahasa Melayu',
+  'Filipino',
+  'Español'
+];
+
+const REGIONS = ['Miền Bắc (Hà Nội)', 'Miền Nam (Sài Gòn)', 'Miền Tây'];
+
+const VOICES_BY_REGION: Record<string, string[]> = {
+  'Miền Bắc (Hà Nội)': [
+    'Nữ Hà Nội (Bạn bè)',
+    'Nữ Hà Nội (Chuẩn)',
+    'Nữ Hà Nội (Dịu dàng)',
+    'Nam Hà Nội (Chuẩn)',
+    'Nam Hà Nội (Tâm sự)',
+    'Nam Hà Nội (Trẻ trung)',
+    'Bé gái Hà Nội',
+    'Bé trai Hà Nội'
+  ],
+  'Miền Nam (Sài Gòn)': ['Nữ Sài Gòn (Tự nhiên)', 'Nữ Sài Gòn (Chuyên nghiệp)', 'Nam Sài Gòn (Ấm áp)'],
+  'Miền Tây': ['Nữ Miền Tây (Ngọt ngào)', 'Nam Miền Tây (Thân thiện)']
+};
+
+const resolveTtsSpeed = (speed?: string) => (speed === 'Chậm rãi' ? 0.85 : speed === 'Nhanh' ? 1.2 : 1);
 
 export function evaluateSceneDialogueWordCount(dialogue: string, durationSec = 10): {
   words: number;
@@ -207,6 +254,10 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const sampleJob = sampleJobs[activeProject.id];
   const cloneProducts = activeProject.cloneProducts || [];
   const [cloneSending, setCloneSending] = useState(false);
+  const [detailReadingShop, setDetailReadingShop] = useState(false);
+  const [detailShopStatus, setDetailShopStatus] = useState('');
+  const [cloneReadingId, setCloneReadingId] = useState<string | null>(null);
+  const [cloneRewritingId, setCloneRewritingId] = useState<string | null>(null);
   const scriptRequests = useRef(new Set<string>());
   const [generatingProjects, setGeneratingProjects] = useState<string[]>([]);
   const isGeneratingScript = generatingProjects.includes(activeProject.id);
@@ -240,7 +291,13 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const [voicePreview, setVoicePreview] = useState<{ status: string; url?: string; error?: string } | null>(null);
   const [voicePreviewing, setVoicePreviewing] = useState(false);
   const voicePreviewReqRef = useRef<string | null>(null);
+  const voicePreviewFileRef = useRef<string | null>(null);
   const voicePreviewRef = useRef<{ id: string; files: Set<string> } | null>(null);
+  const clearVoicePreviewFile = () => {
+    const file = voicePreviewFileRef.current;
+    voicePreviewFileRef.current = null;
+    if (file) void api?.ffmpeg?.remove?.(file)?.catch?.(() => {});
+  };
   const clearSceneVoice = () => {
     const request = voicePreviewRef.current;
     voicePreviewRef.current = null;
@@ -252,7 +309,11 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   };
   useEffect(() => {
     setSceneTtsState({});
-    return clearSceneVoice;
+    setVoicePreview(null);
+    return () => {
+      clearSceneVoice();
+      clearVoicePreviewFile();
+    };
   }, [activeProject.id, studioView, studioStep]);
 
   // AI Scripting from Studio & Muse accounts
@@ -387,6 +448,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
           provider: voice.provider,
           voiceId: voice.voiceId,
           text,
+          speed: resolveTtsSpeed(scriptCfg.speed),
           language: voice.languageCode,
           fallbackVoiceId: voice.fallbackVoiceId || undefined,
           endpoint: voice.endpoint,
@@ -427,6 +489,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     const sampleText = (selectedDialogue || 'Xin chào mọi người, hôm nay mình giới thiệu sản phẩm mới cực kỳ tiện lợi.').slice(0, 200);
     const requestId = `voice-preview-${Date.now()}`;
     voicePreviewReqRef.current = requestId;
+    clearVoicePreviewFile();
     setVoicePreviewing(true);
     setVoicePreview({ status: 'Đang tạo âm thanh...' });
     try {
@@ -439,12 +502,18 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
         provider: voice.provider,
         voiceId: voice.voiceId,
         text: sampleText,
+        speed: resolveTtsSpeed(scriptCfg.speed),
         language: voice.languageCode,
         fallbackVoiceId: voice.fallbackVoiceId || undefined,
         endpoint: voice.endpoint,
         fileName: requestId
       });
-      if (voicePreviewReqRef.current !== requestId) return;
+      const outFile = typeof res?.fileName === 'string' ? res.fileName : undefined;
+      if (voicePreviewReqRef.current !== requestId) {
+        if (outFile) void api?.ffmpeg?.remove?.(outFile)?.catch?.(() => {});
+        return;
+      }
+      if (outFile) voicePreviewFileRef.current = outFile;
       if (res?.note) addLog('[Giọng thoại] ' + res.note, 'warning');
       if (!res?.ok) throw new Error(res?.error || 'Không tạo được âm thanh.');
       const url = res.mediaUrl || res.dataUrl;
@@ -492,6 +561,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     return [
       `Lập kịch bản video ${scriptCfg.aspectRatio} gồm đúng ${scriptCfg.sceneCount} cảnh (~10 giây/cảnh).`,
       `Sản phẩm: ${product.title || 'Chưa đặt tên'} ${product.price ? `(${product.price})` : ''}.`,
+      product.description ? `Mô tả sản phẩm: ${product.description.slice(0, 400)}` : '',
       `Mẫu kịch bản: ${scriptCfg.template} | Kiểu quay: ${scriptCfg.cameraMode}${scriptCfg.animalSpeaking ? ' | Nhân vật là động vật biết nói' : ''}.`,
       `Phong cách hình ảnh: ${scriptCfg.visualStyle} | Biểu cảm: ${scriptCfg.mood}.`,
       `Thoại: ${scriptCfg.hasDialogue ? `Có thoại (${scriptCfg.language}, vùng ${scriptCfg.region}, cách nói ${scriptCfg.speechStyle}, tốc độ ${scriptCfg.speed})` : 'Không thoại (dialogue rỗng)'}.`,
@@ -506,16 +576,58 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     ].filter(Boolean).join('\n');
   };
 
-  const handleSendIdeaToAi = async () => {
+  const buildAiReviewPrompt = () => {
+    const castList = castCharacterIds
+      .map((cid) => characters.find((c) => c.id === cid))
+      .filter(Boolean)
+      .map((c) => `- ID "${c!.id}": ${c!.name} (${c!.gender}, ${c!.age} tuổi, vùng ${c!.region}, giọng "${c!.voice}")`);
+    const currentScenesJson = JSON.stringify(
+      scenes.map((scene) => ({
+        index: scene.index,
+        durationSec: scene.durationSec ?? 10,
+        visualPrompt: scene.visualPrompt,
+        dialogue: scene.dialogue || '',
+        dialogueLines: scene.dialogueLines || [],
+        characterIds: scene.characterIds || [],
+        hasProduct: scene.hasProduct
+      }))
+    );
+    const dialogueFields = scriptCfg.hasDialogue
+      ? '"dialogue":"...","dialogueLines":[{"speakerId":"...","text":"..."}]'
+      : '"dialogue":"","dialogueLines":[]';
+    return [
+      `Rà soát và tối ưu lại kịch bản & lời thoại hiện có (${scenes.length} cảnh, tỷ lệ ${scriptCfg.aspectRatio}).`,
+      `Sản phẩm: ${product.title || 'Chưa đặt tên'} ${product.price ? `(${product.price})` : ''}.`,
+      product.description ? `Mô tả sản phẩm: ${product.description.slice(0, 400)}` : '',
+      `Thoại: ${scriptCfg.hasDialogue ? `Có thoại (${scriptCfg.language}, vùng ${scriptCfg.region}, cách nói ${scriptCfg.speechStyle}, tốc độ ${scriptCfg.speed})` : 'Không thoại (dialogue rỗng)'}.`,
+      dialogueReviewInstruction({ ...scriptCfg, reviewDialogueNatural: true }),
+      castList.length > 0 ? `Dàn nhân vật:\n${castList.join('\n')}` : '',
+      `Kịch bản hiện tại cần rà:\n${currentScenesJson}`,
+      'Giữ đúng mạch nội dung nhưng sửa lời thoại tự nhiên, đúng số từ theo thời lượng từng cảnh, mô tả hình ảnh rõ nét.',
+      'Chỉ dùng mã nhân vật từ dàn đã gửi. Nếu tự chọn nhân vật, dùng characterIds rỗng và bỏ speakerId của nhân vật đó.',
+      'Trả về DUY NHẤT 1 khối mã JSON hợp lệ theo schema sau:',
+      `{"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...",${dialogueFields},"durationSec":10,"characterIds":["..."],"hasProduct":true}]}`
+    ].filter(Boolean).join('\n');
+  };
+
+  const handleSendIdeaToAi = async (mode: 'create' | 'review' = 'create') => {
     const projectId = activeProject.id;
     if (scriptRequests.current.has(projectId)) return false;
     scriptRequests.current.add(projectId);
     setGeneratingProjects((ids) => [...ids, projectId]);
     const expectedSceneRevision = sceneProposalRevision(scenes);
-    const prompt = buildAiScriptPrompt();
+    const prompt = mode === 'review' && scenes.length > 0 ? buildAiReviewPrompt() : buildAiScriptPrompt();
     updateScriptDraft({ prompt, errors: [] });
     const reqId = `aireq-${crypto.randomUUID()}`;
-    setAiPromptStatus({ ok: true, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: 'Đang lập kịch bản trong tab (Muse agent trước, OpenAI dự phòng)…' });
+    setAiPromptStatus({
+      ok: true,
+      requestId: reqId,
+      projectId: activeProject.id,
+      provider: 'agent-text',
+      message: mode === 'review'
+        ? 'Đang rà kịch bản & thoại trong tab (Muse agent trước, OpenAI dự phòng)…'
+        : 'Đang lập kịch bản trong tab (Muse agent trước, OpenAI dự phòng)…'
+    });
     try {
       const res = await api?.ai?.generateScript?.({
         prompt,
@@ -525,7 +637,13 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
         previewInStudio: true
       });
       if (!res?.ok || !res?.text) {
-        setAiPromptStatus({ ok: false, requestId: reqId, projectId: activeProject.id, provider: 'agent-text', message: res?.error || 'Không lập được kịch bản.' });
+        setAiPromptStatus({
+          ok: false,
+          requestId: reqId,
+          projectId: activeProject.id,
+          provider: 'agent-text',
+          message: res?.error || (mode === 'review' ? 'Không rà được kịch bản.' : 'Không lập được kịch bản.')
+        });
         return false;
       }
       updateScriptDraft({ text: res.text });
@@ -537,8 +655,12 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
       setAiPromptStatus({
         ok: true, requestId: reqId, projectId: activeProject.id, provider: 'agent-text',
         message: res.via === 'muse-agent'
-          ? 'Đã lập kịch bản qua tài khoản Muse cho agent — xem trước ở khung bên phải.'
-          : 'Tài khoản Muse cho agent không dùng được — đã lập kịch bản qua OpenAI, xem trước ở khung bên phải.'
+          ? mode === 'review'
+            ? 'Đã rà kịch bản & thoại qua Muse agent — xem trước ở khung bên phải.'
+            : 'Đã lập kịch bản qua tài khoản Muse cho agent — xem trước ở khung bên phải.'
+          : mode === 'review'
+            ? 'Muse agent không dùng được — đã rà kịch bản qua OpenAI, xem trước ở khung bên phải.'
+            : 'Tài khoản Muse cho agent không dùng được — đã lập kịch bản qua OpenAI, xem trước ở khung bên phải.'
       });
       return true;
     } catch (err: any) {
@@ -582,7 +704,10 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   };
 
   const handlePreviewPastedAi = () => {
-    previewAiJsonText(pastedAiJson);
+    previewAiJsonText(pastedAiJson, {
+      requestId: `paste-${crypto.randomUUID()}`,
+      expectedSceneRevision: sceneProposalRevision(scenes)
+    });
   };
 
   const setQuickProductImages = (title: string, images: string[]) => {
@@ -791,6 +916,209 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
 
   const updateCfg = (patch: Partial<typeof scriptCfg>) => setScriptCfg((p) => ({ ...p, ...patch }));
 
+  const handleVoiceNameChange = (nextVoiceName: string) => {
+    const kokoro = kokoroVoiceByVoiceName(nextVoiceName);
+    if (kokoro) {
+      updateCfg({ voiceName: nextVoiceName, voiceId: kokoro.code, ttsProvider: 'cit' });
+      return;
+    }
+    const preset = resolvePresetForVoiceName(nextVoiceName, scriptCfg.ttsProvider);
+    if (scriptCfg.ttsProvider === 'cit' || scriptCfg.ttsProvider === 'vieneu') {
+      updateCfg({ voiceName: nextVoiceName, voiceId: preset || DEFAULT_VOICE_ID });
+      return;
+    }
+    updateCfg({ voiceName: nextVoiceName, voiceId: '' });
+  };
+
+  const handleProviderChange = (nextProvider: typeof scriptCfg.ttsProvider) => {
+    if (kokoroVoiceByVoiceName(scriptCfg.voiceName) && nextProvider !== 'cit') {
+      updateCfg({
+        ttsProvider: nextProvider,
+        voiceName: DEFAULT_VOICE_NAME,
+        voiceId: nextProvider === 'vieneu' ? DEFAULT_VOICE_ID : ''
+      });
+      return;
+    }
+    const patch: Partial<typeof scriptCfg> = { ttsProvider: nextProvider };
+    const preset = resolvePresetForVoiceName(scriptCfg.voiceName, nextProvider);
+    if (preset) {
+      patch.voiceId = preset;
+    } else if (isOfflinePresetName(scriptCfg.voiceId)) {
+      patch.voiceId = '';
+    }
+    updateCfg(patch);
+  };
+
+  const handleReadDetailProduct = async () => {
+    const rawUrl = (product.url || '').trim();
+    if (!rawUrl || detailReadingShop) return;
+    setDetailReadingShop(true);
+    setDetailShopStatus('Đang đọc thông tin sản phẩm từ link...');
+    try {
+      const res = await api?.shopRead?.(rawUrl);
+      if (!res?.ok) {
+        const msg = res?.error || 'Không đọc được link sản phẩm.';
+        setDetailShopStatus(msg);
+        addLog('[Đọc link SP] ' + msg, 'warning');
+        return;
+      }
+      const prod = res.product || res;
+      const nextImages = Array.isArray(prod.images) ? prod.images.filter(Boolean) : [];
+      setProduct((prev) => {
+        const mergedImages = [...new Set([...(prev.images || []), ...nextImages])];
+        const lockedImages = prev.lockedImages.length > 0 ? prev.lockedImages : nextImages.slice(0, 5);
+        return {
+          ...prev,
+          title: prod.title || prev.title,
+          price: prod.price || prev.price,
+          description: prod.description || prev.description,
+          images: mergedImages,
+          lockedImages
+        };
+      });
+      setDetailShopStatus(`Đã nạp: ${prod.title || 'Sản phẩm'}${prod.price ? ` (${prod.price})` : ''} · ${nextImages.length} ảnh`);
+      addLog(`[Đọc link SP] Đã nạp ${prod.title || rawUrl} (${nextImages.length} ảnh).`);
+    } catch (err: any) {
+      const msg = err?.message || 'Lỗi khi đọc link sản phẩm.';
+      setDetailShopStatus(msg);
+      addLog('[Đọc link SP] ' + msg, 'error');
+    } finally {
+      setDetailReadingShop(false);
+    }
+  };
+
+  const toggleDetailProductImage = (imgUrl: string) => {
+    setProduct((prev) => {
+      const exists = prev.lockedImages.includes(imgUrl);
+      if (exists) {
+        return { ...prev, lockedImages: prev.lockedImages.filter((u) => u !== imgUrl) };
+      }
+      if (prev.lockedImages.length >= 5) {
+        addLog('Tối đa 5 ảnh sản phẩm khóa tham chiếu.', 'warning');
+        return prev;
+      }
+      return { ...prev, lockedImages: [...prev.lockedImages, imgUrl] };
+    });
+  };
+
+  const handleCloneReadProduct = async (itemId: string) => {
+    const item = cloneProducts.find((entry) => entry.id === itemId);
+    const url = (item?.url || '').trim();
+    if (!url || cloneReadingId) return;
+    setCloneReadingId(itemId);
+    try {
+      const res = await api?.shopRead?.(url);
+      if (!res?.ok) {
+        addLog('[Sao chép ý tưởng] ' + (res?.error || 'Không đọc được link sản phẩm.'), 'warning');
+        return;
+      }
+      const prod = res.product || res;
+      const nextImages = Array.isArray(prod.images) ? prod.images.filter(Boolean) : [];
+      updateProjectById(activeProject.id, (current) => ({
+        ...current,
+        cloneProducts: current.cloneProducts.map((entry) => {
+          if (entry.id !== itemId) return entry;
+          const images = [...new Set([...(entry.images || []), ...nextImages])];
+          const selectedImages = entry.selectedImages.length > 0 ? entry.selectedImages : nextImages.slice(0, 5);
+          return {
+            ...entry,
+            title: prod.title || entry.title,
+            price: prod.price || entry.price,
+            description: prod.description || entry.description,
+            images,
+            selectedImages
+          };
+        })
+      }));
+      addLog(`[Sao chép ý tưởng] Đã đọc ${prod.title || url} (${nextImages.length} ảnh).`);
+    } catch (err: any) {
+      addLog('[Sao chép ý tưởng] ' + (err?.message || 'Lỗi đọc link sản phẩm.'), 'error');
+    } finally {
+      setCloneReadingId(null);
+    }
+  };
+
+  const handleCloneProductImages = async (itemId: string, files: File[]) => {
+    const valid = files.filter((file) => file.type.startsWith('image/') && file.size > 0 && file.size <= 3 * 1024 * 1024).slice(0, 5);
+    if (!valid.length) return addLog('Chọn ảnh hợp lệ, tối đa 3 MB mỗi ảnh.', 'warning');
+    try {
+      const urls = await Promise.all(valid.map((file) => new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      })));
+      updateProjectById(activeProject.id, (current) => ({
+        ...current,
+        cloneProducts: current.cloneProducts.map((entry) => {
+          if (entry.id !== itemId) return entry;
+          const images = [...new Set([...(entry.images || []), ...urls])];
+          const selectedImages = [...new Set([...(entry.selectedImages || []), ...urls])].slice(0, 5);
+          return { ...entry, images, selectedImages };
+        })
+      }));
+    } catch {
+      addLog('Không đọc được ảnh sản phẩm cho lô sao chép.', 'error');
+    }
+  };
+
+  const handleCloneRewriteScript = async (item: typeof cloneProducts[number]) => {
+    if (cloneRewritingId) return;
+    setCloneRewritingId(item.id);
+    const reqId = `clone-rewrite-${crypto.randomUUID()}`;
+    const transcriptSummary = (sampleTranscript?.segments || [])
+      .map((s) => `${s.startSec.toFixed(1)}-${s.endSec.toFixed(1)}s: ${s.text}`)
+      .join('\n');
+    const inspectionSummary = sampleInspection
+      ? `Thời lượng ${sampleInspection.durationSec.toFixed(1)}s, ${sampleInspection.cutsSec.length + 1} nhịp cắt.`
+      : '';
+    const dialogueFields = scriptCfg.hasDialogue ? '"dialogue":"...","dialogueLines":[{"speakerId":"...","text":"..."}]' : '"dialogue":"","dialogueLines":[]';
+    const prompt = [
+      `Viết lại kịch bản quay/dựng video review bằng tiếng Việt cho sản phẩm "${item.title}"${item.price ? ` (giá ${item.price})` : ''}, giữ đúng nhịp của video mẫu.`,
+      item.description ? `Mô tả sản phẩm: ${item.description.slice(0, 400)}` : '',
+      inspectionSummary,
+      cloneNotes ? `Ghi chú cảnh video mẫu:\n${cloneNotes}` : '',
+      transcriptSummary ? `Lời chép video mẫu:\n${transcriptSummary}` : '',
+      dialogueReviewInstruction({ ...scriptCfg, reviewDialogueNatural: true }),
+      'Trả về DUY NHẤT 1 khối mã JSON hợp lệ theo schema sau:',
+      `{"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...",${dialogueFields},"durationSec":10,"hasProduct":true}]}`
+    ].filter(Boolean).join('\n');
+    try {
+      const res = await api?.ai?.generateScript?.({
+        prompt,
+        includeSkills: true,
+        projectId: activeProject.id,
+        requestId: reqId,
+        previewInStudio: true
+      });
+      if (!res?.ok || !res?.text) {
+        addLog('[Sao chép ý tưởng] ' + (res?.error || 'Không viết lại được kịch bản qua AI.'), 'warning');
+        return;
+      }
+      let nextScriptText = res.text;
+      try {
+        const parsed = JSON.parse(res.text);
+        if (Array.isArray(parsed?.scenes) && parsed.scenes.length > 0) {
+          nextScriptText = parsed.scenes.map((sc: any, i: number) =>
+            `Cảnh ${i + 1} (hình): ${sc.visualPrompt || ''}${sc.dialogue ? `\nCảnh ${i + 1}: "${sc.dialogue}"` : ''}`
+          ).join('\n');
+        }
+      } catch {
+        // Fallback giữ nguyên res.text nếu không parse được JSON.
+      }
+      updateProjectById(activeProject.id, (current) => ({
+        ...current,
+        cloneProducts: current.cloneProducts.map((entry) =>
+          entry.id === item.id ? { ...entry, scriptText: nextScriptText } : entry)
+      }));
+      addLog(`[Sao chép ý tưởng] Đã viết kịch bản AI cho "${item.title}".`);
+    } catch (err: any) {
+      addLog('[Sao chép ý tưởng] ' + (err?.message || 'Lỗi viết kịch bản AI.'), 'error');
+    } finally {
+      setCloneRewritingId(null);
+    }
+  };
+
   const handleUploadProduct = (e: React.ChangeEvent<HTMLInputElement>) => {
     Array.from(e.target.files || []).forEach((f) => {
       const r = new FileReader();
@@ -903,7 +1231,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     const id = crypto.randomUUID();
     updateProjectById(projectId, (project) => ({
       ...project,
-      studioAutoRun: startStudioAutoRun(id, project.quickJobs)
+      studioAutoRun: { ...startStudioAutoRun(id, project.quickJobs), sceneIds: project.studioAutoRun?.status === 'paused' ? project.studioAutoRun.sceneIds : undefined }
     }));
     if (scenes.length === 0) {
       setInspectorTab('ai');
@@ -1146,16 +1474,101 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
               <button className="btn" style={{ marginTop: 6 }} disabled={!cloneNewProduct.trim()} onClick={() => {
                 const title = cloneNewProduct.trim();
                 updateProjectById(activeProject.id, (current) => ({ ...current, cloneDraftProduct: '', cloneProducts: [...current.cloneProducts, {
-                  id: crypto.randomUUID(), title, price: '', images: [], selectedImages: [], scriptText: ''
+                  id: crypto.randomUUID(), title, price: '', url: '', description: '', images: [], selectedImages: [], scriptText: ''
                 }] }));
               }}>Thêm sản phẩm vào lô</button>
               {cloneProducts.map((item) => <div key={item.id} className="card" style={{ marginTop: 6 }}>
-                <div className="row" style={{ justifyContent: 'space-between' }}>
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
                   <strong>{item.title}</strong>
                   <button className="btn" type="button" aria-label={'Gỡ ' + item.title + ' khỏi lô'} onClick={() =>
                     updateProjectById(activeProject.id, (current) => ({ ...current, cloneProducts: current.cloneProducts.filter((entry) => entry.id !== item.id) }))
                   }>Gỡ</button>
                 </div>
+                <div className="row" style={{ gap: 4, marginBottom: 4 }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1, fontSize: 11 }}
+                    placeholder="Link Shopee / TikTok SP (tùy chọn)..."
+                    value={item.url || ''}
+                    onChange={(event) => {
+                      const url = event.target.value;
+                      updateProjectById(activeProject.id, (current) => ({
+                        ...current,
+                        cloneProducts: current.cloneProducts.map((entry) => entry.id === item.id ? { ...entry, url } : entry)
+                      }));
+                    }}
+                  />
+                  <button
+                    className="btn"
+                    type="button"
+                    style={{ fontSize: 11, padding: '3px 7px' }}
+                    disabled={!(item.url || '').trim() || cloneReadingId === item.id}
+                    onClick={() => void handleCloneReadProduct(item.id)}
+                  >
+                    {cloneReadingId === item.id ? 'Đang đọc...' : 'Đọc link'}
+                  </button>
+                </div>
+                <div className="row" style={{ gap: 6, marginBottom: 4, flexWrap: 'wrap' }}>
+                  <label className="btn" style={{ fontSize: 11, padding: '3px 8px', cursor: 'pointer' }}>
+                    + Ảnh SP ({(item.selectedImages || []).length}/5)
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      hidden
+                      onChange={(event) => {
+                        const files = Array.from(event.target.files || []);
+                        event.target.value = '';
+                        if (files.length) void handleCloneProductImages(item.id, files);
+                      }}
+                    />
+                  </label>
+                  <button
+                    className="btn"
+                    type="button"
+                    style={{ fontSize: 11, padding: '3px 8px' }}
+                    disabled={cloneRewritingId === item.id}
+                    onClick={() => void handleCloneRewriteScript(item)}
+                  >
+                    <Sparkles size={11} /> {cloneRewritingId === item.id ? 'Đang viết...' : 'Viết kịch bản theo mẫu (AI)'}
+                  </button>
+                </div>
+                {(item.images || []).length > 0 && (
+                  <div className="row" style={{ gap: 4, flexWrap: 'wrap', marginBottom: 4 }}>
+                    {(item.images || []).map((imgUrl, idx) => {
+                      const chosen = (item.selectedImages || []).includes(imgUrl);
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => updateProjectById(activeProject.id, (current) => ({
+                            ...current,
+                            cloneProducts: current.cloneProducts.map((entry) => {
+                              if (entry.id !== item.id) return entry;
+                              const cur = entry.selectedImages || [];
+                              const next = cur.includes(imgUrl)
+                                ? cur.filter((u) => u !== imgUrl)
+                                : cur.length < 5 ? [...cur, imgUrl] : cur;
+                              return { ...entry, selectedImages: next };
+                            })
+                          }))}
+                          style={{
+                            width: 34,
+                            height: 34,
+                            padding: 0,
+                            borderRadius: 4,
+                            overflow: 'hidden',
+                            border: chosen ? '2px solid #4ade80' : '1px solid var(--border)',
+                            cursor: 'pointer'
+                          }}
+                          title={chosen ? 'Đang chọn gửi Muse (bấm để bỏ)' : 'Bấm để chọn ảnh gửi Muse (tối đa 5)'}
+                        >
+                          <img src={imgUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 <textarea className="textarea" aria-label={'Kịch bản Muse cho ' + item.title} placeholder="Nhập kịch bản đã duyệt" value={item.scriptText}
                   onChange={(event) => {
                     const scriptText = event.target.value;
@@ -1244,7 +1657,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
 
           <div className="row" style={{ gap: 6, marginBottom: 8 }}>
             <label className="btn" style={{ flex: 1, justifyContent: 'center', fontSize: 11.5, cursor: 'pointer' }}>
-              <Plus size={14} /> + Sản phẩm ({product.lockedImages.length})
+              <Plus size={14} /> + Sản phẩm ({product.lockedImages.length}/5)
               <input type="file" accept="image/*" multiple hidden onChange={handleUploadProduct} />
             </label>
             <button className="btn" style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }} onClick={() => setShowPresetModal(true)}>
@@ -1252,13 +1665,84 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
             </button>
           </div>
 
-          <input
-            className="input"
-            style={{ marginBottom: 10, fontSize: 12.5 }}
-            placeholder="Tên sản phẩm (SP1–SP5)..."
-            value={product.title}
-            onChange={(e) => setProduct((p) => ({ ...p, title: e.target.value }))}
+          <div className="row" style={{ gap: 6, marginBottom: 6 }}>
+            <input
+              className="input"
+              style={{ flex: 1, fontSize: 11.5 }}
+              placeholder="Link Shopee / TikTok sản phẩm..."
+              value={product.url || ''}
+              onChange={(e) => setProduct((p) => ({ ...p, url: e.target.value }))}
+            />
+            <button
+              className="btn"
+              style={{ fontSize: 11, padding: '5px 8px' }}
+              disabled={!(product.url || '').trim() || detailReadingShop}
+              onClick={() => void handleReadDetailProduct()}
+            >
+              {detailReadingShop ? 'Đang đọc...' : 'Đọc link'}
+            </button>
+            <button
+              className="btn"
+              style={{ fontSize: 11, padding: '5px 7px' }}
+              onClick={() => void api?.shopShow?.(true, (product.url || '').trim() || 'https://shopee.vn/')}
+              title="Mở cửa sổ trình duyệt để đăng nhập Shopee/TikTok nếu link cần đăng nhập"
+            >
+              Mở Shop
+            </button>
+          </div>
+          {detailShopStatus && (
+            <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 6 }}>{detailShopStatus}</div>
+          )}
+
+          <div className="grid-2" style={{ gap: 6, marginBottom: 6 }}>
+            <input
+              className="input"
+              style={{ fontSize: 12.5 }}
+              placeholder="Tên sản phẩm (SP1–SP5)..."
+              value={product.title}
+              onChange={(e) => setProduct((p) => ({ ...p, title: e.target.value }))}
+            />
+            <input
+              className="input"
+              style={{ fontSize: 12 }}
+              placeholder="Giá sản phẩm (tùy chọn)"
+              value={product.price}
+              onChange={(e) => setProduct((p) => ({ ...p, price: e.target.value }))}
+            />
+          </div>
+          <textarea
+            className="textarea"
+            style={{ minHeight: 42, fontSize: 11.5, marginBottom: 8 }}
+            placeholder="Mô tả nhanh sản phẩm (công dụng, điểm nổi bật)..."
+            value={product.description}
+            onChange={(e) => setProduct((p) => ({ ...p, description: e.target.value }))}
           />
+          {product.images.length > 0 && (
+            <div className="row" style={{ gap: 4, flexWrap: 'wrap', marginBottom: 8 }}>
+              {product.images.slice(0, 12).map((imgUrl, idx) => {
+                const locked = product.lockedImages.includes(imgUrl);
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => toggleDetailProductImage(imgUrl)}
+                    style={{
+                      width: 36,
+                      height: 36,
+                      padding: 0,
+                      borderRadius: 4,
+                      overflow: 'hidden',
+                      border: locked ? '2px solid #4ade80' : '1px solid var(--border)',
+                      cursor: 'pointer'
+                    }}
+                    title={locked ? 'Đang khóa tham chiếu (bấm để bỏ)' : 'Bấm để chọn khóa ảnh sản phẩm (tối đa 5)'}
+                  >
+                    <img src={imgUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* KIỂU VIDEO */}
           <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>KIỂU VIDEO</div>
@@ -1294,9 +1778,14 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
             onChange={(e) => updateCfg({ generalIdea: e.target.value })}
           />
           <div className="row" style={{ gap: 6, marginBottom: 6 }}>
-            <button className="btn btn-ruby" style={{ flex: 1, fontSize: 11.5 }} disabled={isGeneratingScript} onClick={handleSendIdeaToAi}>
+            <button className="btn btn-ruby" style={{ flex: 1, fontSize: 11.5 }} disabled={isGeneratingScript} onClick={() => void handleSendIdeaToAi('create')}>
               <Sparkles size={13} /> {isGeneratingScript ? 'Đang lập kịch bản...' : 'Lập kịch bản bằng AI'}
             </button>
+            {scenes.length > 0 && (
+              <button className="btn" style={{ fontSize: 11.5 }} disabled={isGeneratingScript} onClick={() => void handleSendIdeaToAi('review')} title="Rà soát và tối ưu lại lời thoại + hình ảnh của các cảnh hiện tại trong tab">
+                Rà kịch bản & thoại bằng AI
+              </button>
+            )}
           </div>
           {aiPromptStatus && aiPromptStatus.projectId === activeProject.id && (
             <div style={{ fontSize: 11, color: aiPromptStatus.ok ? '#4ade80' : '#fca5a5', marginBottom: 6 }}>
@@ -1341,25 +1830,21 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
 
           <div className="grid-2" style={{ gap: 8, marginBottom: 8 }}>
             <select className="select" value={scriptCfg.language} onChange={(e) => updateCfg({ language: e.target.value })}>
-              <option value="Tự nhận (Tiếng Việt)">Tự nhận (Tiếng Việt)</option>
-              <option value="Tiếng Việt">Tiếng Việt</option>
-              <option value="English">English</option>
-              <option value="中文">中文</option>
-              <option value="한국어">한국어</option>
-              <option value="ไทย">ไทย</option>
-              <option value="Bahasa Indonesia">Bahasa Indonesia</option>
-              <option value="Bahasa Melayu">Bahasa Melayu</option>
-              <option value="Filipino">Filipino</option>
-              <option value="Español">Español</option>
+              {scriptCfg.language === 'Tự nhận (Tiếng Việt)' && (
+                <option value="Tự nhận (Tiếng Việt)">Tự nhận (Tiếng Việt)</option>
+              )}
+              {LANGUAGES.map((lang) => (
+                <option key={lang} value={lang}>{lang}</option>
+              ))}
             </select>
             <select className="select" value={scriptCfg.region} onChange={(e) => updateCfg({ region: e.target.value })}>
-              <option value="Miền Bắc (Hà Nội)">Miền Bắc (Hà Nội)</option>
-              <option value="Miền Nam (Sài Gòn)">Miền Nam (Sài Gòn)</option>
-              <option value="Miền Tây">Miền Tây</option>
+              {REGIONS.map((region) => (
+                <option key={region} value={region}>{region}</option>
+              ))}
             </select>
           </div>
           <div className="grid-2" style={{ gap: 8, marginBottom: 8 }}>
-            <select className="select" value={scriptCfg.ttsProvider} onChange={(e) => updateCfg({ ttsProvider: e.target.value as any })}>
+            <select className="select" value={scriptCfg.ttsProvider} onChange={(e) => handleProviderChange(e.target.value as any)}>
               <option value="vieneu">VieNeu-TTS</option>
               <option value="elevenlabs">ElevenLabs</option>
               <option value="cit">CIT Voice</option>
@@ -1377,6 +1862,33 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
               ))}
             </select>
           </div>
+          <select
+            className="select"
+            style={{ marginBottom: 6 }}
+            value={scriptCfg.voiceName}
+            onChange={(e) => handleVoiceNameChange(e.target.value)}
+            aria-label="Chọn giọng đọc dự án"
+          >
+            <optgroup label={`Giọng ${scriptCfg.region}`}>
+              {(VOICES_BY_REGION[scriptCfg.region] || VOICES_BY_REGION[REGIONS[0]]).map((voiceName) => (
+                <option key={voiceName} value={voiceName}>{voiceName}</option>
+              ))}
+            </optgroup>
+            {!Object.values(VOICES_BY_REGION).flat().includes(scriptCfg.voiceName) && !kokoroVoiceByVoiceName(scriptCfg.voiceName) && (
+              <option value={scriptCfg.voiceName}>{scriptCfg.voiceName}</option>
+            )}
+            <optgroup label="Giọng đa ngôn ngữ Kokoro">
+              {KOKORO_VOICES.map((voice) => {
+                const label = kokoroVoiceLabel(voice);
+                return <option key={voice.code} value={label}>{label}</option>;
+              })}
+            </optgroup>
+          </select>
+          {(scriptCfg.ttsProvider === 'vieneu' || scriptCfg.ttsProvider === 'cit') && unmappedVoiceReason(scriptCfg.voiceName) && !kokoroVoiceByVoiceName(scriptCfg.voiceName) && (
+            <div style={{ fontSize: 11, color: '#fca5a5', marginBottom: 6 }}>
+              ⚠ {unmappedVoiceReason(scriptCfg.voiceName)} (đang dùng mặc định {DEFAULT_VOICE_NAME}).
+            </div>
+          )}
 
           <div className="row" style={{ marginBottom: 8 }}>
             <span style={{ fontSize: 11.5, color: 'var(--muted)', flex: 1 }}>
@@ -1465,7 +1977,18 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
             <Zap size={15} /> {autoRun?.status === 'running' ? 'TẠM DỪNG TỰ ĐỘNG' : autoRun?.status === 'paused' ? 'TIẾP TỤC TỰ ĐỘNG' : 'TỰ ĐỘNG TẠO'}
           </button>
           {autoRun && <div role="status" className="muted" style={{ fontSize: 11.5, marginBottom: 8 }}>
-            {studioAutoStatus(activeProject, autoRun)}
+            <span>{studioAutoStatus(activeProject, autoRun)}</span>
+            {autoRun.status === 'paused' && (
+              <button
+                type="button"
+                className="btn"
+                style={{ marginLeft: 6, padding: '2px 7px', fontSize: 10.5 }}
+                disabled={!canStep2 || isGeneratingScript}
+                onClick={handleAutoCreate}
+              >
+                Thử lại / Tiếp tục
+              </button>
+            )}
           </div>}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -1639,12 +2162,21 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                     <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 6, background: '#070912' }}>
                       <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
                         <span style={{ fontSize: 10.5, fontWeight: 700 }}>ẢNH</span>
-                        <span className={`badge ${scene.imageApproved ? 'badge-green' : scene.imageUrl ? 'badge-yellow' : ''}`}>
-                          {scene.imageApproved ? 'Đã duyệt' : scene.imageUrl ? 'Chờ duyệt' : 'Chờ'}
+                        <span className={`badge ${scene.imageApproved ? 'badge-green' : (scene.imageUrl || scene.imageMediaId) ? 'badge-yellow' : ''}`}>
+                          {scene.imageApproved ? 'Đã duyệt' : (scene.imageUrl || scene.imageMediaId) ? 'Chờ duyệt' : 'Chờ'}
                         </span>
                       </div>
                       <div style={{ height: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: 6 }}>
-                        {scene.imageUrl ? <img key={mediaReload} src={scene.imageUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <ImageIcon size={24} color="#4b5563" />}
+                        {(scene.imageUrl || scene.imageMediaId) ? (
+                          <img
+                            key={`${scene.id}-${scene.imageMediaId || 'url'}-${mediaReload}`}
+                            src={scene.imageUrl || `nexus-media://media/${encodeURIComponent(scene.imageMediaId || '')}`}
+                            alt=""
+                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          />
+                        ) : (
+                          <ImageIcon size={24} color="#4b5563" />
+                        )}
                       </div>
                     </div>
 
@@ -1988,8 +2520,12 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                             </div>
                           )}
                         </div>
-                      ) : sel.imageUrl ? (
-                        <img src={sel.imageUrl} alt="" style={{ width: '100%', maxHeight: 160, objectFit: 'cover', borderRadius: 8, marginBottom: 8 }} />
+                      ) : (sel.imageUrl || sel.imageMediaId) ? (
+                        <img
+                          src={sel.imageUrl || `nexus-media://media/${encodeURIComponent(sel.imageMediaId || '')}`}
+                          alt=""
+                          style={{ width: '100%', maxHeight: 160, objectFit: 'cover', borderRadius: 8, marginBottom: 8 }}
+                        />
                       ) : null}
                       {previewError && (
                         <div className="card" style={{ borderColor: 'var(--danger)', padding: 8, marginBottom: 8, fontSize: 11.5, color: 'var(--danger)' }}>
@@ -2001,7 +2537,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                         Clip: <strong>{sel.videoWorkName || sel.videoMediaId?.split('/').pop() || 'Chưa có'}</strong>
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                        Ảnh: <strong>{sel.imageApproved ? 'Đã duyệt' : sel.imageUrl ? 'Chờ duyệt' : 'Chưa có'}</strong>
+                        Ảnh: <strong>{sel.imageApproved ? 'Đã duyệt' : (sel.imageUrl || sel.imageMediaId) ? 'Chờ duyệt' : 'Chưa có'}</strong>
                       </div>
                     </div>
                   );

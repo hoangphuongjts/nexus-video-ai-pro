@@ -12,7 +12,9 @@ export default function AutoVideoTab() {
   const [selectedId, setSelectedId] = useState('');
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<'dub' | 'sub'>('sub');
+  const [whisperLang, setWhisperLang] = useState<'auto' | 'zh' | 'vi' | 'en' | 'ja' | 'ko'>('zh');
   const [ttsProvider, setTtsProvider] = useState('vieneu');
+  const [ttsSpeed, setTtsSpeed] = useState<number>(1.0);
   const [dubAudioWorkName, setDubAudioWorkName] = useState('');
   const [dubAudioUrl, setDubAudioUrl] = useState('');
   const [cropWatermark, setCropWatermark] = useState(true);
@@ -83,8 +85,8 @@ export default function AutoVideoTab() {
   const handleWhisper = async () => {
     if (!currentJob) return;
     setLoading(true);
-    addLog(`[TOOL 1] Chạy faster-whisper cho ${currentJob.id}...`);
-    const res = await api.autovideo.transcribe(currentJob.id, 'small');
+    addLog(`[TOOL 1] Chạy faster-whisper (${whisperLang === 'auto' ? 'tự nhận ngôn ngữ' : whisperLang}) cho ${currentJob.id}...`);
+    const res = await api.autovideo.transcribe(currentJob.id, 'small', whisperLang);
     setLoading(false);
     if (res?.ok) {
       await refresh();
@@ -111,20 +113,46 @@ export default function AutoVideoTab() {
     const fullText = currentJob.transcript.map((s: any) => s.vi || s.zh).filter(Boolean).join('. ');
     if (!fullText.trim()) return addLog('Chưa có nội dung kịch bản để lồng tiếng.', 'warning');
 
-    const ttsCfg = (await api.store.get('ttsCfg')) || {};
-    const endpoint = ttsProvider === 'vieneu' ? ttsCfg.vieneuEndpoint : ttsProvider === 'cit' ? ttsCfg.citEndpoint : '';
-    const apiKey = ttsProvider === 'elevenlabs' ? ttsCfg.elevenlabsKey : ttsProvider === 'cit' ? ttsCfg.citKey : '';
-    const voiceId = ttsProvider === 'vieneu' ? ttsCfg.vieneuVoice : ttsProvider === 'elevenlabs' ? ttsCfg.elevenlabsVoice : ttsProvider === 'cit' ? ttsCfg.citVoice : ttsCfg.windowsVoice;
+    const [ttsCfgRaw, savedViEp, savedCitEp, ttsStatus] = await Promise.all([
+      api.store.get('ttsCfg').catch(() => ({})),
+      api.store.get('tts.vieneu.endpoint').catch(() => ''),
+      api.store.get('tts.cit.endpoint').catch(() => ''),
+      api.ttsStatus?.().catch(() => null)
+    ]);
+    const ttsCfg = ttsCfgRaw || {};
+    if (ttsProvider === 'elevenlabs' && ttsStatus?.elevenlabs && !ttsStatus.elevenlabs.configured) {
+      addLog('Chưa cấu hình ElevenLabs API key — vào tab Proxy & Cấu hình để nhập key.', 'error');
+      return;
+    }
+    const endpoint = ttsProvider === 'vieneu'
+      ? (savedViEp || ttsCfg.vieneuEndpoint || undefined)
+      : ttsProvider === 'cit'
+        ? (savedCitEp || ttsCfg.citEndpoint || undefined)
+        : undefined;
+    const voiceId = ttsProvider === 'vieneu'
+      ? ttsCfg.vieneuVoice
+      : ttsProvider === 'elevenlabs'
+        ? ttsCfg.elevenlabsVoice
+        : ttsProvider === 'cit'
+          ? ttsCfg.citVoice
+          : ttsCfg.windowsVoice;
 
     setLoading(true);
-    const res = await api.ttsSynthesize({ provider: ttsProvider, text: fullText, voiceId, endpoint, apiKey, fileName: `dub-${currentJob.id}` });
+    const res = await api.ttsSynthesize({
+      provider: ttsProvider,
+      text: fullText,
+      voiceId,
+      speed: ttsSpeed,
+      endpoint,
+      fileName: `dub-${currentJob.id}`
+    });
     setLoading(false);
     if (res?.ok) {
-      setDubAudioWorkName(res.fileName);
-      setDubAudioUrl(res.dataUrl);
+      setDubAudioWorkName(res.fileName || '');
+      setDubAudioUrl(res.dataUrl || res.mediaUrl || '');
       addLog(`[TOOL 1] Đã tạo giọng lồng tiếng (${ttsProvider}): ${res.fileName}`);
     } else {
-      addLog(`Lỗi tạo giọng lồng tiếng: ${res?.error}`, 'error');
+      addLog(`Lỗi tạo giọng lồng tiếng: ${res?.error || 'Không tạo được âm thanh'}`, 'error');
     }
   };
 
@@ -231,6 +259,14 @@ export default function AutoVideoTab() {
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
               <div className="card-title" style={{ margin: 0 }}><FileText size={16} /> 3. Dịch ngược lời (faster-whisper) & Biên tập Việt hóa</div>
               <div className="row">
+                <select className="select" aria-label="Ngôn ngữ nhận dạng Whisper" style={{ width: 170 }} value={whisperLang} onChange={(e) => setWhisperLang(e.target.value as any)}>
+                  <option value="zh">Tiếng Trung (zh)</option>
+                  <option value="auto">Tự nhận ngôn ngữ</option>
+                  <option value="vi">Tiếng Việt (vi)</option>
+                  <option value="en">Tiếng Anh (en)</option>
+                  <option value="ja">Tiếng Nhật (ja)</option>
+                  <option value="ko">Tiếng Hàn (ko)</option>
+                </select>
                 <button className="btn btn-primary" disabled={loading} onClick={handleWhisper}><Mic size={14} /> Chạy faster-whisper</button>
                 <button className="btn btn-success" onClick={handleSaveTranscript}>Lưu kịch bản Việt</button>
               </div>
@@ -263,6 +299,12 @@ export default function AutoVideoTab() {
                     <option value="cit">CIT Voice Studio</option>
                     <option value="elevenlabs">ElevenLabs</option>
                     <option value="windows">Windows Offline</option>
+                  </select>
+                  <select className="select" aria-label="Tốc độ giọng đọc" style={{ width: 130 }} value={String(ttsSpeed)} onChange={(e) => setTtsSpeed(Number(e.target.value) || 1)}>
+                    <option value="0.85">0.85x Chậm</option>
+                    <option value="1">1.0x Vừa</option>
+                    <option value="1.15">1.15x Nhanh</option>
+                    <option value="1.25">1.25x Rất nhanh</option>
                   </select>
                   <button className="btn" disabled={loading} onClick={handleSynthesizeDub}><Mic size={14} /> Tạo giọng lồng tiếng</button>
                 </>

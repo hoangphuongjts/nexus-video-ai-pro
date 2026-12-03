@@ -114,35 +114,62 @@ export default function CloneIdeaTab() {
     ]);
   };
 
-  const handleAnalyzeSample = () => {
-    if (!products.length) return addLog('Hãy thêm ít nhất 1 sản phẩm mới ở Bước 2.', 'warning');
+  const handleAnalyzeSample = async () => {
+    if (!products.length || analyzing) return;
     setAnalyzing(true);
-    // Dàn nhân vật Sao chép ý tưởng (không giới hạn số lượng): nhân vật đầu
-    // làm chính, các nhân vật còn lại vẫn kèm vào kịch bản để Muse giữ mặt.
-    // Trước đây dropdown chỉ chọn 1 nhân vật mà kịch bản lẫn payload đều
-    // không mang theo lockedCharacters — nay toàn bộ dàn đã chọn đều đi kèm.
     const cast = characters.filter((c) => castCharacterIds.includes(c.id));
     const castLine = charMode === 'Lộ mặt' && cast.length > 0
-      ? `giữ đúng nhân vật: ${cast.map((c) => `${c.name} (${c.appearance}${c.faceLocked ? `, FACE-LOCK seed:${c.seed}` : ''})`).join(' + ')}`
-      : `giữ đúng nhân vật (${charMode})`;
-    setTimeout(() => {
-      setProducts((prev) =>
-        prev.map((p) => ({
-          ...p,
-          scriptText: [
-            `Video giới thiệu ${p.title || 'sản phẩm'} theo cấu trúc video mẫu (${scriptCfg.template}).`,
-            `Cảnh 1 (hình): Mở đầu cận cảnh ${p.title || 'sản phẩm'}, ánh sáng tự nhiên, ${castLine}.`,
-            `Cảnh 1: "Mọi người ơi, nhìn thiết kế của ${p.title || 'em này'} là thấy mê rồi, lên dáng cực kỳ gọn và sang."`,
-            `Cảnh 2 (hình): Quay trung toàn thử thực tế sản phẩm, soi chi tiết chất liệu.`,
-            `Cảnh 2: "Chất liệu mặc hay dùng hằng ngày đều thoải mái, phối đồ cực dễ."`,
-            `Cảnh 3 (hình): Cận cảnh chốt đơn, chỉ nhẹ về góc trái màn hình.`,
-            `Cảnh 3: "Ai đang cần tìm mẫu này thì bấm tham khảo ngay ở góc trái nhé!"`
-          ].join('\n')
-        }))
+      ? cast.map((c) => `ID "${c.id}": ${c.name} (${c.appearance}${c.faceLocked ? `, FACE-LOCK seed:${c.seed}` : ''})`).join(' + ')
+      : charMode;
+    try {
+      let updatedCount = 0;
+      for (const prod of products) {
+        const title = prod.title.trim() || 'Sản phẩm mới';
+        if (typeof api?.ai?.generateScript === 'function') {
+          const prompt = [
+            `Chuyển thể kịch bản từ video mẫu "${sampleVideoName || 'video tham chiếu'}" sang sản phẩm mới "${title}"${prod.price ? ` (giá ${prod.price})` : ''}.`,
+            `Mẫu kịch bản: ${scriptCfg.template} | Tỷ lệ: ${scriptCfg.aspectRatio} | Số cảnh: ${scriptCfg.sceneCount || 6}.`,
+            `Nhân vật: ${castLine}.`,
+            bgList.length ? `Bối cảnh tham khảo: ${bgList.join(', ')}.` : '',
+            scriptCfg.hasDialogue ? `Có thoại (${scriptCfg.language}, vùng ${scriptCfg.region}).` : 'Không thoại.',
+            `Trả về DUY NHẤT 1 khối JSON {"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...","dialogue":"...","hasProduct":true}]}`
+          ].filter(Boolean).join('\n');
+          const res = await api.ai.generateScript({ prompt, includeSkills: true, projectId: activeProject.id, previewInStudio: true });
+          if (res?.ok && res?.text) {
+            try {
+              const parsed = JSON.parse(res.text);
+              if (Array.isArray(parsed?.scenes) && parsed.scenes.length > 0) {
+                const formatted = parsed.scenes.map((sc: any, i: number) =>
+                  `Cảnh ${i + 1} (hình): ${sc.visualPrompt || ''}${sc.dialogue ? `\nCảnh ${i + 1}: "${sc.dialogue}"` : ''}`
+                ).join('\n');
+                setProducts((prev) => prev.map((x) => (x.id === prod.id ? { ...x, scriptText: formatted } : x)));
+                updatedCount++;
+                continue;
+              }
+            } catch {
+              // fallback below
+            }
+          }
+        }
+        const fallbackText = [
+          `Video giới thiệu ${title} theo cấu trúc video mẫu (${scriptCfg.template}).`,
+          `Cảnh 1 (hình): Mở đầu cận cảnh ${title}, ánh sáng tự nhiên, ${castLine}.`,
+          scriptCfg.hasDialogue ? `Cảnh 1: "Mọi người ơi, nhìn thiết kế của ${title} là thấy mê rồi, lên dáng cực kỳ gọn và sang."` : '',
+          `Cảnh 2 (hình): Quay trung toàn thử thực tế sản phẩm, soi chi tiết chất liệu.`,
+          scriptCfg.hasDialogue ? `Cảnh 2: "Chất liệu dùng hằng ngày đều thoải mái, phối đồ cực dễ."` : '',
+          `Cảnh 3 (hình): Cận cảnh chốt đơn, chỉ nhẹ về góc trái màn hình.`,
+          scriptCfg.hasDialogue ? `Cảnh 3: "Ai đang cần tìm mẫu này thì bấm tham khảo ngay ở góc trái nhé!"` : ''
+        ].filter(Boolean).join('\n');
+        setProducts((prev) => prev.map((x) => (x.id === prod.id ? { ...x, scriptText: fallbackText } : x)));
+      }
+      addLog(
+        updatedCount > 0
+          ? `[Sao chép ý tưởng] Đã phân tích & viết kịch bản AI cho ${updatedCount}/${products.length} sản phẩm.`
+          : '[Sao chép ý tưởng] AI chưa sẵn sàng — đã tạo bản nháp kịch bản theo mẫu cho từng sản phẩm.'
       );
+    } finally {
       setAnalyzing(false);
-      addLog('[Sao chép ý tưởng] Đã phân tích video mẫu và sinh kịch bản cho từng sản phẩm.');
-    }, 600);
+    }
   };
 
   const handleCreateVideos = async () => {

@@ -6,7 +6,7 @@ import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
 import type { ConfigStore } from '../../core/ConfigStore';
 import type { FfmpegModule } from '../media/FfmpegModule';
-import { recognizeLocalSpeech } from '../media/localSpeech';
+import { execPythonCandidate, findWorkingPython, recognizeLocalSpeech } from '../media/localSpeech';
 
 export type CopyrightStatus = 'pending' | 'owned' | 'licensed' | 'transformative_allowed' | 'rejected';
 
@@ -50,7 +50,9 @@ export class AutoVideoModule implements AppModule {
     ipcMain.handle('autovideo:setCopyright', (_e, jobId: string, status: CopyrightStatus, note: string) =>
       this.setCopyrightStatus(jobId, status, note)
     );
-    ipcMain.handle('autovideo:transcribe', (_e, jobId: string, model?: string) => this.transcribeWhisper(jobId, model));
+    ipcMain.handle('autovideo:transcribe', (_e, jobId: string, model?: string, language?: string) =>
+      this.transcribeWhisper(jobId, model, language)
+    );
     ipcMain.handle('autovideo:saveTranscript', (_e, jobId: string, transcript: AutoVideoJob['transcript']) =>
       this.saveTranscript(jobId, transcript)
     );
@@ -75,19 +77,27 @@ export class AutoVideoModule implements AppModule {
   }
 
   async checkEnv() {
-    const pythonCommand = process.env.NEXUS_PYTHON || 'python';
-    const [ytdlp, python, whisper] = await Promise.all([
+    const [ytdlp, pyRes] = await Promise.all([
       this._checkCmd('yt-dlp', ['--version']),
-      this._checkCmd(pythonCommand, ['--version']),
-      this._checkCmd(pythonCommand, ['-c', 'import faster_whisper; print("ok")'])
+      findWorkingPython(['--version'])
     ]);
+    const python = pyRes.ok ? { ok: true, version: pyRes.version, command: pyRes.command } : { ok: false };
+    let whisper: { ok: boolean; version?: string } = { ok: false };
+    if (pyRes.ok && pyRes.command) {
+      const wRes = await execPythonCandidate(pyRes.command, ['-c', 'import faster_whisper; print("ok")'], { timeout: 6000 });
+      if (wRes.ok) whisper = { ok: true, version: 'ok' };
+    }
     return {
       ytdlp,
       python,
       fasterWhisper: whisper,
       guidance: [
         !ytdlp.ok ? 'Thiếu yt-dlp: Cài đặt bằng `winget install yt-dlp` hoặc `pip install yt-dlp`.' : '',
-        !python.ok ? 'Thiếu Python: Cài đặt Python 3.10+ từ python.org hoặc `winget install Python.Python.3.11`.' : '',
+        !python.ok
+          ? pyRes.stubDetected
+            ? 'Phát hiện alias Python của Microsoft Store (chưa cài Python thật): Cài Python 3.10+ từ python.org hoặc cấu hình `NEXUS_PYTHON`.'
+            : 'Thiếu Python: Cài đặt Python 3.10+ từ python.org hoặc `winget install Python.Python.3.11`.'
+          : '',
         !whisper.ok ? 'Thiếu faster-whisper: Chạy `pip install faster-whisper` sau khi có Python.' : ''
       ].filter(Boolean)
     };
@@ -264,10 +274,16 @@ export class AutoVideoModule implements AppModule {
     return ['owned', 'licensed', 'transformative_allowed'].includes(job.copyrightStatus);
   }
 
-  async transcribeWhisper(jobId: string, modelSize = 'small') {
+  async transcribeWhisper(jobId: string, modelSize = 'small', language?: string) {
     if (!['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v2', 'turbo'].includes(modelSize)) {
       return { ok: false, error: 'Mô hình Whisper không hợp lệ.' };
     }
+    const rawLang = typeof language === 'string' ? language.trim() : '';
+    if (rawLang && rawLang !== 'auto' && !/^[a-z]{2,3}$/i.test(rawLang)) {
+      return { ok: false, error: 'Ngôn ngữ nhận dạng không hợp lệ.' };
+    }
+    const targetLanguage = rawLang && rawLang !== 'auto' ? rawLang.toLowerCase() : undefined;
+
     const jobs = this.listJobs();
     const job = jobs.find((j) => j.id === jobId);
     if (!job) return { ok: false, error: 'Không tìm thấy job' };
@@ -279,16 +295,20 @@ export class AutoVideoModule implements AppModule {
       };
     }
 
+    if (!job.videoPath || !fs.existsSync(job.videoPath)) {
+      return { ok: false, error: 'Tác vụ này không có tệp video nguồn hợp lệ để tách lời.' };
+    }
+
     const audioName = `${job.id}-audio.wav`;
     const audioPath = this.ffmpeg.resolveSafe(audioName);
-    const extract = await this.ffmpeg.run(
-      ['-i', job.videoPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', audioPath],
-      `whisper-extract-${job.id}`
-    );
-    if (!extract.ok) return { ok: false, error: 'Tách audio thất bại: ' + extract.error };
-
     try {
-      const { segments } = await recognizeLocalSpeech(audioPath, { model: modelSize, language: 'zh', localOnly: false });
+      const extract = await this.ffmpeg.run(
+        ['-i', job.videoPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', audioPath],
+        `whisper-extract-${job.id}`
+      );
+      if (!extract.ok) return { ok: false, error: 'Tách audio thất bại: ' + extract.error };
+
+      const { segments } = await recognizeLocalSpeech(audioPath, { model: modelSize, language: targetLanguage, localOnly: false });
       const timestamp = (seconds: number) => new Date(Math.max(0, seconds) * 1000).toISOString().slice(11, 23).replace('.', ',');
       const transcript = segments.map((segment) => ({
         start: timestamp(segment.startSec), end: timestamp(segment.endSec), zh: segment.text, vi: ''
@@ -301,6 +321,8 @@ export class AutoVideoModule implements AppModule {
       return { ok: true, transcript, job: current };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : 'Không chép được lời thoại.' };
+    } finally {
+      this.ffmpeg.remove(audioName);
     }
   }
 
@@ -326,6 +348,9 @@ export class AutoVideoModule implements AppModule {
     if (!this._isCopyrightCleared(job)) {
       return { ok: false, error: 'Video chưa vượt qua Cổng bản quyền!' };
     }
+    if (!job.videoPath || !fs.existsSync(job.videoPath)) {
+      return { ok: false, error: 'Tác vụ này không có tệp video nguồn hợp lệ để dựng bản nháp.' };
+    }
 
     const [w, h] = opts.aspect === '16:9' ? [1920, 1080] : [1080, 1920];
     const filters: string[] = [];
@@ -334,13 +359,14 @@ export class AutoVideoModule implements AppModule {
     }
     filters.push(`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`);
 
+    let srtName: string | undefined;
     if (opts.mode === 'sub' && job.transcript.length > 0) {
-      const srtName = `${job.id}.srt`;
+      srtName = `${job.id}.srt`;
       const srtBody = job.transcript
         .map((seg, i) => `${i + 1}\n${seg.start} --> ${seg.end}\n${seg.vi || seg.zh}\n`)
         .join('\n');
       fs.writeFileSync(this.ffmpeg.resolveSafe(srtName), srtBody, 'utf8');
-      const escPath = this.ffmpeg.resolveSafe(srtName).replace(/\\/g, '/').replace(/:/g, '\\:');
+      const escPath = this.ffmpeg.resolveSafe(srtName).replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
       filters.push(`subtitles='${escPath}':force_style='FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2'`);
     }
 
@@ -349,20 +375,32 @@ export class AutoVideoModule implements AppModule {
 
     if (opts.mode === 'dub' && opts.dubAudioWorkName) {
       args.push('-i', `@work/${opts.dubAudioWorkName}`);
-      args.push('-vf', filters.join(','));
-      args.push('-filter_complex', '[1:a]loudnorm=I=-14:TP=-1.5:LRA=11[aout]');
-      args.push('-map', '0:v', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'fast', '-c:a', 'aac', '-shortest', outPath);
+      args.push('-filter_complex', `[0:v]${filters.join(',')}[vout];[1:a]loudnorm=I=-14:TP=-1.5:LRA=11[aout]`);
+      args.push(
+        '-map', '[vout]', '-map', '[aout]',
+        '-c:v', 'libx264', '-preset', 'fast', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-ar', '48000', '-movflags', '+faststart', '-shortest',
+        outPath
+      );
     } else {
       args.push('-vf', filters.join(','));
       args.push('-af', 'loudnorm=I=-14:TP=-1.5:LRA=11');
-      args.push('-c:v', 'libx264', '-preset', 'fast', '-c:a', 'aac', outPath);
+      args.push(
+        '-c:v', 'libx264', '-preset', 'fast', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-ar', '48000', '-movflags', '+faststart',
+        outPath
+      );
     }
 
-    const res = await this.ffmpeg.run(args, `autovideo-${job.id}`);
-    if (!res.ok) return res;
+    try {
+      const res = await this.ffmpeg.run(args, `autovideo-${job.id}`);
+      if (!res.ok) return res;
 
-    job.draftPath = outPath;
-    this._saveJobs(jobs);
-    return { ok: true, draftPath: outPath, job };
+      job.draftPath = outPath;
+      this._saveJobs(jobs);
+      return { ok: true, draftPath: outPath, job };
+    } finally {
+      if (srtName) this.ffmpeg.remove(srtName);
+    }
   }
 }

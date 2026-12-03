@@ -37,7 +37,22 @@ const VISUAL_STYLES = [
 
 const MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuyên gia, điềm tĩnh'];
 
-const LANGUAGES = ['Tự nhận theo ý tưởng', 'Tiếng Việt', 'English', '中文', '한국어', 'ไทย', 'Bahasa Indonesia', 'Bahasa Melayu', 'Filipino', 'Español'];
+const LANGUAGES = [
+  'Tự nhận theo ý tưởng',
+  'Tiếng Việt',
+  'English',
+  '中文',
+  'Français',
+  '日本語',
+  'Português',
+  'हिन्दी',
+  '한국어',
+  'ไทย',
+  'Bahasa Indonesia',
+  'Bahasa Melayu',
+  'Filipino',
+  'Español'
+];
 
 const REGIONS = ['Miền Bắc (Hà Nội)', 'Miền Nam (Sài Gòn)', 'Miền Tây'];
 
@@ -76,6 +91,7 @@ export default function Step2ScriptConfigTab() {
     bgMode,
     scriptCfg,
     setScriptCfg,
+    scenes,
     setScenes,
     setActiveTab,
     addLog
@@ -85,8 +101,8 @@ export default function Step2ScriptConfigTab() {
   // Rà kịch bản chạy ngay trong tab này qua đường việc chữ đã nối — không còn
   // chọn nhà cung cấp ChatGPT/Gemini/Muse riêng, không mở cửa sổ AI riêng
   // (nguyên tắc "1 tab = 1 chỗ làm việc" 2/12/2026).
-  const [reviewing, setReviewing] = useState(false);
-  const [reviewStatus, setReviewStatus] = useState('');
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewFeedback, setReviewFeedback] = useState('');
   const [reviewErrors, setReviewErrors] = useState<string[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -150,21 +166,36 @@ export default function Step2ScriptConfigTab() {
   // hợp lệ được kiểm tra rồi nạp thẳng vào Bước 3; JSON chưa đạt thì kịch
   // bản cũ giữ nguyên và lỗi hiện ngay trong tab để sửa rồi rà lại.
   const handleReviewScriptInTab = async () => {
-    if (reviewing) return;
-    setReviewing(true);
+    if (reviewLoading) return;
+    setReviewLoading(true);
     setReviewErrors([]);
-    setReviewStatus('Đang rà kịch bản trong tab này (tài khoản Muse cho agent trước, OpenAI dự phòng)…');
+    setReviewFeedback('Đang rà kịch bản trong tab này (tài khoản Muse cho agent trước, OpenAI dự phòng)…');
     const cast = characters.filter((c) => castCharacterIds.includes(c.id));
+    const existingScenesBlock = scenes.length > 0
+      ? `- Kịch bản hiện có (${scenes.length} cảnh):\n${JSON.stringify(scenes.map((s) => ({
+          index: s.index,
+          visualPrompt: s.visualPrompt,
+          dialogue: s.dialogue,
+          dialogueLines: s.dialogueLines,
+          durationSec: s.durationSec,
+          characterIds: s.characterIds,
+          hasProduct: s.hasProduct
+        })))}`
+      : '';
+    const dialogueFields = scriptCfg.hasDialogue
+      ? '"dialogue":"...","dialogueLines":[{"speakerId":"...","text":"..."}]'
+      : '"dialogue":"","dialogueLines":[]';
     const reviewPrompt = [
-      `Hãy đánh giá và tối ưu lại toàn bộ kịch bản, prompt từng cảnh, định dạng (${scriptCfg.aspectRatio}), thông tin nhân vật & bối cảnh dưới đây trước khi đưa sang AI tạo video:`,
-      `- Sản phẩm: ${product.title || 'Chưa đặt tên'} (${product.price || ''}) | Ảnh SP đã khóa: ${product.lockedImages.length}`,
-      `- Nhân vật: ${cast.length ? cast.map((c) => `${c.name} (${c.appearance}, Face-Lock seed:${c.seed}, ${c.faceImages?.length || 0} ảnh mặt)`).join(' + ') : 'POV không lộ mặt'}`,
+      `Hãy đánh giá và tối ưu lại toàn bộ kịch bản, lời thoại, prompt từng cảnh, định dạng (${scriptCfg.aspectRatio}), thông tin nhân vật & bối cảnh dưới đây trước khi đưa sang AI tạo video:`,
+      `- Sản phẩm: ${product.title || 'Chưa đặt tên'} ${product.price ? `(${product.price})` : ''} | Ảnh SP đã khóa: ${product.lockedImages.length}`,
+      `- Nhân vật: ${cast.length ? cast.map((c) => `ID "${c.id}": ${c.name} (${c.appearance}, Face-Lock seed:${c.seed}, ${c.faceImages?.length || 0} ảnh mặt)`).join(' + ') : 'POV không lộ mặt'}`,
       `- Bối cảnh: ${bgMode === 'reference' ? 'Ảnh bối cảnh tham chiếu cố định' : 'AI tự chọn'}`,
       `- Cấu hình: ${scriptCfg.template} | ${scriptCfg.cameraMode} | ${scriptCfg.visualStyle} | ${scriptCfg.mood} | ${scriptCfg.sceneCount} cảnh`,
       `- Ý tưởng chung: ${scriptCfg.generalIdea || '(Chưa nhập)'}`,
-      scriptCfg.hasDialogue ? dialogueReviewInstruction(scriptCfg) : 'Dự án không có thoại. Trả dialogue rỗng và dialogueLines là mảng rỗng.',
-      `\nHãy kiểm tra sự đồng nhất nhân vật/sản phẩm/bối cảnh, sửa lỗi xung đột khung hình và trả về JSON {"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...","dialogue":"...","hasProduct":true}]} để nạp thẳng vào Bước 3.`
-    ].join('\n');
+      existingScenesBlock,
+      scriptCfg.hasDialogue ? dialogueReviewInstruction({ ...scriptCfg, reviewDialogueNatural: true }) : 'Dự án không có thoại. Trả dialogue rỗng và dialogueLines là mảng rỗng.',
+      `\nHãy kiểm tra sự đồng nhất nhân vật/sản phẩm/bối cảnh, sửa lỗi xung đột khung hình và trả về DUY NHẤT 1 khối JSON {"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...",${dialogueFields},"durationSec":10,"characterIds":["..."],"hasProduct":true}]} để nạp thẳng vào Bước 3.`
+    ].filter(Boolean).join('\n');
     const requestId = `aireq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     try {
@@ -176,7 +207,7 @@ export default function Step2ScriptConfigTab() {
       });
       if (!res?.ok || !res?.text) {
         const why = res?.error || 'Không rà được kịch bản.';
-        setReviewStatus(`Không rà được kịch bản: ${why}`);
+        setReviewFeedback(`Không rà được kịch bản: ${why}`);
         addLog(`[Rà kịch bản] ${why}`, 'error');
         return;
       }
@@ -185,7 +216,7 @@ export default function Step2ScriptConfigTab() {
         parsed = JSON.parse(res.text.trim());
       } catch (err: any) {
         setReviewErrors([`JSON không hợp lệ: ${err?.message || 'Lỗi cú pháp'}`]);
-        setReviewStatus('AI trả về nội dung không phải JSON — kịch bản cũ giữ nguyên, bấm rà lại để thử lại.');
+        setReviewFeedback('AI trả về nội dung không phải JSON — kịch bản cũ giữ nguyên, bấm rà lại để thử lại.');
         addLog('[Rà kịch bản] AI trả về nội dung không phải JSON.', 'error');
         return;
       }
@@ -196,7 +227,7 @@ export default function Step2ScriptConfigTab() {
       });
       if (!check.ok || !check.normalizedScenes) {
         setReviewErrors(check.errors);
-        setReviewStatus('Kịch bản AI trả về chưa đạt — kịch bản cũ giữ nguyên, sửa cấu hình rồi bấm rà lại.');
+        setReviewFeedback('Kịch bản AI trả về chưa đạt — kịch bản cũ giữ nguyên, sửa cấu hình rồi bấm rà lại.');
         addLog(`[Rà kịch bản] JSON chưa đạt: ${check.errors[0] || 'không rõ lý do'}`, 'error');
         return;
       }
@@ -214,7 +245,7 @@ export default function Step2ScriptConfigTab() {
         status: 'pending' as const
       }));
       setScenes(reviewed);
-      setReviewStatus(
+      setReviewFeedback(
         res.via === 'muse-agent'
           ? `Đã rà xong qua tài khoản Muse cho agent — ${reviewed.length} cảnh đã nạp vào Bước 3.`
           : `Tài khoản Muse cho agent không dùng được — đã rà xong qua OpenAI, ${reviewed.length} cảnh đã nạp vào Bước 3.`
@@ -224,10 +255,10 @@ export default function Step2ScriptConfigTab() {
       );
       setActiveTab('step3');
     } catch (err: any) {
-      setReviewStatus(`Không rà được kịch bản: ${err?.message || 'Lỗi kết nối AI.'}`);
+      setReviewFeedback(`Không rà được kịch bản: ${err?.message || 'Lỗi kết nối AI.'}`);
       addLog('[Rà kịch bản] Không rà được kịch bản trong tab.', 'error');
     } finally {
-      setReviewing(false);
+      setReviewLoading(false);
     }
   };
 
@@ -457,13 +488,13 @@ export default function Step2ScriptConfigTab() {
                 Chạy qua đường việc chữ đã nối (tài khoản Muse cho agent trước, OpenAI dự phòng) — không mở cửa sổ AI riêng, kết quả hợp lệ nạp thẳng vào Bước 3.
               </div>
               <div className="row">
-                <button className="btn btn-yellow" disabled={reviewing} onClick={handleReviewScriptInTab}>
-                  <Bot size={14} /> {reviewing ? 'Đang rà kịch bản…' : 'Rà kịch bản bằng AI'}
+                <button className="btn btn-yellow" disabled={reviewLoading} onClick={handleReviewScriptInTab}>
+                  <Bot size={14} /> {reviewLoading ? 'Đang rà kịch bản…' : 'Rà kịch bản bằng AI'}
                 </button>
               </div>
-              {reviewStatus && (
+              {reviewFeedback && (
                 <div style={{ fontSize: 12, color: reviewErrors.length ? 'var(--warning)' : 'var(--muted)', marginTop: 8 }}>
-                  {reviewStatus}
+                  {reviewFeedback}
                 </div>
               )}
               {reviewErrors.length > 0 && (

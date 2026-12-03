@@ -236,7 +236,9 @@ test('Kho link Drive: module đã đăng ký, preload đủ kênh, tab ghi link 
   assert.ok(preloadSrc.includes('driveRecordLink'), 'preload có driveRecordLink');
   assert.ok(preloadSrc.includes('driveStatus'), 'preload có driveStatus');
   assert.ok(quickSrc.includes('driveRecordLink'), 'tab ghi link sau mỗi lần đọc');
-  assert.ok(quickSrc.includes('driveMarkDone'), 'tab đánh dấu đã làm video khi tạo việc');
+  const mergeSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/modules/workflow/Step4MergeExportTab.tsx'), 'utf8');
+  assert.ok(!quickSrc.includes('driveMarkDone'), 'xếp hàng chưa được tính là xuất video');
+  assert.match(mergeSrc, /if \(!exportRes\?\.ok\) throw[\s\S]*api\.driveMarkDone/, 'chỉ đánh dấu sau khi ghi MP4 thành công');
   assert.ok(quickSrc.includes('Nối Google Drive'), 'tab có nút nối Drive');
   assert.ok(quickSrc.includes('google.clientId'), 'Client ID lưu qua SecretStore');
   assert.ok(!driveSrc.includes('apps.googleusercontent.com'), 'không hardcode Client ID lạ trong code');

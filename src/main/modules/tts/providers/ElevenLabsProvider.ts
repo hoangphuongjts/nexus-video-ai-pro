@@ -19,6 +19,7 @@ export class ElevenLabsProvider implements TtsProvider {
           'Content-Type': 'application/json',
           Accept: 'audio/mpeg'
         },
+        signal: AbortSignal.timeout(30000),
         body: JSON.stringify({
           text: req.text,
           model_id: req.modelId || 'eleven_multilingual_v2',
@@ -32,6 +33,9 @@ export class ElevenLabsProvider implements TtsProvider {
       }
 
       const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length === 0) {
+        return { ok: false, error: 'ElevenLabs trả về dữ liệu âm thanh rỗng' };
+      }
       const outName = `${req.fileName || `el-${Date.now()}`}.mp3`;
       const outPath = path.join(workDir, outName);
       fs.writeFileSync(outPath, buf);
@@ -44,7 +48,10 @@ export class ElevenLabsProvider implements TtsProvider {
         dataUrl: `data:audio/mpeg;base64,${buf.toString('base64')}`
       };
     } catch (err: any) {
-      return { ok: false, error: err.message };
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        return { ok: false, error: 'ElevenLabs phản hồi quá thời gian chờ (30s)' };
+      }
+      return { ok: false, error: err?.message || 'Lỗi kết nối ElevenLabs' };
     }
   }
 }
