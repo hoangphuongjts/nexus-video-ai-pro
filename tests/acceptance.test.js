@@ -5333,3 +5333,129 @@ test('Muse portrait stages only the matching project, character job and run', ()
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Chat Telex turns raw keystrokes into Vietnamese and preserves text after the caret', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/shared/vietnameseTelex.ts', 'vietnameseTelex');
+  try {
+    const { applyTelexKey } = require(outFile);
+    const type = (keys) => Array.from(keys).reduce((text, key) => applyTelexKey(text, text.length, key)?.value ?? text + key, '');
+    assert.equal(type('batws ddaauf'), 'bắt đầu');
+    assert.equal(type('Tieengs Vieetj'), 'Tiếng Việt');
+    assert.equal(type('nguwowif'), 'người');
+    assert.equal(type('Ddaaj'), 'Đậ');
+    assert.deepEqual(applyTelexKey('batw | tiếp tục'.replace('batw', 'băt'), 3, 's'), { value: 'bắt | tiếp tục', caret: 3 });
+    assert.equal(type('ass'), 'as');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Muse chat checks submission before reporting sent and accepts a short real reply', async () => {
+  const vm = require('node:vm');
+  const { outFile, tmpDir } = compileTsToTemp('src/preload/preload-muse-agent.ts', 'museAgentPreload');
+  const calls = new Map();
+  const events = [];
+  const timers = new Map();
+  let nextId = 0;
+  let sent = false;
+  const messages = ['Muse'];
+  class TextArea {
+    value = '';
+    getClientRects() { return [{}]; }
+    closest() { return form; }
+    focus() {}
+    dispatchEvent() {}
+  }
+  const textarea = new TextArea();
+  const form = { querySelectorAll: () => [button] };
+  const button = {
+    textContent: 'Gửi', title: '', form, getAttribute: () => null, getClientRects: () => [{}],
+    click() {
+      if (!sent) return;
+      messages.push(textarea.value);
+      textarea.value = '';
+    }
+  };
+  try {
+    vm.runInNewContext(fs.readFileSync(outFile, 'utf8'), {
+      require: () => ({ ipcRenderer: {
+        on: (channel, callback) => calls.set(channel, callback),
+        send: (_channel, payload) => events.push(payload)
+      } }),
+      document: {
+        body: { get innerText() { return messages.join('\n'); } },
+        querySelectorAll: (selector) => selector.startsWith('textarea') ? [textarea] : []
+      },
+      HTMLTextAreaElement: TextArea, Event: class {},
+      setTimeout: (callback) => callback(),
+      setInterval: (callback) => { timers.set(++nextId, callback); return nextId; },
+      clearInterval: (id) => timers.delete(id)
+    });
+    const ask = (id, prompt) => calls.get('muse-agent:command')(null, { requestId: id, prompt });
+    ask('one', 'Bắt đầu');
+    await new Promise(setImmediate);
+    assert.equal(events.at(-1).type, 'manual_required');
+    assert.equal(textarea.value, 'Bắt đầu');
+    const watch = timers.get(nextId);
+    for (let i = 0; i < 5; i++) watch();
+    assert.equal(events.some(({ type }) => type === 'reply'), false);
+    sent = true;
+    button.click();
+    messages.push('Được.');
+    for (let i = 0; i < 5; i++) watch();
+    assert.equal(events.at(-1).type, 'reply');
+    assert.equal(events.at(-1).requestId, 'one');
+    assert.equal(events.at(-1).text, 'Được.');
+    ask('two', 'Tiếp tục');
+    await new Promise(setImmediate);
+    assert.equal(events.at(-1).type, 'prompt_sent');
+    assert.equal(events.at(-1).requestId, 'two');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Browser sign-in accepts supplied HTTPS destinations and rejects local or credentialed URLs', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/shared/browserLogin.ts', 'browserLogin');
+  try {
+    const { browserLoginUrl, AI_BROWSER_LOGIN_LINKS } = require(outFile);
+    for (const url of Object.values(AI_BROWSER_LOGIN_LINKS)) assert.equal(browserLoginUrl(url), url);
+    assert.equal(browserLoginUrl(' https://example.org/login '), 'https://example.org/login');
+    for (const invalid of ['file:///C:/Windows/test', 'javascript:alert(1)', 'http://site.invalid', 'https://user:secret@example.org', {}, '']) {
+      assert.equal(browserLoginUrl(invalid), null);
+    }
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+});
+
+test('Dismissing an unassigned clip removes its saved entry without touching media or another clip', () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'museDismissClip');
+  Module._load = function (request, ...args) {
+    return request === 'electron' ? {} : originalLoad.call(this, request, ...args);
+  };
+  try {
+    const { MuseLaneModule } = require(outFile);
+    const muse = new MuseLaneModule();
+    const held = { workName: 'first.mp4', mediaId: 'muse-pending/first.mp4' };
+    const other = { workName: 'other.mp4', mediaId: 'muse-pending/other.mp4' };
+    let entries = [held, other];
+    let savedOK = false;
+    muse.store = {
+      get: () => entries,
+      set: (_key, next) => { if (savedOK) entries = next; return savedOK; }
+    };
+    muse.unassignedClips.set(held.workName, held);
+    muse.unassignedClips.set(other.workName, other);
+    assert.equal(muse.dismissUnassignedClip(held.workName).ok, false);
+    assert.equal(muse.unassignedClips.has(held.workName), true);
+    savedOK = true;
+    assert.equal(muse.dismissUnassignedClip(held.workName).ok, true);
+    assert.deepEqual(entries, [other]);
+    assert.equal(muse.unassignedClips.has(held.workName), false);
+    assert.equal(muse.unassignedClips.has(other.workName), true);
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

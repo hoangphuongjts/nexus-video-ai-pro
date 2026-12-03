@@ -112,6 +112,7 @@ function registerCoreIpc(
 
   ipcMain.handle('sys:machineTraits', () => SysUtils.getMachineTraits());
   ipcMain.handle('sys:info', () => SysUtils.getSysInfo());
+  ipcMain.handle('sys:openBrowserLogin', (_event, url: unknown) => SysUtils.openBrowserLogin(url));
   ipcMain.handle('fs:pickFolder', (_e, def?: string) => SysUtils.pickFolder(def));
   ipcMain.handle('fs:defaultFolder', () => SysUtils.getDefaultOutputFolder());
   ipcMain.handle('fs:saveToFolder', (_e, folder: string, name: string, data: any, isBase64?: boolean) =>

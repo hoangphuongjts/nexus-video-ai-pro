@@ -1,11 +1,28 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useApp, type UnassignedClip } from '../../core/AppContext';
 
 function ClipRow({ clip }: { clip: UnassignedClip }) {
-  const { activeProject, assignUnassignedClip, assignUnassignedClipToJob } = useApp();
+  const { activeProject, assignUnassignedClip, assignUnassignedClipToJob, dismissUnassignedClip } = useApp();
   const [runId, setRunId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const miniPlayer = useRef<HTMLVideoElement>(null);
+  const mediaUrl = clip.mediaUrl || `nexus-media://work/${encodeURIComponent(clip.workName)}`;
+
+  const dismiss = async () => {
+    if (busy || !window.confirm('Bỏ clip này khỏi khay chờ gán?')) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await dismissUnassignedClip(clip.id);
+      if (!result.ok) setError(result.error || 'Không bỏ được clip khỏi khay.');
+    } catch {
+      setError('Không bỏ được clip khỏi khay.');
+    } finally {
+      setBusy(false);
+    }
+  };
   const candidates = (activeProject.quickJobs || []).filter((job) =>
     job.status === 'running' && job.kind !== 'image' && job.laneId === clip.laneId && job.runId);
   const selected = candidates.find((job) => job.runId === runId);
@@ -26,7 +43,7 @@ function ClipRow({ clip }: { clip: UnassignedClip }) {
 
   return (
     <div className="row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
-      <video controls preload="none" src={clip.mediaUrl || `nexus-media://work/${encodeURIComponent(clip.workName)}`}
+      <video ref={miniPlayer} controls preload="none" src={mediaUrl}
         aria-label={`Xem clip chờ từ ${clip.laneId}`} style={{ width: 136, maxHeight: 136 }} />
       <div style={{ flex: 1, minWidth: 240 }}>
         <div style={{ fontSize: 12 }}>{clip.name}{clip.reason ? ` · ${clip.reason}` : ''}</div>
@@ -39,10 +56,30 @@ function ClipRow({ clip }: { clip: UnassignedClip }) {
             </select>
             <button className="btn btn-yellow" disabled={busy || !selected} onClick={() => void assign()}>Gán vào tác vụ</button>
           </div>
-        ) : <small>Chưa có tác vụ video đang chờ từ cửa sổ này trong dự án.</small>}
-        <button className="btn" disabled={busy} onClick={() => assignUnassignedClip(clip.id, activeProject.id)}>
-          Thêm làm clip bổ sung
-        </button>
+        ) : <p style={{ margin: '4px 0', fontSize: 12 }}>Chưa có tác vụ đang chờ từ cửa sổ Muse này trong {activeProject.name}.</p>}
+        <div className="row" style={{ gap: 6, marginTop: 6 }}>
+          <button className="btn" disabled={busy} onClick={() => {
+            miniPlayer.current?.pause();
+            setPreviewOpen(true);
+          }}>Xem lớn</button>
+          <button className="btn" disabled={busy} onClick={() => assignUnassignedClip(clip.id, activeProject.id)}>
+            Thêm làm clip bổ sung
+          </button>
+          <button className="btn" disabled={busy} onClick={() => void dismiss()}>Bỏ khỏi khay</button>
+        </div>
+        {previewOpen && (
+          <div className="modal-backdrop" onClick={() => setPreviewOpen(false)}>
+            <div className="modal-card" role="dialog" aria-modal="true" aria-label="Xem clip chờ gán"
+              onClick={(event) => event.stopPropagation()}>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+                <strong>{clip.name}</strong>
+                <button className="btn" onClick={() => setPreviewOpen(false)}>Đóng</button>
+              </div>
+              <video controls autoPlay src={mediaUrl} aria-label="Phát clip chờ gán"
+                style={{ display: 'block', width: '100%', maxHeight: '65vh', background: '#000' }} />
+            </div>
+          </div>
+        )}
         {error && <p role="alert">{error}</p>}
       </div>
     </div>
@@ -51,11 +88,17 @@ function ClipRow({ clip }: { clip: UnassignedClip }) {
 
 export default function UnassignedClipTray() {
   const { unassignedClips } = useApp();
+  const [expanded, setExpanded] = useState(true);
   if (unassignedClips.length === 0) return null;
   return (
     <section className="card" style={{ width: '100%', borderColor: 'var(--warning)' }}>
-      <div className="card-title">Clip chờ gán ({unassignedClips.length})</div>
-      {unassignedClips.map((clip) => <ClipRow key={clip.id} clip={clip} />)}
+      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+        <div className="card-title">Clip chờ gán ({unassignedClips.length})</div>
+        <button className="btn" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
+          {expanded ? 'Thu gọn' : 'Mở khay clip'}
+        </button>
+      </div>
+      {expanded && unassignedClips.map((clip) => <ClipRow key={clip.id} clip={clip} />)}
     </section>
   );
 }

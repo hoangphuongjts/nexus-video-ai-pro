@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AI_BROWSER_LOGIN_LINKS } from '../../../shared/browserLogin';
 import { Plus, Trash2, Search, Square, Play, Eye, RotateCw } from 'lucide-react';
 import { useApp, type QuickProduct, type QuickJob, type SceneItem } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
@@ -941,7 +942,15 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               <input className="input" style={{ marginBottom: 6 }} placeholder="VD 123456789-abc.apps.googleusercontent.com" value={driveClientId} onChange={(e) => setDriveClientId(e.target.value)} />
               <label className="label">CLIENT SECRET</label>
               <input className="input" type="password" style={{ marginBottom: 8 }} placeholder="Dán Client secret (lưu mã hóa, không hiện lại)" value={driveClientSecret} onChange={(e) => setDriveClientSecret(e.target.value)} />
-              <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 8 }}>Tạo trong Google Cloud Console (OAuth client loại Desktop app) — xem docs/nexus-vanzo/huong-dan-noi-google-drive-20261202.md</div>
+              <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 8 }}>Tạo ứng dụng OAuth loại Desktop app, rồi dán Client ID và Client secret trước khi nối Drive.</div>
+              <button className="btn" style={{ marginBottom: 8 }} onClick={async () => {
+                try {
+                  const result = await api.openBrowserLogin?.(AI_BROWSER_LOGIN_LINKS.googleCloud);
+                  if (!result?.ok) setDriveMsg(result?.error || 'Không mở được Google Cloud Console.');
+                } catch {
+                  setDriveMsg('Không mở được Google Cloud Console.');
+                }
+              }}>Mở cấu hình OAuth Google</button>
             </>
           )}
           <div className="row" style={{ flexWrap: 'wrap' }}>

@@ -461,6 +461,7 @@ interface AppContextValue {
   museQueueWaitByJobId: ReadonlyMap<string, MuseQueueWait>;
   unassignedClips: UnassignedClip[];
   assignUnassignedClip: (clipId: string, targetProjectId: string) => void;
+  dismissUnassignedClip: (clipId: string) => Promise<{ ok: boolean; error?: string }>;
   assignUnassignedClipToJob: (clipId: string, jobId: string, runId: string) => Promise<{ ok: boolean; error?: string }>;
 
   unassignedImages: UnassignedImage[];
@@ -1186,6 +1187,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addLog(`Đã gán clip ${clip.workName} vào dự án ${targetProjectId}.`);
   };
 
+  const dismissUnassignedClip = async (clipId: string) => {
+    const result = await (window as any).api.museDismissUnassignedClip(clipId);
+    if (result.ok) setUnassignedClips((clips) => clips.filter((clip) => clip.id !== clipId));
+    return result;
+  };
+
   const assignUnassignedClipToJob = async (clipId: string, jobId: string, runId: string) => {
     const result = await (window as any).api.museAssignUnassignedClip(clipId, jobId, runId);
     if (result.ok) {
@@ -1307,6 +1314,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         museQueueWaitByJobId,
         unassignedClips,
         assignUnassignedClip,
+        dismissUnassignedClip,
         assignUnassignedClipToJob,
         unassignedImages,
         assignUnassignedImage,

@@ -95,6 +95,7 @@ export interface AgentMuseState {
 
 interface PendingChat {
   requestId: string;
+  acknowledged: boolean;
   resolve: (r: AgentMuseChatResult) => void;
 }
 
@@ -245,7 +246,8 @@ export class MuseAgentModule implements AppModule {
         partition,
         preload: path.join(__dirname, 'preload', 'preload-muse-agent.js'),
         contextIsolation: true,
-        nodeIntegration: false
+        nodeIntegration: false,
+        backgroundThrottling: false
       }
     });
     win.on('unresponsive', () => this.flagWindowError('Cửa sổ Muse agent không phản hồi.'));
@@ -367,7 +369,7 @@ export class MuseAgentModule implements AppModule {
             );
             return {
               login: visible('input[type="password"]'),
-              composer: visible('textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"]')
+              composer: visible('textarea:not([disabled]):not([readonly]), [contenteditable="true"]:not([aria-hidden="true"])')
             };
           })()`) as Promise<{ login: boolean; composer: boolean }>,
           new Promise<never>((_resolve, reject) => {
@@ -453,7 +455,6 @@ export class MuseAgentModule implements AppModule {
   private cancelPending(reason: string) {
     const pending = this.pending;
     if (!pending) return;
-    this.pending = null;
     pending.resolve({ ok: false, error: reason });
   }
 
@@ -515,30 +516,46 @@ export class MuseAgentModule implements AppModule {
       // ready — tự chữa trạng thái để dialog hiện đúng.
       this.markAccountReady();
     }
+    if (this.pending) return { ok: false, busy: true, error: 'Muse agent đang trả lời yêu cầu khác.' };
     const requestId = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const timeoutMs = typeof opts?.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : this.chatTimeoutMs;
     return await new Promise<AgentMuseChatResult>((resolve) => {
       const timer = setTimeout(() => {
         if (this.pending?.requestId === requestId) {
-          this.pending = null;
-          resolve({
+          this.pending.resolve({
             ok: false, timeout: true,
-            error: 'Hết thời gian chờ Muse agent trả lời (5 phút) — việc sẽ chuyển sang OpenAI hoặc thử lại sau.'
+            error: 'Hết thời gian chờ Muse agent trả lời. Kiểm tra cửa sổ Muse hoặc thử lại.'
           });
         }
       }, timeoutMs);
       if (typeof (timer as unknown as { unref?: unknown }).unref === 'function') {
         (timer as unknown as { unref: () => void }).unref();
       }
+      const ackTimer = setTimeout(() => {
+        if (this.pending?.requestId === requestId && !this.pending.acknowledged) {
+          this.pending.resolve({ ok: false, error: 'Cửa sổ Muse chưa nhận yêu cầu. Mở Muse kiểm tra rồi thử lại.' });
+        }
+      }, 12_000);
+      ackTimer.unref?.();
       this.pending = {
         requestId,
+        acknowledged: false,
         resolve: (r) => {
           clearTimeout(timer);
+          clearTimeout(ackTimer);
           this.pending = null;
+          if (!r.ok && this.win && !this.win.isDestroyed()) {
+            try { this.win.webContents.send('muse-agent:cancel-watch', requestId); } catch { /* cửa sổ đã đóng */ }
+          }
           resolve(r);
+          this.emitToRenderer('muse-agent:changed', this.getState());
         }
       };
-      this.win!.webContents.send('muse-agent:command', { requestId, prompt: text });
+      try {
+        this.win!.webContents.send('muse-agent:command', { requestId, prompt: text });
+      } catch {
+        this.pending.resolve({ ok: false, error: 'Không gửi được yêu cầu sang cửa sổ Muse.' });
+      }
       this.emitToRenderer('muse-agent:changed', this.getState());
     });
   }
@@ -550,6 +567,7 @@ export class MuseAgentModule implements AppModule {
       // Cửa sổ agent vừa hiện lại trang đăng nhập sau khi đã vào màn
       // hình chính: phiên đã rớt — ghi need_login để dialog hiện đúng.
       this.markAccountNeedsLogin('Phiên Muse cho agent đã hết — đăng nhập lại trong cửa sổ agent.');
+      this.cancelPending('Phiên Muse cho agent đã hết. Đăng nhập lại rồi gửi lại yêu cầu.');
       this.emitToRenderer('muse-agent:changed', this.getState());
       return;
     }
@@ -590,6 +608,7 @@ export class MuseAgentModule implements AppModule {
     // --- Sự kiện câu hỏi đang chờ ---
     const pending = this.pending;
     if (!pending || ev.requestId !== pending.requestId) return;
+    if (ev.type === 'prompt_sent' || ev.type === 'manual_required') pending.acknowledged = true;
     if (ev.type === 'reply') {
       const text = String(ev.text || '').trim();
       if (!text) {

@@ -275,6 +275,7 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:importInterruptedResult', (_e, projectId: string, jobId: string, runId: string) =>
       this.importInterruptedResult(projectId, jobId, runId));
     ipcMain.handle('muse:listUnassignedClips', () => this.listUnassignedClips());
+    ipcMain.handle('muse:dismissUnassignedClip', (_e, clipId: string) => this.dismissUnassignedClip(clipId));
     ipcMain.handle('muse:assignUnassignedClip', (_e, clipId: string, jobId: string, runId: string) =>
       this.assignUnassignedClip(clipId, jobId, runId));
     ipcMain.handle('muse:listUnassignedImages', () => this.listUnassignedImages());
@@ -447,6 +448,17 @@ export class MuseLaneModule implements AppModule {
       if (id) this.unassignedClips.delete(id);
     }
     return Array.from(this.unassignedClips.values()).reverse();
+  }
+
+  dismissUnassignedClip(clipId: string) {
+    if (!this.unassignedClips.has(clipId)) return { ok: false, error: 'Clip không còn trong khay.' };
+    const stored = this.store?.get?.<PendingMuseClip[]>('muse:pendingClips');
+    if (Array.isArray(stored) && stored.some((clip) => clip?.workName === clipId) &&
+        !this.store?.set('muse:pendingClips', stored.filter((clip) => clip?.workName !== clipId))) {
+      return { ok: false, error: 'Không lưu được thay đổi của khay.' };
+    }
+    this.unassignedClips.delete(clipId);
+    return { ok: true };
   }
 
   assignUnassignedClip(clipId: string, jobId: string, runId: string) {

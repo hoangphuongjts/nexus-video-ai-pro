@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   machineTraits: () => ipcRenderer.invoke('sys:machineTraits'),
   sysInfo: () => ipcRenderer.invoke('sys:info'),
+  openBrowserLogin: (url: string) => ipcRenderer.invoke('sys:openBrowserLogin', url),
   pickFolder: (def?: string) => ipcRenderer.invoke('fs:pickFolder', def),
   defaultFolder: () => ipcRenderer.invoke('fs:defaultFolder'),
   saveToFolder: (folder: string, name: string, data: any, isBase64?: boolean) =>
@@ -92,6 +93,7 @@ contextBridge.exposeInMainWorld('api', {
   museImportInterruptedResult: (projectId: string, jobId: string, runId: string) => ipcRenderer.invoke('muse:importInterruptedResult', projectId, jobId, runId),
   museImportResult: (jobId: string, runId: string) => ipcRenderer.invoke('muse:importResult', jobId, runId),
   museListUnassignedClips: () => ipcRenderer.invoke('muse:listUnassignedClips'),
+  museDismissUnassignedClip: (clipId: string) => ipcRenderer.invoke('muse:dismissUnassignedClip', clipId),
   museAssignUnassignedClip: (clipId: string, jobId: string, runId: string) => ipcRenderer.invoke('muse:assignUnassignedClip', clipId, jobId, runId),
   museListUnassignedImages: () => ipcRenderer.invoke('muse:listUnassignedImages'),
   museAssignUnassignedImage: (imageId: string, jobId: string, runId: string) => ipcRenderer.invoke('muse:assignUnassignedImage', imageId, jobId, runId),

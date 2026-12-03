@@ -22,6 +22,8 @@
 // đăng bài chỉ khi người dùng xác nhận. Không tạo luồng đăng nhập riêng
 // cho agent.
 
+import { AI_BROWSER_LOGIN_LINKS } from '../../../shared/browserLogin';
+import { applyTelexKey } from '../../../shared/vietnameseTelex';
 import { hasSceneVideo } from '../../../shared/projectState';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp, type ProjectData } from '../../core/AppContext';
@@ -207,11 +209,32 @@ export default function AgentWorkspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomOpen]);
   const [input, setInput] = useState('');
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
+  const telexCaret = useRef<number>();
+  const [telexEnabled, setTelexEnabled] = useState(() => {
+    try { return localStorage.getItem('nexus:agentTelex') !== 'off'; } catch { return true; }
+  });
+  useLayoutEffect(() => {
+    if (telexCaret.current === undefined) return;
+    chatInputRef.current?.setSelectionRange(telexCaret.current, telexCaret.current);
+    telexCaret.current = undefined;
+  }, [input]);
   const [model, setModel] = useState('gpt-4.1-mini');
   const [key, setKey] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [manualText, setManualText] = useState('');
+  const [browserLoginInput, setBrowserLoginInput] = useState('');
+  const [browserLoginMessage, setBrowserLoginMessage] = useState('');
+  const openBrowserLogin = async (url: string) => {
+    try {
+      const result = await api?.openBrowserLogin?.(url);
+      setBrowserLoginMessage(result?.ok ? 'Hoàn tất đăng nhập trên trình duyệt.' :
+        result?.error || 'Chưa mở được trang đăng nhập.');
+    } catch {
+      setBrowserLoginMessage('Không mở được trang đăng nhập.');
+    }
+  };
   const [returnReason, setReturnReason] = useState('');
   const [museReady, setMuseReady] = useState<{ ready: boolean; reason?: string }>({ ready: false });
   const [agentProvider, setAgentProvider] = useState<{ ready: boolean; reason?: string }>({ ready: false });
@@ -1072,9 +1095,29 @@ export default function AgentWorkspace() {
           </div>
         ))}</div>
         <div className="agent-composer">
-          <textarea className="textarea" aria-label="Nhập yêu cầu" placeholder="Nhập yêu cầu bằng tiếng Việt… (VD: Làm chiến dịch 2 video cho 2 dự án)" value={input} onChange={(event) => setInput(event.target.value)}
+          <label className="row" style={{ marginBottom: 6, fontSize: 12 }}>
+            <input type="checkbox" checked={telexEnabled} onChange={(event) => {
+              const enabled = event.target.checked;
+              setTelexEnabled(enabled);
+              try { localStorage.setItem('nexus:agentTelex', enabled ? 'on' : 'off'); } catch { /* bỏ qua */ }
+            }} />
+            Gõ tiếng Việt (Telex)
+          </label>
+          <textarea ref={chatInputRef} lang="vi" className="textarea" aria-label="Nhập yêu cầu" placeholder="Nhập yêu cầu bằng tiếng Việt… (VD: Làm chiến dịch 2 video cho 2 dự án)" value={input} onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              const field = event.currentTarget;
+              if (telexEnabled && !event.ctrlKey && !event.altKey && !event.metaKey &&
+                  /^[a-z]$/i.test(event.key) && field.selectionStart === field.selectionEnd) {
+                const changed = applyTelexKey(field.value, field.selectionStart, event.key);
+                if (changed) {
+                  event.preventDefault();
+                  telexCaret.current = changed.caret;
+                  setInput(changed.value);
+                  return;
+                }
+              }
+              if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
                 if (!voice.active) void sendManager(input, 'reply');
               }
@@ -1102,6 +1145,20 @@ export default function AgentWorkspace() {
               <h2 style={{ margin: 0 }}>Cài đặt nhà cung cấp chữ</h2>
               <button className="btn" onClick={() => setSettingsOpen(false)}>Đóng</button>
             </div>
+            <h3>Đăng nhập qua trình duyệt</h3>
+            <div className="row">
+              <button className="btn" onClick={() => void openBrowserLogin(AI_BROWSER_LOGIN_LINKS.google)}>Tài khoản Google</button>
+              <button className="btn" onClick={() => void openBrowserLogin(AI_BROWSER_LOGIN_LINKS.gemini)}>Google Gemini</button>
+              <button className="btn" onClick={() => void openBrowserLogin(AI_BROWSER_LOGIN_LINKS.openai)}>OpenAI / ChatGPT</button>
+            </div>
+            <div className="row" style={{ marginTop: 8 }}>
+              <input className="input" style={{ flex: 1 }} type="url" aria-label="Trang đăng nhập AI khác"
+                placeholder="Địa chỉ HTTPS của AI khác" value={browserLoginInput}
+                onChange={(event) => setBrowserLoginInput(event.target.value)} />
+              <button className="btn" disabled={!browserLoginInput.trim()} onClick={() => void openBrowserLogin(browserLoginInput)}>Mở trang AI</button>
+            </div>
+            {browserLoginMessage && <p role="status">{browserLoginMessage}</p>}
+            <p className="mkt-muted">Đăng nhập web mở phiên dùng trực tiếp trên trình duyệt. Chat Trưởng phòng dùng phiên Muse trong app hoặc khóa OpenAI đã kết nối bên dưới.</p>
             <h3>Tài khoản Muse chạy agent (việc chữ của agent)</h3>
             <p>{agentMuse.ready
               ? `Đang dùng: ${agentMuse.accountName || 'tài khoản Muse cho agent'} — sẵn sàng nhận việc chữ.`
@@ -1136,6 +1193,7 @@ export default function AgentWorkspace() {
             </div>
             <p className="mkt-muted">Tài khoản này tách riêng với tài khoản Muse làm video — lane video không dùng nó để tạo ảnh/clip. Đăng nhập bằng tài khoản đã có trong app, không cần đường đăng nhập riêng.</p>
             <h3>Kết nối OpenAI (dự phòng song song cho việc chữ — không bắt buộc)</h3>
+            <button className="btn" onClick={() => void openBrowserLogin(AI_BROWSER_LOGIN_LINKS.openaiKeys)}>Mở trang khóa OpenAI</button>
             <label>Mô hình <input className="input" aria-label="Mô hình" value={model} onChange={(event) => setModel(event.target.value)} /></label>
             <input className="input" type="password" aria-label="Khóa OpenAI" placeholder="Khóa OpenAI" value={key} onChange={(event) => setKey(event.target.value)} />
             <button className="btn" onClick={async () => {

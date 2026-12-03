@@ -25,6 +25,7 @@ interface ActiveWatch {
   lastTail: string;
   stablePolls: number;
   overflowPolls: number;
+  submitted: boolean;
   timer: ReturnType<typeof setInterval> | null;
 }
 
@@ -46,18 +47,29 @@ function commonPrefixLen(a: string, b: string): number {
 }
 
 function findComposer(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
-    'textarea:not([disabled]), [contenteditable="true"][role="textbox"]'
+  const candidates = document.querySelectorAll<HTMLElement>(
+    'textarea:not([disabled]):not([readonly]), [contenteditable="true"]:not([aria-hidden="true"])'
   );
+  return Array.from(candidates).find((element) => element.getClientRects().length > 0) || null;
 }
 
-function findSendButton(composer: HTMLElement | null): HTMLButtonElement | null {
-  const scope = composer?.closest('form') || document;
-  const submit = scope.querySelector<HTMLButtonElement>('button[type="submit"]:not([disabled])');
-  if (submit) return submit;
-  const labelled = Array.from(scope.querySelectorAll<HTMLButtonElement>('button:not([disabled])'))
-    .find((b) => /gửi|send/i.test(b.getAttribute('aria-label') || ''));
-  return labelled || null;
+function composerText(composer: HTMLElement): string {
+  return (composer instanceof HTMLTextAreaElement ? composer.value : composer.innerText || composer.textContent || '').trim();
+}
+
+function findSendButton(composer: HTMLElement): HTMLButtonElement | undefined {
+  const form = composer.closest('form');
+  let scope = form || composer.parentElement;
+  for (let level = 0; scope && scope !== document.body && level < 4; level++, scope = scope.parentElement) {
+    const candidates = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).filter((button) => {
+      if (button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.getClientRects().length) return false;
+      const labels = [button.getAttribute('aria-label'), button.title, button.textContent].filter(Boolean);
+      return labels.some((label) => /^(gửi(?: tin nhắn| yêu cầu)?|send(?: message| prompt)?|submit)$/i.test(label!.trim())) ||
+        (Boolean(form) && button.form === form && button.getAttribute('type') === 'submit' && labels.every((label) => !label!.trim()));
+    });
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1 || form) return;
+  }
 }
 
 function isStreaming(): boolean {
@@ -92,7 +104,7 @@ function extractFallbackTail(current: string, prompt: string): string {
     const lastIdx = current.lastIndexOf(promptHead);
     if (lastIdx >= 0 && current.length - lastIdx <= 40000) {
       const cleaned = cleanTail(current.slice(lastIdx), prompt);
-      if (cleaned.length >= 10) return cleaned;
+      if (cleaned) return cleaned;
     }
   }
   const nodes = Array.from(
@@ -115,14 +127,23 @@ function stopWatch() {
   active = null;
 }
 
-function startWatch(requestId: string, prompt: string, baseline: string) {
+function startWatch(requestId: string, prompt: string, baseline: string, submitted: boolean) {
   stopWatch();
   const watch: ActiveWatch = {
-    requestId, prompt, baseline, lastTail: '', stablePolls: 0, overflowPolls: 0, timer: null
+    requestId, prompt, baseline, submitted, lastTail: '', stablePolls: 0, overflowPolls: 0, timer: null
   };
   active = watch;
   watch.timer = setInterval(() => {
     if (!active || active.requestId !== requestId) return;
+    if (!watch.submitted) {
+      const composer = findComposer();
+      if (!composer || composerText(composer)) return;
+      const promptHead = watch.prompt.trim().slice(0, 120);
+      const current = bodyText();
+      if (current === watch.baseline || !current.includes(promptHead)) return;
+      watch.submitted = true;
+      ipcRenderer.send('muse-agent:event', { requestId, type: 'prompt_sent' });
+    }
     const current = bodyText();
     const cut = commonPrefixLen(watch.baseline, current);
     const tailRaw = current.slice(cut);
@@ -131,7 +152,7 @@ function startWatch(requestId: string, prompt: string, baseline: string) {
       // DOM phía trên chat dịch chuyển (lịch sử/sidebar đổi): thử bóc phần trả lời
       // từ mốc câu hỏi cuối hoặc container assistant thay vì im lặng chờ hết 300s.
       tail = extractFallbackTail(current, watch.prompt);
-      if (tail.length < 10) {
+      if (!tail || watch.baseline.includes(tail)) {
         watch.lastTail = '';
         watch.stablePolls = 0;
         watch.overflowPolls += 1;
@@ -150,7 +171,7 @@ function startWatch(requestId: string, prompt: string, baseline: string) {
       watch.overflowPolls = 0;
       tail = cleanTail(tailRaw, watch.prompt);
     }
-    if (tail.length < 10) {
+    if (!tail) {
       // Chưa có câu trả lời (hoặc chỉ có câu hỏi hiển thị lại): chờ tiếp.
       watch.lastTail = '';
       watch.stablePolls = 0;
@@ -169,56 +190,54 @@ function startWatch(requestId: string, prompt: string, baseline: string) {
   }, 1000);
 }
 
+let currentCommand = '';
+
 async function handleAgentCommand(req: any) {
   const requestId = String(req?.requestId || '');
-  const prompt = String(req?.prompt || '');
-  if (!requestId || !prompt.trim()) {
-    ipcRenderer.send('muse-agent:event', { requestId, type: 'error', error: 'Câu hỏi trống.' });
+  const prompt = String(req?.prompt || '').trim();
+  const report = (type: string, error?: string) =>
+    ipcRenderer.send('muse-agent:event', { requestId, type, ...(error ? { error } : {}) });
+  if (!requestId || !prompt) {
+    report('error', 'Câu hỏi trống.');
     return;
   }
+  stopWatch();
+  currentCommand = requestId;
   const composer = findComposer();
-  if (!composer) {
-    ipcRenderer.send('muse-agent:event', {
-      requestId, type: 'error',
-      error: 'Không tìm thấy ô soạn của Muse — mở cửa sổ agent kiểm tra giao diện.'
-    });
+  if (!composer || composerText(composer)) {
+    report('error', 'Ô soạn Muse chưa sẵn sàng hoặc còn bản nháp. Mở cửa sổ agent kiểm tra trước khi thử lại.');
     return;
   }
   const baseline = bodyText();
-
-  // 1. Điền câu hỏi vào ô soạn.
+  composer.focus();
   if (composer instanceof HTMLTextAreaElement) {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
     setter ? setter.call(composer, prompt) : (composer.value = prompt);
     composer.dispatchEvent(new Event('input', { bubbles: true }));
-  } else {
+  } else if (!document.execCommand('insertText', false, prompt)) {
     composer.textContent = prompt;
-    composer.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    composer.dispatchEvent(new InputEvent('input', { bubbles: true, data: prompt, inputType: 'insertText' }));
   }
   await sleep(400);
-
-  // 2. Thử bấm Gửi: nút submit / nút có nhãn Gửi, rồi thử phím Enter.
-  let sent = false;
+  if (currentCommand !== requestId) return;
   const sendBtn = findSendButton(composer);
-  if (sendBtn) {
+  if (sendBtn && composerText(composer) === prompt) {
     sendBtn.click();
-    sent = true;
-  } else {
-    composer.focus();
-    composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    composer.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
     await sleep(800);
-    const left = composer instanceof HTMLTextAreaElement ? composer.value : composer.textContent || '';
-    if (!left || left.trim().length === 0) sent = true;
   }
-
-  ipcRenderer.send('muse-agent:event', {
-    requestId, type: sent ? 'prompt_sent' : 'manual_required'
-  });
-
-  // 3. Chờ câu trả lời về (kể cả khi phải bấm Gửi tay).
-  startWatch(requestId, prompt, baseline);
+  if (currentCommand !== requestId) return;
+  const current = findComposer();
+  const sent = !composerText(current || composer) && bodyText() !== baseline &&
+    bodyText().includes(prompt.slice(0, 120));
+  startWatch(requestId, prompt, baseline, sent);
+  report(sent ? 'prompt_sent' : 'manual_required');
 }
+
+ipcRenderer.on('muse-agent:cancel-watch', (_event, requestId: string) => {
+  if (currentCommand !== requestId) return;
+  currentCommand = '';
+  stopWatch();
+});
 
 ipcRenderer.on('muse-agent:command', (_event, req) => {
   void handleAgentCommand(req);

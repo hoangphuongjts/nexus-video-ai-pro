@@ -4,6 +4,19 @@ import path from 'path';
 import crypto from 'crypto';
 import { app, dialog, shell, Notification } from 'electron';
 
+import { browserLoginUrl } from '../../shared/browserLogin';
+
+export async function openBrowserLogin(raw: unknown): Promise<{ ok: boolean; error?: string }> {
+  const url = browserLoginUrl(raw);
+  if (!url) return { ok: false, error: 'Nhập địa chỉ đăng nhập HTTPS hợp lệ.' };
+  try {
+    await shell.openExternal(url);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Không mở được trình duyệt mặc định.' };
+  }
+}
+
 export function getDefaultOutputFolder(): string {
   const dir = path.join(app.getPath('videos'), 'NexusVideoAIPro');
   fs.mkdirSync(dir, { recursive: true });
