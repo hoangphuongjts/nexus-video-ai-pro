@@ -8,7 +8,8 @@ import UnassignedClipTray from './UnassignedClipTray';
 import MuseJobActions from './MuseJobActions';
 import { queueMuseScenes } from './museSceneJobs';
 import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
-import { markUnacknowledgedQuickJobs, validateCreateScenesPayload } from '../../../shared/projectState';
+import { markUnacknowledgedQuickJobs } from '../../../shared/projectState';
+import { generateQuickScriptScenes, parseQuickSceneCount } from './quickScriptScenes';
 import { parseProductLine, pickProductTitle } from '../../../shared/quickProductLine';
 import { DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, isOfflinePresetName, resolvePresetForVoiceName } from '../../../shared/voiceNameMap';
 import { KOKORO_VOICES, kokoroVoiceByVoiceName, kokoroVoiceLabel } from '../../../shared/kokoroVoices';
@@ -78,6 +79,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
 
   const [linksText, setLinksText] = useState('');
   const [draftingProjectId, setDraftingProjectId] = useState('');
+  const [sceneCountDraft, setSceneCountDraft] = useState<{ projectId: string; text: string }>();
+  const sceneCountText = sceneCountDraft?.projectId === activeProject.id ? sceneCountDraft.text : String(scriptCfg.sceneCount);
+  const requestedSceneCount = parseQuickSceneCount(sceneCountText);
   const [draftError, setDraftError] = useState<{ projectId: string; message: string }>();
   const quickDraft = activeProject.quickScriptDraft;
   const autoRun = activeProject.studioAutoRun;
@@ -512,6 +516,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   };
 
   const handleStartBatch = async () => {
+    if (!requestedSceneCount) return;
     if (!validProducts.length) {
       return addLog('Sản phẩm chưa có tên hoặc chưa chọn ảnh sẽ bị bỏ qua.', 'warning');
     }
@@ -544,46 +549,39 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   };
 
   const handleDraftBatch = async () => {
-    if (draftingProjectId || !validProducts.length || quickDraft || autoRun?.status === 'running') return;
+    if (!requestedSceneCount || draftingProjectId || !validProducts.length || quickDraft || autoRun?.status === 'running') return;
     const projectId = activeProject.id;
     setDraftingProjectId(projectId);
     setDraftError(undefined);
     try {
-      const sceneCount = Math.min(20, Math.max(1, scriptCfg.sceneCount || 1));
+      const sceneCount = requestedSceneCount;
       const variantCount = Math.min(3, Math.max(1, variantsPerProd || 1));
       const scenes: SceneItem[] = [];
       for (const product of validProducts) {
         for (let variant = 1; variant <= variantCount; variant++) {
-          const label = `${product.title}, biến thể ${variant}`;
-          const prompt = [
-            `Viết đúng ${sceneCount} cảnh cho video sản phẩm "${label}", tỷ lệ ${scriptCfg.aspectRatio}.`,
+          const direction = [
             `Mẫu: ${scriptCfg.template}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}.`,
             `Thông tin sản phẩm: ${product.description.slice(0, 1500)}. Ghi chú: ${product.note}.`,
             noPriceMention ? 'Không nhắc giá.' : (product.price ? `Giá đã đọc: ${product.price}.` : 'Không tự thêm giá.'),
             scriptCfg.hasDialogue ? `Viết lời thoại bằng ${scriptCfg.language}, vừa với thời lượng từng cảnh.` : 'Không có lời thoại; dialogue để trống.',
-            scriptCfg.generalIdea, castAnchor,
-            'Chỉ trả JSON với action create_scenes, aspectRatio, scenes gồm visualPrompt, dialogue, durationSec và hasProduct.'
-          ].filter(Boolean).join('\n');
-          const result = await api.ai.generateScript({ prompt, projectId, includeSkills: true, previewInStudio: true });
-          if (!result?.ok || !result.text) throw new Error(`${label}: ${result?.error || 'Không nhận được kịch bản AI.'}`);
-          let payload: unknown;
-          try { payload = JSON.parse(result.text); }
-          catch { throw new Error(`${label}: AI trả về JSON không hợp lệ.`); }
-          const checked = validateCreateScenesPayload(payload, {
-            expectedAspectRatio: scriptCfg.aspectRatio,
+            scriptCfg.generalIdea, castAnchor
+          ];
+          const generated = await generateQuickScriptScenes({
+            count: sceneCount,
+            productTitle: `${product.title}, biến thể ${variant}`,
+            direction,
+            aspectRatio: scriptCfg.aspectRatio,
             hasDialogue: scriptCfg.hasDialogue,
-            validCharacterIds: cast.map((character) => character.id)
+            validCharacterIds: cast.map((character) => character.id),
+            generate: (prompt) => api.ai.generateScript({ prompt, projectId, includeSkills: true, previewInStudio: true })
           });
-          if (!checked.ok || checked.normalizedScenes?.length !== sceneCount) {
-            throw new Error(`${label}: ${checked.errors[0] || `Kịch bản cần đúng ${sceneCount} cảnh.`}`);
-          }
-          scenes.push(...checked.normalizedScenes.map((scene) => ({
+          scenes.push(...generated.map((scene) => ({
             ...scene, id: crypto.randomUUID(), quickProductId: product.id, quickProductTitle: product.title, quickVariantIndex: variant
           })));
         }
       }
       updateProjectById(projectId, (project) => ({
-        ...project, quickScriptDraft: { scenes, aspectRatio: scriptCfg.aspectRatio, hasDialogue: scriptCfg.hasDialogue }
+        ...project, quickScriptDraft: { scenes, sceneCount, aspectRatio: scriptCfg.aspectRatio, hasDialogue: scriptCfg.hasDialogue }
       }));
     } catch (error) {
       setDraftError({ projectId, message: error instanceof Error ? error.message : 'Không lập được kịch bản.' });
@@ -595,9 +593,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const handleApplyQuickDraft = () => {
     if (!quickDraft || autoRun?.status === 'running') return;
     const draftProductIds = new Set(quickDraft.scenes.map((scene) => scene.quickProductId));
-    if (quickDraft.aspectRatio !== scriptCfg.aspectRatio || quickDraft.hasDialogue !== scriptCfg.hasDialogue ||
+    if (!requestedSceneCount || (quickDraft.sceneCount !== undefined && quickDraft.sceneCount !== requestedSceneCount) ||
+        quickDraft.aspectRatio !== scriptCfg.aspectRatio || quickDraft.hasDialogue !== scriptCfg.hasDialogue ||
         [...draftProductIds].some((id) => !products.some((product) => product.id === id && product.selectedImages.length))) {
-      setDraftError({ projectId: activeProject.id, message: 'Tỷ lệ, lời thoại hoặc ảnh sản phẩm đã thay đổi. Hãy bỏ đề xuất và lập lại.' });
+      setDraftError({ projectId: activeProject.id, message: 'Số cảnh, tỷ lệ, lời thoại hoặc ảnh sản phẩm đã thay đổi. Hãy bỏ đề xuất và lập lại.' });
       return;
     }
     const affected = new Set(quickDraft.scenes.map((scene) => JSON.stringify([scene.quickProductId, scene.quickVariantIndex])));
@@ -829,11 +828,21 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
 
         <div className="grid-2" style={{ marginBottom: 8 }}>
           <div>
-            <label className="label">SỐ CẢNH / VIDEO</label>
-            <select className="select" value={scriptCfg.sceneCount} onChange={(e) => setScriptCfg((s) => ({ ...s, sceneCount: Number(e.target.value) }))}>
-              <option value={3}>3 cảnh (~30s)</option>
-              <option value={6}>6 cảnh (~60s)</option>
-            </select>
+            <label className="label" htmlFor="quick-scene-count">SỐ CẢNH / VIDEO</label>
+            <input id="quick-scene-count" className="input" inputMode="numeric" value={sceneCountText}
+              aria-invalid={requestedSceneCount === undefined} aria-describedby="quick-scene-count-help"
+              onChange={(event) => {
+                const text = event.target.value;
+                const count = parseQuickSceneCount(text);
+                if (count === undefined) setSceneCountDraft({ projectId: activeProject.id, text });
+                else {
+                  setSceneCountDraft(undefined);
+                  setScriptCfg((config) => ({ ...config, sceneCount: count }));
+                }
+              }} />
+            <small id="quick-scene-count-help" className="muted">
+              {requestedSceneCount ? `~${(requestedSceneCount * 10).toLocaleString('vi-VN')} giây khi lập kịch bản nhiều cảnh` : 'Nhập số nguyên từ 1 trở lên.'}
+            </small>
           </div>
           <div>
             <label className="label">TỶ LỆ</label>
@@ -1118,7 +1127,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             </div>
           ))}
 
-          <button className="btn btn-yellow" type="button" disabled={Boolean(draftingProjectId) || !validProducts.length || Boolean(quickDraft) || autoRun?.status === 'running'} onClick={handleDraftBatch}>
+          <button className="btn btn-yellow" type="button" disabled={!requestedSceneCount || Boolean(draftingProjectId) || !validProducts.length || Boolean(quickDraft) || autoRun?.status === 'running'} onClick={handleDraftBatch}>
             {draftingProjectId === activeProject.id ? 'Đang lập kịch bản…' : 'Lập kịch bản nhiều cảnh cho lô'}
           </button>
           {draftError?.projectId === activeProject.id && <p role="alert">{draftError.message}</p>}
@@ -1132,7 +1141,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             <button className="btn" type="button" onClick={() => updateProjectById(activeProject.id, (project) => ({ ...project, quickScriptDraft: undefined }))}>Bỏ đề xuất</button>
           </section>}
           {autoRun?.sceneIds && <p role="status">{studioAutoStatus(activeProject, autoRun)}</p>}
-          <button className="btn" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px' }} disabled={submitting || autoRun?.status === 'running'} onClick={handleStartBatch}>
+          <button className="btn" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px' }} disabled={!requestedSceneCount || submitting || autoRun?.status === 'running'} onClick={handleStartBatch}>
             <Play size={15} /> 3. TẠO {validProducts.length * variantsPerProd} VIDEO CHO {validProducts.length} SẢN PHẨM · 1 CLIP / VIDEO
           </button>
         </div>

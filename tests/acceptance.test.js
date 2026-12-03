@@ -5459,3 +5459,37 @@ test('Dismissing an unassigned clip removes its saved entry without touching med
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Quick script honors a custom count above 20 by requesting exact sequential parts', async () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/quickScriptScenes.ts', 'quickScriptScenes');
+  try {
+    const { generateQuickScriptScenes, parseQuickSceneCount } = require(outFile);
+    for (const invalid of ['', '0', '2.5', '-3', '1e4', '9007199254740992']) assert.equal(parseQuickSceneCount(invalid), undefined);
+    const desired = parseQuickSceneCount('25');
+    assert.equal(desired, 25);
+    const prompts = [];
+    const answer = (count, suffix) => ({ ok: true, text: JSON.stringify({
+      action: 'create_scenes', aspectRatio: '9:16',
+      scenes: Array.from({ length: count }, (_, index) => ({ visualPrompt: suffix + ' ' + (index + 1) }))
+    }) });
+    const options = {
+      count: desired, productTitle: 'Áo len', direction: ['Dùng ảnh áo mẫu.'], aspectRatio: '9:16',
+      hasDialogue: false, validCharacterIds: [],
+      generate: async (prompt) => {
+        prompts.push(prompt);
+        return prompts.length === 1 ? answer(20, 'Phần đầu') : answer(5, 'Phần cuối');
+      }
+    };
+    const scenes = await generateQuickScriptScenes(options);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[0], /Viết đúng 20 cảnh/);
+    assert.match(prompts[1], /Viết đúng 5 cảnh/);
+    assert.match(prompts[1], /Nối tiếp cảnh trước: Phần đầu 20/);
+    assert.deepEqual(scenes.map((scene) => scene.index), Array.from({ length: 25 }, (_, index) => index + 1));
+    await assert.rejects(generateQuickScriptScenes({
+      ...options, generate: async () => answer(20, 'Thiếu'),
+    }), /cảnh 21–25.*cần đúng 5 cảnh/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
