@@ -4608,7 +4608,7 @@ test('CIT readiness distinguishes ready, loading, and HTTP errors', async () => 
     const tts = new TtsModule();
     tts.init({
       resolve(name) {
-        if (name === 'store') return { get: () => endpoint };
+        if (name === 'store') return { get: (key) => key === 'tts.cit.endpoint' ? endpoint : undefined };
         if (name === 'secretStore') return { getSecret: () => 'test-secret' };
         return {};
       },
@@ -5231,6 +5231,51 @@ test('Shop login uses the correct site, hides only after confirmation, and leave
   } finally {
     shop?.stopLoginWatch();
     Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('VieNeu missing on localhost uses the same Vietnamese preset through ready local CIT', async () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/tts/TtsModule.ts', 'ttsLocalVoiceFallback');
+  const realFetch = global.fetch;
+  try {
+    const { TtsModule } = require(outFile);
+    let citReady = true;
+    global.fetch = async (input) => {
+      if (new URL(input).port === '8001') return { ok: true, json: async () => ({ status: citReady ? 'ok' : 'loading' }) };
+      throw new TypeError('fetch failed');
+    };
+    const calls = [];
+    const module = new TtsModule([
+      { id: 'vieneu', label: 'VieNeu', synthesize: async () => ({ ok: false, connectionFailed: true, error: 'fetch failed' }) },
+      { id: 'cit', label: 'CIT', synthesize: async (req) => {
+        calls.push(req);
+        return { ok: true, provider: 'cit', fileName: 'sample.wav' };
+      } }
+    ]);
+    module.init({
+      resolve(name) {
+        return name === 'ffmpegModule' ? { workDir: tmpDir } : name === 'store' ? { get: () => undefined } :
+          { getSecret: () => undefined };
+      },
+      register() {}
+    });
+    const request = { provider: 'vieneu', text: 'Xin chào.', voiceId: 'Trúc Ly', speed: 0.85 };
+    assert.equal((await module.getStatus()).vieneu.ready, false);
+    const result = await module.synthesize(request);
+    assert.equal(result.provider, 'cit');
+    assert.equal(result.mediaUrl, 'nexus-media://work/sample.wav');
+    assert.match(result.note, /Trúc Ly.*CIT/);
+    assert.deepEqual(calls.map(({ voiceId, text, speed, language, endpoint }) => ({ voiceId, text, speed, language, endpoint })),
+      [{ voiceId: 'Trúc Ly', text: 'Xin chào.', speed: 0.85, language: 'vi', endpoint: 'http://127.0.0.1:8001/api/tts/generate' }]);
+    for (const patch of [{ voiceId: 'Custom' }, { language: 'en' }, { endpoint: 'https://tts.example.test/tts' }]) {
+      assert.equal((await module.synthesize({ ...request, ...patch })).ok, false);
+    }
+    citReady = false;
+    assert.match((await module.synthesize(request)).error, /CIT chưa sẵn sàng/);
+    assert.equal(calls.length, 1);
+  } finally {
+    global.fetch = realFetch;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

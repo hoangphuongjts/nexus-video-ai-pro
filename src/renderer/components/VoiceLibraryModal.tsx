@@ -316,7 +316,7 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
           setErrorMsg(`Lỗi thử giọng "${v.name}": Không nhận được dữ liệu âm thanh phát lại.`);
         } else {
           setPreviewUrl(audioSrc);
-          setPreviewStatus(`Đang phát: ${v.name}`);
+          setPreviewStatus(res.note ? `Đang phát: ${v.name}. ${res.note}` : `Đang phát: ${v.name}`);
         }
       }
     } catch (err: any) {
@@ -394,14 +394,14 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
           />
           {Object.keys(ttsStatusMap).length > 0 && (
             <span style={{ fontSize: 11, color: 'var(--muted)' }}>
-              {Object.entries(ttsStatusMap).map(([k, v]) => k === 'cit'
+              {Object.entries(ttsStatusMap).map(([k, v]) => k === 'cit' || k === 'vieneu'
                 ? v.detail : `${k}: ${v.configured ? '✓' : 'Thiếu cấu hình'}`).join(' • ')}
             </span>
           )}
         </div>
 
         <button className="btn" disabled={checkingTts} onClick={() => void refreshTtsStatus()}>
-          {checkingTts ? 'Đang kiểm tra CIT...' : 'Kiểm tra kết nối CIT'}
+          {checkingTts ? 'Đang kiểm tra…' : 'Kiểm tra kết nối giọng'}
         </button>
 
         {previewStatus && (

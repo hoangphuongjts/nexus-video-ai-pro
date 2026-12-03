@@ -32,6 +32,7 @@ export interface TtsResult {
   mediaUrl?: string;
   dataUrl?: string;
   error?: string;
+  connectionFailed?: boolean;
   /** Ghi chú khi đã tự đổi giọng (vd đã thử lại bằng preset Việt vì Kokoro lỗi). */
   note?: string;
 }
@@ -129,6 +130,11 @@ export class TtsModule implements AppModule {
     const elKey = this.secrets?.getSecret('tts.elevenlabs.apiKey') || '';
     const citEndpoint = this.getCitEndpoint();
     const vieneuEndpoint = (this.store?.get('tts.vieneu.endpoint') as string) || VIENEU_DEFAULT_ENDPOINT;
+    const [vieNeu] = voiceServerDefs(vieneuEndpoint, citEndpoint, process.platform);
+    const [[vieNeuStatus], citStatus] = await Promise.all([
+      probeVoiceServers(fetch, [vieNeu], 900),
+      this.checkCit(citEndpoint)
+    ]);
     return {
       windows: {
         configured: process.platform === 'win32',
@@ -140,9 +146,12 @@ export class TtsModule implements AppModule {
       },
       vieneu: {
         configured: Boolean(vieneuEndpoint),
-        detail: `Endpoint: ${vieneuEndpoint}`
+        ready: vieNeuStatus.running,
+        detail: vieNeuStatus.running ? 'VieNeu đã kết nối.' : citStatus.ready
+          ? 'VieNeu chưa mở. Giọng Việt có cùng preset sẽ dùng CIT.'
+          : 'Chưa kết nối được VieNeu. Mở VieNeu hoặc CIT rồi kiểm tra lại.'
       },
-      cit: await this.checkCit(citEndpoint)
+      cit: citStatus
     };
   }
 
@@ -174,6 +183,21 @@ export class TtsModule implements AppModule {
     }
     const baseName = path.basename(req.fileName || `tts-${Date.now()}`, path.extname(req.fileName || ''));
     const result = await provider.synthesize({ ...req, apiKey, endpoint, fileName: baseName }, this.ffmpeg.workDir);
+    if (providerId === 'vieneu' && result.connectionFailed &&
+        (!endpoint || endpoint === VIENEU_DEFAULT_ENDPOINT) &&
+        (!req.language || req.language === 'vi') && isOfflinePresetName(req.voiceId || '') &&
+        this.getCitEndpoint() === CIT_DEFAULT_ENDPOINT && this.providers.has('cit')) {
+      const citStatus = await this.checkCit(CIT_DEFAULT_ENDPOINT);
+      if (citStatus.ready) {
+        const fallback = await this.synthesize({ ...req, provider: 'cit', apiKey: undefined, endpoint: CIT_DEFAULT_ENDPOINT, language: 'vi' });
+        if (fallback.ok) {
+          fallback.note = `VieNeu chưa mở. Đang dùng cùng preset ${req.voiceId} qua CIT Voice Studio.`;
+          return fallback;
+        }
+        return { ...fallback, error: `VieNeu chưa mở. CIT chưa đọc được preset ${req.voiceId}: ${fallback.error || 'lỗi tạo âm thanh'}` };
+      }
+      return { ...result, error: 'VieNeu chưa kết nối và CIT chưa sẵn sàng. Mở VieNeu hoặc CIT Voice Studio rồi thử lại.' };
+    }
     if (result.ok && result.fileName && !result.mediaUrl) {
       result.mediaUrl = `nexus-media://work/${encodeURIComponent(result.fileName)}`;
     }

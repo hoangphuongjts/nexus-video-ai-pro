@@ -12,6 +12,7 @@ async function callHttpTts(
   req: TtsRequest,
   workDir: string
 ): Promise<TtsResult> {
+  let awaitingResponse = true;
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (req.apiKey) headers.Authorization = `Bearer ${req.apiKey}`;
@@ -32,6 +33,7 @@ async function callHttpTts(
       })
     });
 
+    awaitingResponse = false;
     if (!res.ok) {
       const errText = await res.text();
       return { ok: false, error: `${providerLabel} lỗi (${res.status}): ${errText.slice(0, 200)}` };
@@ -78,7 +80,11 @@ async function callHttpTts(
     if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
       return { ok: false, error: `${providerLabel} (${url}) phản hồi quá thời gian chờ (${HTTP_TTS_TIMEOUT_MS / 1000}s)` };
     }
-    return { ok: false, error: `Không kết nối được ${providerLabel} (${url}): ${err.message}` };
+    return {
+      ok: false, connectionFailed: awaitingResponse && err instanceof TypeError,
+      error: awaitingResponse ? `Không kết nối được ${providerLabel} (${url}): ${err.message}`
+        : `Không xử lý được âm thanh từ ${providerLabel}: ${err.message}`
+    };
   }
 }
 
