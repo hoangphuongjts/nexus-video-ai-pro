@@ -174,6 +174,10 @@ type MuseQueueSnapshot = { waitingJobs?: MuseQueueWait[] };
 
 export interface QuickJob {
   id: string;
+  portraitCharacterId?: string;
+  portraitAngle?: string;
+  portraitImageUrl?: string;
+  portraitReviewed?: boolean;
   runId?: string;
   sceneId?: string;
   kind?: 'image' | 'video';

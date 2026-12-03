@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Upload, Plus, Trash2, Lock, Unlock, Sparkles, Copy } from 'lucide-react';
-import { useApp, type CharacterRef } from '../core/AppContext';
-import { resolveCastIds } from '../../shared/projectState';
+import { useApp, type CharacterRef, type QuickJob } from '../core/AppContext';
+import { markUnacknowledgedQuickJobs, resolveCastIds } from '../../shared/projectState';
 import { VOICE_NAME_TO_PRESET, unmappedVoiceReason } from '../../shared/voiceNameMap';
 import VoiceLibraryModal from './VoiceLibraryModal';
 
+const PORTRAIT_ANGLES = ['Chính diện', 'Nghiêng 3/4 trái', 'Nghiêng 3/4 phải', 'Nghiêng hẳn', 'Toàn thân'];
 const CHARACTER_MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuyên gia, điềm tĩnh'];
 const UNMAPPED_REGIONAL_VOICES = [
   'Bé gái Hà Nội',
@@ -81,6 +82,8 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
   const [draftChar, setDraftChar] = useState<CharacterRef | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
   const [pickingVoice, setPickingVoice] = useState(false);
+  const [portraitError, setPortraitError] = useState('');
+  const submittingPortrait = useRef(false);
   // Bản nháp sửa nhân vật: sửa trong form chỉ đổi bản nháp, chỉ khi bấm
   // "Lưu nhân vật" (hoặc "Xong") mới ghi vào thư viện — giống form Vanzo.
   // Trước đây mọi ô nhập gọi updateChar → setCharacters ngay, không có nút
@@ -98,7 +101,93 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
     setEditDraft(current || null);
   }, [editingId, current]);
 
+  useEffect(() => {
+    setPortraitError('');
+  }, [current?.id]);
+
   if (!open) return null;
+
+  const muse = (window as any).api;
+  const portraitJobs = projects.flatMap((project) => project.quickJobs
+    .filter((job) => job.portraitCharacterId === shown?.id && !job.portraitReviewed)
+    .map((job) => ({ projectId: project.id, job })));
+  const activePortraitJobs = portraitJobs.filter(({ job }) => job.portraitImageUrl ||
+    ['queued', 'running', 'interrupted'].includes(job.status));
+  const portrait = activePortraitJobs.find(({ job }) => job.portraitImageUrl) || activePortraitJobs[0];
+  const failedPortrait = [...portraitJobs].reverse().find(({ job }) => job.status === 'failed')?.job;
+  const canAddFace = (shown?.faceImages || []).length < 5;
+
+  const handleGeneratePortrait = async () => {
+    if (!shown || !canAddFace || portrait || submittingPortrait.current) return;
+    const projectId = activeProject.id;
+    const faceCount = (shown.faceImages || []).length;
+    const jobs: QuickJob[] = PORTRAIT_ANGLES.slice(faceCount).map((angle) => ({
+      id: crypto.randomUUID(), portraitCharacterId: shown.id, portraitAngle: angle, kind: 'image',
+      productId: '', title: 'Chân dung ' + shown.name + ' · ' + angle,
+      status: 'queued', progress: 0, eta: '', stepText: 'Chờ tài khoản Muse',
+      prompt: [
+        'Tạo một ảnh tham chiếu duy nhất. Chỉ trả ảnh, không chèn chữ hay ghép nhiều khung.',
+        angle === 'Toàn thân' ? 'Chụp từ đầu đến chân, mặt nhìn rõ.' : 'Chụp chân dung góc ' + angle.toLowerCase() + ', mặt nhìn rõ.',
+        'Nền đơn giản, ánh sáng đều. Giữ nguyên mặt, tóc và trang phục theo ảnh tham chiếu nếu có.',
+        [shown.name, shown.gender, shown.age + ' tuổi', shown.mood, shown.appearance, shown.faceDescription].filter(Boolean).join('. '),
+        'FACE-LOCK seed:' + shown.seed
+      ].join('\n')
+    }));
+    submittingPortrait.current = true;
+    setPortraitError('');
+    updateProjectById(projectId, (project) => ({
+      ...project,
+      quickJobs: [...project.quickJobs.map((job) => job.portraitCharacterId === shown.id && job.status === 'failed'
+        ? { ...job, portraitReviewed: true } : job), ...jobs]
+    }));
+    let acknowledged: string[] = [];
+    try {
+      const result = await muse?.museEnqueueBatch?.(jobs.map((job) => ({
+        jobId: job.id, projectId, kind: job.kind, title: job.title, prompt: job.prompt, aspectRatio: '9:16',
+        preferredAccountId: activeProject.scriptCfg.preferredAccountId || 'auto', lockedCharacters: [shown]
+      })));
+      if (result?.ok) {
+        acknowledged = result.acknowledgedJobIds ?? (result.queuedCount === jobs.length ? jobs.map(({ id }) => id) : []);
+      }
+      if (jobs.some(({ id }) => !acknowledged.includes(id))) {
+        throw new Error('Muse chỉ xác nhận ' + acknowledged.length + '/' + jobs.length + ' ảnh. Có thể thử lại phần còn thiếu.');
+      }
+    } catch (error) {
+      updateProjectById(projectId, (project) => ({
+        ...project, quickJobs: markUnacknowledgedQuickJobs(project.quickJobs, jobs, acknowledged)
+      }));
+      setPortraitError(error instanceof Error ? error.message : 'Không xếp được việc tạo chân dung.');
+    } finally {
+      submittingPortrait.current = false;
+    }
+  };
+
+  const reviewPortrait = (accept: boolean) => {
+    if (!portrait || !shown || (accept && (!canAddFace || !portrait.job.portraitImageUrl))) return;
+    if (accept && portrait.job.portraitImageUrl) {
+      const faceImages = [...new Set([...(shown.faceImages || []), portrait.job.portraitImageUrl])];
+      const next = { ...shown, faceLocked: true, faceImages };
+      setCharacters(characters.map((item) => item.id === next.id ? next : item));
+      setEditDraft(next);
+    }
+    updateProjectById(portrait.projectId, (project) => ({
+      ...project, quickJobs: project.quickJobs.map((job) => job.id === portrait.job.id
+        ? { ...job, portraitImageUrl: undefined, portraitReviewed: true } : job)
+    }));
+  };
+
+  const importPortrait = async () => {
+    if (!portrait?.job.runId) return;
+    try {
+      const { job, projectId } = portrait;
+      const result = job.status === 'interrupted'
+        ? await muse?.museImportInterruptedResult?.(projectId, job.id, job.runId)
+        : await muse?.museImportResult?.(job.id, job.runId);
+      if (!result?.ok && !result?.canceled) setPortraitError(result?.error || 'Không nạp được ảnh chân dung.');
+    } catch {
+      setPortraitError('Không nạp được ảnh chân dung.');
+    }
+  };
 
   const patchDraft = (patch: Partial<CharacterRef>) => {
     const base = editDraft ?? current;
@@ -318,6 +407,38 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                 <button className={`btn ${shown.faceLocked ? 'btn-warning' : ''}`} onClick={() => patchDraft({ faceLocked: !shown.faceLocked })}>
                   {shown.faceLocked ? <Lock size={13} /> : <Unlock size={13} />} Khóa khuôn mặt xuyên suốt
                 </button>
+              </div>
+              <div className="card" style={{ padding: 8, marginBottom: 10 }}>
+                <label className="label">BỘ ẢNH THAM CHIẾU ({(shown.faceImages || []).length}/5)</label>
+                <button type="button" className="btn btn-yellow" disabled={!canAddFace || Boolean(portrait)}
+                  onClick={() => void handleGeneratePortrait()}><Sparkles size={13} />
+                  {(shown.faceImages || []).length === 0 ? 'Tạo bộ 5 ảnh bằng Muse' : 'Tạo các ảnh còn thiếu bằng Muse'}
+                </button>
+                <small style={{ display: 'block', marginTop: 6 }}>{PORTRAIT_ANGLES.join(' · ')}</small>
+                {!canAddFace && <small>Đã đủ 5 ảnh tham chiếu. Gỡ một ảnh nếu muốn thay.</small>}
+                {activePortraitJobs.length > 0 && <ul style={{ paddingLeft: 18 }}>
+                  {activePortraitJobs.map(({ job }) => <li key={job.id}>{job.portraitAngle} · {job.stepText}</li>)}
+                </ul>}
+                {portrait && <p role="status">{portrait.job.portraitAngle} · {portrait.job.stepText}</p>}
+                {portrait?.job.portraitImageUrl ? (
+                  <>
+                    <img src={portrait.job.portraitImageUrl} alt="Chân dung Muse chờ duyệt"
+                      style={{ maxWidth: '100%', maxHeight: 250, objectFit: 'contain' }} />
+                    <div className="row" style={{ gap: 6 }}>
+                      <button type="button" className="btn btn-yellow" disabled={!canAddFace} onClick={() => reviewPortrait(true)}>Dùng ảnh này</button>
+                      <button type="button" className="btn" onClick={() => reviewPortrait(false)}>Bỏ ảnh</button>
+                    </div>
+                  </>
+                ) : portrait && (
+                  <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                    {portrait.job.runId && portrait.job.status !== 'queued' &&
+                      <button type="button" className="btn" onClick={() => void importPortrait()}>Nạp ảnh kết quả Muse</button>}
+                    {portrait.job.status === 'interrupted' ?
+                      <button type="button" className="btn" onClick={() => reviewPortrait(false)}>Bỏ lần chạy</button> :
+                      <button type="button" className="btn" onClick={() => void muse?.museCancelJob?.(portrait.job.id)}>Hủy việc</button>}
+                  </div>
+                )}
+                {(portraitError || failedPortrait) && <p role="alert">{portraitError || failedPortrait?.error || failedPortrait?.stepText}</p>}
               </div>
               {(shown.faceImages || []).length === 0 && (
                 <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 10, padding: 8, border: '1px dashed var(--border)', borderRadius: 6 }}>

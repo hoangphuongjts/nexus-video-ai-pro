@@ -5279,3 +5279,34 @@ test('VieNeu missing on localhost uses the same Vietnamese preset through ready 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Muse portrait stages only the matching project, character job and run', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/shared/projectState.ts', 'portraitCapture');
+  try {
+    const { applyCapturedImageToProjects } = require(outFile);
+    const base = { id: 'project-a', scenes: [], quickJobs: [
+      { id: 'job-a', kind: 'image', portraitCharacterId: 'character-a', runId: 'new-run', status: 'running' },
+      { id: 'scene-job', kind: 'image', sceneId: 'scene-a', runId: 'scene-run', status: 'running' },
+      { id: 'canceled-job', kind: 'image', portraitCharacterId: 'character-b', runId: 'canceled-run', status: 'canceled' }
+    ] };
+    const other = { id: 'project-b', scenes: [], quickJobs: [] };
+    const capture = { projectId: base.id, jobId: 'job-a', runId: 'new-run', imageUrl: 'nexus-media://media/portrait.png' };
+    const apply = (event, project = base) => applyCapturedImageToProjects([project, other], other.id, event).nextProjects;
+    for (const bad of [
+      { ...capture, runId: 'old-run' },
+      { ...capture, runId: undefined },
+      { ...capture, projectId: other.id },
+      { ...capture, jobId: 'scene-job', runId: 'scene-run' },
+      { ...capture, jobId: 'canceled-job', runId: 'canceled-run' }
+    ]) assert.deepEqual(apply(bad), [base, other]);
+    const [updated, untouched] = apply(capture);
+    assert.strictEqual(untouched, other);
+    assert.strictEqual(updated.scenes, base.scenes);
+    assert.equal(updated.quickJobs[0].portraitImageUrl, capture.imageUrl);
+    assert.equal(updated.quickJobs[0].portraitCharacterId, 'character-a');
+    assert.strictEqual(updated.quickJobs[1], base.quickJobs[1]);
+    assert.deepEqual(apply({ ...capture, imageUrl: 'second.png' }, updated), [updated, other]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

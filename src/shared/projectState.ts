@@ -13,6 +13,8 @@ export interface CapturedClipPayload {
 }
 
 export interface CapturedImagePayload {
+  jobId?: string;
+  runId?: string;
   projectId?: string;
   sceneId?: string;
   laneId?: string;
@@ -180,6 +182,21 @@ export function applyCapturedImageToProjects<T extends ProjectRecordLike>(
   img: CapturedImagePayload
 ): { nextProjects: T[]; targetProjectId: string } {
   const targetProjectId = img.projectId || fallbackActiveProjectId;
+  if (!img.sceneId) {
+    if (!img.projectId || !img.jobId || !img.runId || !img.imageUrl) return { nextProjects: projects, targetProjectId };
+    const nextProjects = projects.map((project) => {
+      if (project.id !== img.projectId) return project;
+      const jobs = project.quickJobs || [];
+      const index = jobs.findIndex((job: {
+        id: string; runId?: string; portraitCharacterId?: string; status: string; portraitImageUrl?: string; portraitReviewed?: boolean;
+      }) => job.id === img.jobId && job.runId === img.runId && job.portraitCharacterId &&
+        ['running', 'interrupted'].includes(job.status) && !job.portraitImageUrl && !job.portraitReviewed);
+      if (index < 0) return project;
+      return { ...project, updatedAt: new Date().toISOString(), quickJobs: jobs.map((job: object, i: number) =>
+        i === index ? { ...job, portraitImageUrl: img.imageUrl } : job) };
+    });
+    return { nextProjects, targetProjectId };
+  }
   const nextProjects = updateProjectInList(projects, targetProjectId, (p) => ({
     ...p,
     ...(img.sceneId && img.mediaId ? { capturedImageMediaIds: Array.from(new Set([...(p.capturedImageMediaIds || []), img.mediaId])) } : {}),

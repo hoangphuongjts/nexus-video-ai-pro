@@ -118,7 +118,7 @@ interface PendingMuseImage {
 interface SavedMuseProject {
   id: string;
   scenes?: { id: string }[];
-  quickJobs?: { id: string; runId?: string; status: string; kind?: 'image' | 'video'; sceneId?: string }[];
+  quickJobs?: { id: string; runId?: string; status: string; kind?: 'image' | 'video'; sceneId?: string; portraitCharacterId?: string }[];
 }
 
 interface LaneState {
@@ -241,7 +241,7 @@ export class MuseLaneModule implements AppModule {
         if (!project?.id || !Array.isArray(project.quickJobs)) continue;
         for (const job of project.quickJobs) {
           if (!job?.id || !job.runId || queued.has(job.id) || !['interrupted', 'running', 'queued'].includes(job.status)) continue;
-          if (job.kind === 'image' && !job.sceneId) continue;
+          if (job.kind === 'image' && !job.sceneId && !job.portraitCharacterId) continue;
           const kind = job.kind || 'video';
           this.interruptedRuns.set(job.runId, {
             projectId: project.id, jobId: job.id, runId: job.runId, sceneId: job.sceneId, kind
