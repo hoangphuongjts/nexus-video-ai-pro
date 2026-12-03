@@ -5129,3 +5129,49 @@ test('Muse submission claim is scoped to its lane and can only be granted once',
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Muse video hides the dedicated login window after session verification and keeps manual viewing open', async () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'museVideoLoginWatch');
+  Module._load = function (request, ...args) {
+    return request === 'electron' ? {} : originalLoad.call(this, request, ...args);
+  };
+  let muse;
+  try {
+    const { MuseLaneModule } = require(outFile);
+    muse = new MuseLaneModule();
+    let visible = false;
+    const win = {
+      isDestroyed: () => false, isVisible: () => visible, focus() {},
+      show() { visible = true; },
+      hide() { visible = false; }
+    };
+    muse.lanes.set('lane-1', { win, slots: new Set() });
+    const updates = [];
+    muse.updateAccount = (id, patch) => updates.push([id, patch.status]);
+    let status = 'need_login';
+    muse.probeAccountWindow = async () => ({ status });
+    await muse.show('lane-1', true, true);
+    assert.equal(visible, true);
+    status = 'ready';
+    const deadline = Date.now() + 3000;
+    while (visible && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(visible, false);
+    assert.deepEqual(updates, [['lane-1', 'ready']]);
+    assert.equal(muse.loginWatches.size, 0);
+
+    let release;
+    muse.probeAccountWindow = () => new Promise((resolve) => { release = resolve; });
+    await muse.show('lane-1', true, true);
+    await muse.show('lane-1', true);
+    release({ status: 'ready' });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(visible, true, 'Kết quả kiểm tra cũ không được ẩn cửa sổ Mở phiên');
+    assert.equal(updates.length, 1);
+  } finally {
+    muse?.stopLoginWatch('lane-1');
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

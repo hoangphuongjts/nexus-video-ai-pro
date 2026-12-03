@@ -136,6 +136,7 @@ export class MuseLaneModule implements AppModule {
   private store?: ConfigStore;
   private bus!: EventBus;
   private lanes = new Map<string, LaneState>();
+  private loginWatches = new Map<string, { timer?: ReturnType<typeof setTimeout> }>();
   private openingLanes = new Map<string, { controller: AbortController; result: Promise<{ ok: boolean; laneId: string; created?: boolean; canceled?: boolean }> }>();
   private accounts: MuseAccountProfile[] = [
     { id: 'lane-1', name: 'Tài khoản 1', partition: 'persist:muse-lane-lane-1', enabled: true, maxConcurrent: 1, status: 'unchecked', todayCount: 0 },
@@ -254,7 +255,8 @@ export class MuseLaneModule implements AppModule {
   registerIpc(ipcMain: IpcMain): void {
     ipcMain.handle('muse:ensure', (_e, laneId: string) => this.ensure(laneId));
     ipcMain.handle('muse:prepare', (_e, laneId: string) => this.prepare(laneId));
-    ipcMain.handle('muse:show', (_e, laneId: string, visible: boolean) => this.show(laneId, visible));
+    ipcMain.handle('muse:show', (_e, laneId: string, visible: boolean, hideAfterLogin?: boolean) =>
+      this.show(laneId, visible, hideAfterLogin === true));
     ipcMain.on('muse:send', (_e, laneId: string, payload: any) => this.send(laneId, payload));
     ipcMain.handle('muse:closeSlot', (_e, laneId: string, slotId: string) => this.closeSlot(laneId, slotId));
     ipcMain.handle('muse:closeLane', (_e, laneId: string) => this.closeLane(laneId));
@@ -1712,7 +1714,13 @@ export class MuseLaneModule implements AppModule {
     );
     this.attachWindowDiagnostics(laneId, win);
     win.on('show', () => this.emitToRenderer('muse:visibility', { laneId, visible: true }));
-    win.on('hide', () => this.emitToRenderer('muse:visibility', { laneId, visible: false }));
+    win.on('hide', () => {
+      this.stopLoginWatch(laneId);
+      this.emitToRenderer('muse:visibility', { laneId, visible: false });
+    });
+    win.on('closed', () => {
+      if (this.lanes.get(laneId)?.win === win) this.stopLoginWatch(laneId);
+    });
     win.on('close', (e) => {
       e.preventDefault();
       win.hide();
@@ -1860,13 +1868,48 @@ export class MuseLaneModule implements AppModule {
     return { ok: true, laneId };
   }
 
-  async show(laneId = 'lane-1', visible = true) {
+  private stopLoginWatch(laneId: string) {
+    const watch = this.loginWatches.get(laneId);
+    if (watch?.timer) clearTimeout(watch.timer);
+    this.loginWatches.delete(laneId);
+  }
+
+  private watchLogin(laneId: string, win: BrowserWindow) {
+    const watch: { timer?: ReturnType<typeof setTimeout> } = {};
+    this.loginWatches.set(laneId, watch);
+    const deadline = Date.now() + 10 * 60_000;
+    const isWatching = () => this.loginWatches.get(laneId) === watch &&
+      this.lanes.get(laneId)?.win === win && !win.isDestroyed() && win.isVisible();
+    const check = async () => {
+      if (!isWatching()) return;
+      const result = await this.probeAccountWindow(win).catch(() => undefined);
+      if (!isWatching()) return;
+      if (result?.status === 'ready') {
+        this.stopLoginWatch(laneId);
+        win.hide();
+        const account = this.accounts.find((item) => item.id === this.accountForWorker(laneId));
+        if (account?.enabled && !['quota', 'paused', 'busy'].includes(account.status)) {
+          this.updateAccount(account.id, { status: 'ready', lastError: '' });
+        }
+      } else if (Date.now() < deadline) {
+        watch.timer = setTimeout(() => void check(), 1000);
+        watch.timer.unref?.();
+      } else {
+        this.stopLoginWatch(laneId);
+      }
+    };
+    void check();
+  }
+
+  async show(laneId = 'lane-1', visible = true, hideAfterLogin = false) {
     if (!(await this.ensure(laneId)).ok) return { ok: false, laneId };
     const lane = this.lanes.get(laneId);
     if (!lane || lane.win.isDestroyed()) return { ok: false };
+    this.stopLoginWatch(laneId);
     if (visible) {
       lane.win.show();
       lane.win.focus();
+      if (hideAfterLogin) this.watchLogin(laneId, lane.win);
     } else {
       lane.win.hide();
     }
@@ -1974,6 +2017,7 @@ export class MuseLaneModule implements AppModule {
   }
 
   async kill(laneId: string) {
+    this.stopLoginWatch(laneId);
     const pending = this.openingLanes.get(laneId);
     this.openingLanes.delete(laneId);
     pending?.controller.abort();
@@ -2007,6 +2051,7 @@ export class MuseLaneModule implements AppModule {
   }
 
   dispose(): void {
+    for (const laneId of this.loginWatches.keys()) this.stopLoginWatch(laneId);
     this.accountRecoveryStopped = true;
     if (this.accountRecoveryTimer) clearTimeout(this.accountRecoveryTimer);
     this.accountRecovery.clear();

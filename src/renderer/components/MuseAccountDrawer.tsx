@@ -137,7 +137,8 @@ export default function MuseAccountDrawer() {
 
   const handleOpenSession = async (acc: MuseAccountItem) => {
     try {
-      const result = await api.museShow(acc.id, true);
+      const needsLogin = acc.status === 'need_login' || acc.status === 'unchecked';
+      const result = await api.museShow(acc.id, true, needsLogin);
       if (!result?.ok) throw new Error();
       applyState(await api.museAccounts.getState());
       addLog(`Đã mở phiên trình duyệt riêng cho ${acc.name}`);

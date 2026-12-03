@@ -71,7 +71,7 @@ contextBridge.exposeInMainWorld('api', {
 
   museEnsure: (laneId: string) => ipcRenderer.invoke('muse:ensure', laneId),
   musePrepare: (laneId: string) => ipcRenderer.invoke('muse:prepare', laneId),
-  museShow: (laneId: string, visible: boolean) => ipcRenderer.invoke('muse:show', laneId, visible),
+  museShow: (laneId: string, visible: boolean, hideAfterLogin = false) => ipcRenderer.invoke('muse:show', laneId, visible, hideAfterLogin),
   museSend: (laneId: string, payload: unknown) => ipcRenderer.send('muse:send', laneId, payload),
   museCloseSlot: (laneId: string, slotId: string, hard?: boolean) =>
     ipcRenderer.invoke('muse:closeSlot', laneId, slotId, Boolean(hard)),

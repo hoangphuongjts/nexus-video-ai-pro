@@ -335,12 +335,12 @@ function StepVideoLogin({
         setNotice(ensured.error || 'Không mở được cửa sổ Muse.');
         return;
       }
-      const shown = await api?.museShow?.(acc.id, true);
+      const shown = await api?.museShow?.(acc.id, true, true);
       if (shown && shown.ok === false) {
         setNotice('Không mở được cửa sổ đăng nhập. Thử lại sau.');
         return;
       }
-      setNotice(`Đã mở cửa sổ đăng nhập cho ${acc.name} — đăng nhập xong quay lại đây bấm “Kiểm tra lại”.`);
+      setNotice(`Đã mở cửa sổ đăng nhập cho ${acc.name}. Nexus sẽ tự ẩn cửa sổ khi xác minh phiên.`);
     } catch {
       setNotice('Không mở được cửa sổ đăng nhập. Thử lại sau.');
     } finally {
