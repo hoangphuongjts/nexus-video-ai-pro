@@ -326,6 +326,32 @@ body {
   padding: 22px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
 }
+.character-library-modal {
+  width: 820px;
+  max-height: calc(100vh - 32px);
+  padding-top: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scroll-padding-top: 112px;
+}
+.character-library-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 16px 0 12px;
+  background: inherit;
+}
+.character-library-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+@media (max-width: 720px) {
+  .character-library-fields { grid-template-columns: minmax(0, 1fr); }
+}
 .mode-card {
   border: 1px solid var(--border);
   border-radius: 12px;

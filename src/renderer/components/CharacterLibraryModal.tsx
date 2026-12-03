@@ -297,8 +297,9 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
 
   return (
     <><div className="modal-backdrop" onClick={handleSaveAndClose}>
-      <div className="modal-card" style={{ width: 820 }} onClick={(e) => e.stopPropagation()}>
-        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
+      <div className="modal-card character-library-modal" role="dialog" aria-modal="true" aria-label="Thư viện nhân vật"
+        onClick={(e) => e.stopPropagation()}>
+        <div className="row character-library-header">
           <div style={{ fontSize: 15, fontWeight: 800, color: '#facc15' }}>THƯ VIỆN NHÂN VẬT ({characters.length})</div>
           <input
             className="input"
@@ -309,7 +310,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
           />
           <div className="row">
             <button className="btn btn-ruby" onClick={handleAdd}><Plus size={14} /> Thêm nhân vật</button>
-            <button className="btn" style={{ padding: 4 }} onClick={handleSaveAndClose}><X size={15} /></button>
+            <button className="btn" style={{ padding: 4 }} aria-label="Đóng thư viện nhân vật" onClick={handleSaveAndClose}><X size={15} /></button>
           </div>
         </div>
 
@@ -381,7 +382,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
         </div>
 
         {shown && (
-          <div className="grid-2" style={{ gap: 18 }}>
+          <div className="character-library-fields">
             <div>
               <label className="label">ẢNH KHUÔN MẶT (1–5 ẢNH, GÓC KHÁC NHAU GIÚP GIỮ MẶT TỐT HƠN)</label>
               <div className="row" style={{ marginBottom: 10 }}>
