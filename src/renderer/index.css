@@ -214,6 +214,60 @@ body {
   padding: 0 14px;
   flex-shrink: 0;
 }
+.topbar-tools {
+  position: relative;
+}
+
+.topbar-tools-trigger {
+  gap: 6px;
+  padding: 4px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.topbar-tools-panel {
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  z-index: 25;
+  min-width: 172px;
+  padding: 5px;
+  display: grid;
+  gap: 2px;
+  background: #101426;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 24px #0008;
+}
+
+.topbar-tool-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 0;
+  border-radius: 5px;
+  padding: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.topbar-tool-item span {
+  flex: 1;
+}
+
+.topbar-tool-item:hover,
+.topbar-tool-item:focus-visible,
+.topbar-tool-item[aria-current] {
+  background: #ffffff12;
+}
+
+.topbar-tool-item[aria-current] {
+  color: #facc15;
+}
+
 .proj-tab {
   display: inline-flex;
   align-items: center;

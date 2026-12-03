@@ -13,7 +13,10 @@ import {
   Sparkles,
   Send,
   Bot,
-  BookOpen
+  BookOpen,
+  ChevronDown,
+  LayoutGrid,
+  Check
 } from 'lucide-react';
 import { AppProvider, useApp } from './core/AppContext';
 import { ONBOARDING_STORE_KEY, shouldShowOnboarding } from '../shared/onboarding';
@@ -45,6 +48,28 @@ function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp }: { onOpenWizard:
     saveErrorMsg,
     sysInfo
   } = useApp();
+  const [toolsOpen, setToolsOpen] = React.useState(false);
+  const toolsRef = React.useRef<HTMLDivElement>(null);
+  const toolsTrigger = React.useRef<HTMLButtonElement>(null);
+  const toolItems = [
+    { id: 'autovideo', label: 'AutoVideo', icon: Sparkles, run: () => setActiveTab('autovideo') },
+    { id: 'publisher', label: 'Đăng bài', icon: Send, run: () => setActiveTab('publisher') },
+    { id: 'aihub', label: 'AI & Skills', icon: Bot, run: () => setActiveTab('aihub') },
+    { id: 'agent', label: 'AI Agent', icon: Users, run: () => setActiveTab('agent') },
+    { id: 'update', label: 'Cập nhật', icon: Sparkles, run: onOpenUpdate },
+    { id: 'guide', label: 'Hướng dẫn', icon: BookOpen, run: onOpenWizard }
+  ];
+  const currentTool = toolItems.find((item) => item.id === activeTab);
+
+  React.useEffect(() => {
+    if (!toolsOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !toolsRef.current?.contains(event.target)) setToolsOpen(false);
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [toolsOpen]);
+
   const [museSummary, setMuseSummary] = React.useState({ ready: 2, total: 2, running: 0, conc: '2' });
 
   React.useEffect(() => {
@@ -117,24 +142,55 @@ function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp }: { onOpenWizard:
         >
           {saveStatus === 'error' ? 'Lỗi lưu' : saveStatus === 'saving' ? 'Đang lưu...' : 'Đã lưu'}
         </span>
-        <button className={`btn ${activeTab === 'autovideo' ? 'btn-yellow' : ''}`} style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setActiveTab('autovideo')}>
-          <Sparkles size={13} /> AutoVideo
-        </button>
-        <button className={`btn ${activeTab === 'publisher' ? 'btn-yellow' : ''}`} style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setActiveTab('publisher')}>
-          <Send size={13} /> Đăng bài
-        </button>
-        <button className={`btn ${activeTab === 'aihub' ? 'btn-yellow' : ''}`} style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setActiveTab('aihub')}>
-          <Bot size={13} /> AI & Skills
-        </button>
-        <button className={activeTab === 'agent' ? 'btn btn-ruby' : 'btn'} onClick={() => setActiveTab('agent')}>AI Agent</button>
-
+        <div
+          className="topbar-tools"
+          ref={toolsRef}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setToolsOpen(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && toolsOpen) {
+              event.stopPropagation();
+              setToolsOpen(false);
+              toolsTrigger.current?.focus();
+            }
+          }}
+        >
+          <button
+            type="button"
+            ref={toolsTrigger}
+            className={`btn topbar-tools-trigger ${currentTool ? 'btn-yellow' : ''}`}
+            aria-expanded={toolsOpen}
+            aria-controls="topbar-tools-panel"
+            onClick={() => setToolsOpen((open) => !open)}
+          >
+            <LayoutGrid size={14} />
+            {currentTool?.label || 'Công cụ'}
+            <ChevronDown size={13} aria-hidden="true" />
+          </button>
+          {toolsOpen && (
+            <div id="topbar-tools-panel" className="topbar-tools-panel" role="group" aria-label="Công cụ">
+              {toolItems.map(({ id, label, icon: Icon, run }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className="topbar-tool-item"
+                  aria-current={id === activeTab ? 'page' : undefined}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    toolsTrigger.current?.focus();
+                    run();
+                  }}
+                >
+                  <Icon size={15} aria-hidden="true" />
+                  <span>{label}</span>
+                  {id === activeTab && <Check size={14} aria-hidden="true" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <span style={{ fontSize: 11, color: 'var(--muted)', margin: '0 4px' }}>v{sysInfo?.appVersion || '1.0.0'}</span>
-        <button className="btn" style={{ padding: '4px 7px' }} title="Kiểm tra bản mới" onClick={onOpenUpdate}>
-          <Sparkles size={13} /> Cập nhật
-        </button>
-        <button className="btn" style={{ padding: '4px 7px' }} title="Mở lại hướng dẫn lần đầu" onClick={onOpenWizard}>
-          <BookOpen size={14} /> Hướng dẫn
-        </button>
         <button className="btn" style={{ padding: '4px 7px' }} title="Trợ giúp nhanh & Quy trình" onClick={onOpenQuickHelp}>
           <HelpCircle size={14} />
         </button>
