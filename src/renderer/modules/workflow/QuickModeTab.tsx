@@ -89,9 +89,41 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   // Logs (P1-3): mỗi mục {url, title, error, kind} — kind 'error' (đỏ) hoặc
   // 'warning' (vàng, VD thiếu giá/ảnh nhưng vẫn tạo được sản phẩm).
   const [readErrors, setReadErrors] = useState<Array<{ url: string; title: string; error: string; kind: 'error' | 'warning' }>>([]);
-  // Sản phẩm đang chọn trong mục kiểm tra — nút "Mở trang sản" mở đúng sản
+  // Sản phẩm đang chọn trong mục kiểm tra — nút "Mở trang sàn" mở đúng sản
   // phẩm này thay vì luôn mở sản phẩm đầu tiên (P2-1).
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [shopVisible, setShopVisible] = useState(false);
+  const [shopToggling, setShopToggling] = useState(false);
+  const [shopError, setShopError] = useState('');
+  useEffect(() => {
+    let receivedUpdate = false;
+    let active = true;
+    const unsubscribe = api.onShopVisibility?.(({ visible }: { visible: boolean }) => {
+      receivedUpdate = true;
+      setShopVisible(visible);
+    });
+    void api.shopStatus?.().then(({ visible }: { visible: boolean }) => {
+      if (active && !receivedUpdate) setShopVisible(visible);
+    }).catch(() => {});
+    return () => { active = false; unsubscribe?.(); };
+  }, [api]);
+
+  const toggleShop = async () => {
+    if (shopToggling) return;
+    const selected = products.find((product) => product.id === selectedProductId);
+    const lastUrl = [...products].reverse().find((product) => product.url)?.url;
+    setShopToggling(true);
+    setShopError('');
+    try {
+      const result = shopVisible ? await api.shopShow(false)
+        : await api.shopShow(true, selected?.url || lastUrl);
+      if (typeof result?.visible === 'boolean') setShopVisible(result.visible);
+    } catch {
+      setShopError('Không tải được trang sàn. Anh kiểm tra kết nối rồi thử lại.');
+    } finally {
+      setShopToggling(false);
+    }
+  };
   const submittingProjects = useRef(new Set<string>());
   const [submitting, setSubmitting] = useState(false);
   // Cờ dừng do nút "Dừng đọc link" đặt — vòng lặp đọc kiểm tra sau mỗi link
@@ -737,16 +769,13 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           <button
             className="btn"
             style={{ flex: 1, fontSize: 11.5 }}
-            title="Mở cửa sổ trình duyệt trang sản đang chọn (bấm vào thẻ sản phẩm để chọn; cùng cửa sổ dùng để đăng nhập shop / xác minh captcha)"
-            onClick={() => {
-              const selected = products.find((p) => p.id === selectedProductId);
-              const last = [...products].reverse().find((p) => p.url);
-              api.shopShow(true, selected?.url || last?.url || 'https://shopee.vn/');
-            }}
+            title="Hiện cửa sổ trang sàn theo sản phẩm đang chọn hoặc ẩn cửa sổ đang mở"
+            disabled={shopToggling}
+            onClick={() => void toggleShop()}
           >
-            Mở trang sản
+            {shopVisible ? 'Ẩn trang sàn' : 'Mở trang sàn'}
           </button>
-          <button className="btn" style={{ flex: 1, fontSize: 11.5 }} onClick={() => api.shopShow(false)}>Ẩn trang sản</button>
+          {shopError && <div role="alert" style={{ width: '100%', fontSize: 11.5 }}>{shopError}</div>}
         </div>
 
         <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>CƠ BẢN • NHÂN VẬT</div>

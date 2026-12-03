@@ -5181,7 +5181,9 @@ test('Shop login uses the correct site, hides only after confirmation, and leave
   const originalLoad = Module._load;
   const { outFile, tmpDir } = compileTsToTemp('src/main/modules/scraper/ShopScraperModule.ts', 'shopLogin');
   Module._load = function (request, ...args) {
-    return request === 'electron' ? {} : originalLoad.call(this, request, ...args);
+    return request === 'electron' ? {
+      Menu: { buildFromTemplate: (items) => items, getApplicationMenu: () => null }
+    } : originalLoad.call(this, request, ...args);
   };
   let shop;
   try {
@@ -5190,19 +5192,24 @@ test('Shop login uses the correct site, hides only after confirmation, and leave
     let url = '';
     let visible = false;
     let signedIn = false;
+    let menu = null;
+    let qrReloads = 0;
     let probes = 0;
     const events = [];
     const win = {
-      isVisible: () => visible, isDestroyed: () => false, focus() {},
+      isVisible: () => visible, isDestroyed: () => false, isMinimized: () => false, focus() {},
+      setMenu(value) { menu = value; },
       show() { visible = true; }, hide() { visible = false; },
       async loadURL(target) { url = target; },
       webContents: {
         getURL: () => url,
         isLoadingMainFrame: () => false,
+        reloadIgnoringCache() { qrReloads++; },
         async executeJavaScript() { probes++; return signedIn; }
       }
     };
     shop._ensureWindow = async () => win;
+    shop.win = win;
     shop.emitToRenderer = (channel, payload) => events.push({ channel, ...payload });
     assert.equal((await shop.openLogin('shopee')).ok, true);
     assert.equal(url, 'https://shopee.vn/buyer/login');
@@ -5218,6 +5225,17 @@ test('Shop login uses the correct site, hides only after confirmation, and leave
 
     assert.equal((await shop.openLogin('tiktok')).ok, true);
     assert.equal(url, 'https://www.tiktok.com/login');
+    assert.equal(shop.windowStatus().visible, true);
+    url = 'https://www.tiktok.com/login/qrcode';
+    menu[0].submenu.find(({ label }) => label.includes('Tải lại')).click();
+    assert.equal(qrReloads, 1);
+    assert.equal(url, 'https://www.tiktok.com/login/qrcode');
+    menu[0].submenu.find(({ label }) => label.includes('số điện thoại')).click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(url, 'https://www.tiktok.com/login/phone-or-email');
+    menu[0].submenu.find(({ label }) => label.includes('Tải lại')).click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(url, 'https://www.tiktok.com/login');
     url = 'https://www.tiktok.com.evil.example/';
     assert.equal(await shop.isShopSignedIn(win, 'tiktok'), false);
     url = 'https://www.tiktok.com/';
@@ -5228,6 +5246,11 @@ test('Shop login uses the correct site, hides only after confirmation, and leave
     await shop.show(true, 'https://shopee.vn/');
     assert.equal(visible, true);
     assert.equal(shop.loginWatch, undefined);
+    assert.equal(menu, null, 'Trang sản phẩm dùng menu thông thường');
+    assert.deepEqual(await shop.show(false), { visible: false });
+    assert.equal(shop.windowStatus().visible, false);
+    assert.deepEqual(await shop.show(true), { visible: true });
+    assert.equal(url, 'https://shopee.vn/');
   } finally {
     shop?.stopLoginWatch();
     Module._load = originalLoad;

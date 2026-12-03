@@ -1,4 +1,4 @@
-import { BrowserWindow, session, net, type IpcMain } from 'electron';
+import { BrowserWindow, Menu, session, net, type IpcMain } from 'electron';
 import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
 import type { EventBus } from '../../core/EventBus';
@@ -12,6 +12,7 @@ import {
 } from '../../../shared/shopScrape';
 
 const SHOP_PARTITION = 'persist:shop';
+const TIKTOK_PHONE_LOGIN = 'https://www.tiktok.com/login/phone-or-email';
 const SHOP_LOGIN = {
   shopee: { url: 'https://shopee.vn/buyer/login', domain: 'shopee.vn' },
   tiktok: { url: 'https://www.tiktok.com/login', domain: 'tiktok.com' }
@@ -45,6 +46,7 @@ export class ShopScraperModule implements AppModule {
     ipcMain.handle('shop:stop', () => this.stop());
     ipcMain.handle('shop:beginRead', () => this.beginBatch());
     ipcMain.handle('shop:endRead', () => this.endBatch());
+    ipcMain.handle('shop:status', () => this.windowStatus());
     ipcMain.handle('shop:show', (_e, visible: boolean, url?: string) => this.show(visible, url));
     ipcMain.handle('shop:login', (_e, platform: ShopPlatform) => this.openLogin(platform));
     ipcMain.handle('shop:image', (_e, url: string) => this.fetchImage(url));
@@ -52,6 +54,11 @@ export class ShopScraperModule implements AppModule {
 
   private emitToRenderer(channel: string, payload: unknown): void {
     this.bus.emit('renderer:send', { channel, payload });
+  }
+
+  private windowStatus() {
+    const win = this.win;
+    return { visible: !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() };
   }
 
   private async _ensureWindow(show = false): Promise<BrowserWindow> {
@@ -62,6 +69,11 @@ export class ShopScraperModule implements AppModule {
 
     const ses = session.fromPartition(SHOP_PARTITION);
     await this.proxyModule.applyToSession(ses, this.proxyModule.getProxy('shop'));
+
+    if (this.win && !this.win.isDestroyed()) {
+      if (show) this.win.show();
+      return this.win;
+    }
 
     this.win = new BrowserWindow({
       width: 1100,
@@ -75,7 +87,10 @@ export class ShopScraperModule implements AppModule {
       }
     });
 
-    this.win.on('show', () => this.emitToRenderer('shop:visibility', { visible: true }));
+    const reportVisibility = () => this.emitToRenderer('shop:visibility', this.windowStatus());
+    this.win.on('show', reportVisibility);
+    this.win.on('minimize', reportVisibility);
+    this.win.on('restore', reportVisibility);
     this.win.on('hide', () => {
       this.stopLoginWatch();
       this.emitToRenderer('shop:visibility', { visible: false });
@@ -89,17 +104,24 @@ export class ShopScraperModule implements AppModule {
   }
 
   async show(visible: boolean, targetUrl?: string) {
-    this.windowViewRevision++;
+    const revision = ++this.windowViewRevision;
     this.stopLoginWatch();
-    const win = await this._ensureWindow(Boolean(visible));
-    if (targetUrl) await win.loadURL(targetUrl);
-    if (visible) {
-      win.show();
-      win.focus();
-    } else {
-      win.hide();
+    if (!visible) {
+      this.win?.hide();
+      return this.windowStatus();
     }
-    return { visible: Boolean(visible) };
+    const win = await this._ensureWindow(false);
+    if (revision !== this.windowViewRevision) return this.windowStatus();
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    const currentUrl = win.webContents.getURL();
+    const url = targetUrl || (!currentUrl || currentUrl === 'about:blank' ? 'https://shopee.vn/' : '');
+    if (url && url !== currentUrl) {
+      win.setMenu(Menu.getApplicationMenu());
+      await win.loadURL(url);
+    }
+    return this.windowStatus();
   }
 
   private stopLoginWatch() {
@@ -127,7 +149,7 @@ export class ShopScraperModule implements AppModule {
     return signedIn === true && !win.isDestroyed() && wc.getURL() === url.href && !wc.isLoadingMainFrame();
   }
 
-  async openLogin(platform: ShopPlatform) {
+  async openLogin(platform: ShopPlatform, usePhone = false) {
     if (platform !== 'shopee' && platform !== 'tiktok') return { ok: false, error: 'Sàn đăng nhập không hợp lệ.' };
     if (this.batchActive) return { ok: false, error: 'Đang đọc link. Hãy chờ hoặc dừng lượt đọc trước khi mở đăng nhập.' };
     const revision = ++this.windowViewRevision;
@@ -137,9 +159,25 @@ export class ShopScraperModule implements AppModule {
     try {
       const win = await this._ensureWindow(false);
       if (this.loginWatch !== watch || this.windowViewRevision !== revision) return { ok: false };
+      if (win.isMinimized()) win.restore();
+      win.setMenu(platform === 'tiktok' ? Menu.buildFromTemplate([{
+        label: 'Đăng nhập TikTok',
+        submenu: [
+          { label: 'Tải lại mã QR', click: () => {
+            const current = new URL(win.webContents.getURL() || 'about:blank');
+            if (current.origin === 'https://www.tiktok.com' && current.pathname === '/login/qrcode') {
+              win.webContents.reloadIgnoringCache();
+            } else {
+              void this.openLogin('tiktok');
+            }
+          } },
+          { label: 'Dùng số điện thoại hoặc email', click: () => void this.openLogin('tiktok', true) }
+        ]
+      }]) : Menu.getApplicationMenu());
       win.show();
       win.focus();
-      await this.loadWithTimeout(win, SHOP_LOGIN[platform].url, 20_000);
+      const url = platform === 'tiktok' && usePhone ? TIKTOK_PHONE_LOGIN : SHOP_LOGIN[platform].url;
+      await this.loadWithTimeout(win, url, 20_000);
       const isWatching = () => this.loginWatch === watch && !win.isDestroyed() && win.isVisible();
       const deadline = Date.now() + 10 * 60_000;
       const check = async () => {
