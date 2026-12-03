@@ -27,6 +27,7 @@ export interface PromptRunRecord {
   jobId: string;
   runId: string;
   prompt: string;
+  correlationTag?: string;
 }
 
 // Tối thiểu cần có của một phần tử DOM để đối chiếu (đủ cho cả phần tử thật
@@ -82,8 +83,8 @@ export function matchRunForImage(
   maxDepth = 8
 ): PromptRunRecord | null {
   const prints = runs
-    .map((run) => ({ run, print: promptFingerprint(run.prompt) }))
-    .filter((entry) => entry.print.length >= 40);
+    .map((run) => ({ run, print: run.correlationTag ? normalizePromptText(run.correlationTag) : promptFingerprint(run.prompt) }))
+    .filter(({ run, print }) => print.length >= (run.correlationTag ? 32 : 40));
   if (prints.length === 0) return null;
   let el: TextNodeLike | null = img;
   for (let depth = 0; depth < maxDepth && el; depth++) {

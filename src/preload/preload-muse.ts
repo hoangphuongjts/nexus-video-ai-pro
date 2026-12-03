@@ -218,7 +218,7 @@ function findFileInput(composer: HTMLElement | null): HTMLInputElement | null {
     const inForm = pickEnabledFileInput(form);
     if (inForm) return inForm;
   }
-  return pickEnabledFileInput(document);
+  return composer ? pickEnabledFileInput(composerScope(composer)) : null;
 }
 
 function composerScope(composer: HTMLElement | null): ParentNode {
@@ -301,54 +301,115 @@ async function tryAttachReferences(
   return { attempted: inputs.length, attached: 0, reason: 'Không xác nhận được ảnh đã vào ô soạn (giao diện Muse có thể khác)' };
 }
 
-async function handleMuseCommand(req: any) {
-  // Ghi nhớ lần chạy + prompt để đối chiếu ảnh/video theo nội dung. Đồng thời
-  // đánh dấu ảnh/video đã có trong DOM là "đã thấy" để không gán nhầm kết quả cũ.
-  if ((req?.jobId || req?.runId) && typeof req?.prompt === 'string' && req.prompt.length > 0) {
-    promptRuns.push({ jobId: req.jobId, runId: req.runId, prompt: req.prompt });
-    if (promptRuns.length > 10) promptRuns.splice(0, promptRuns.length - 10);
-    markExistingMediaSeen();
-  }
+function composerText(input: HTMLElement): string {
+  return (input instanceof HTMLTextAreaElement ? input.value : input.innerText || input.textContent || '').trim();
+}
 
-  const input = await waitForComposer();
-
-  // 1. Đính kèm ảnh tham chiếu (nếu có) trước khi điền prompt.
-  let attachResult: { attempted: number; attached: number; method?: string; reason?: string } | null = null;
-  if (Array.isArray(req?.attachments) && req.attachments.length > 0) {
-    attachResult = await tryAttachReferences(req.attachments, input);
-  }
-
-  // 2. Điền prompt như cũ (người dùng vẫn bấm Gửi tay trong Muse).
-  let filled = false;
-  if (req?.prompt) {
-    const targetInput = (input || findComposer()) as (HTMLTextAreaElement | HTMLElement | null);
-    if (targetInput) {
-      if (targetInput instanceof HTMLTextAreaElement) {
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-        setter ? setter.call(targetInput, req.prompt) : (targetInput.value = req.prompt);
-        targetInput.dispatchEvent(new Event('input', { bubbles: true }));
-      } else {
-        targetInput.textContent = req.prompt;
-        targetInput.dispatchEvent(new InputEvent('input', { bubbles: true }));
-      }
-      filled = true;
-    }
-  }
-  ipcRenderer.send('muse:webviewEvent', {
-    type: filled ? 'prompt_filled' : 'manual_required', jobId: req?.jobId, runId: req?.runId
+function findComposerSendButton(input: HTMLElement): HTMLButtonElement | undefined {
+  const form = input.closest('form');
+  const scope = form || composerScope(input);
+  if (scope === document.body) return undefined;
+  const candidates = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).filter((button) => {
+    if (button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.getClientRects().length) return false;
+    const label = [button.getAttribute('aria-label'), button.title, button.textContent].filter(Boolean);
+    const namedSend = label.some((text) => /^(?:gửi(?: tin nhắn| yêu cầu)?|send(?: message| prompt)?|submit)$/i.test(text.trim()));
+    return namedSend || (Boolean(form && button.form === form) && button.getAttribute('type') === 'submit' && label.every((text) => !text.trim()));
   });
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
 
-  // 3. Báo kết quả đính kèm (chỉ khi có ảnh cần đính kèm).
-  if (attachResult && attachResult.attempted > 0) {
-    ipcRenderer.send('muse:webviewEvent', {
-      type: attachResult.attached > 0 ? 'attachments_attached' : 'attachments_failed',
-      jobId: req?.jobId, runId: req?.runId,
-      count: attachResult.attached, attempted: attachResult.attempted,
-      method: attachResult.method, reason: attachResult.reason
-    });
+const receivedRuns = new Set<string>();
+let currentCommand: string | undefined;
+
+async function handleMuseCommand(req: any) {
+  const jobId = typeof req?.jobId === 'string' ? req.jobId : '';
+  const runId = typeof req?.runId === 'string' ? req.runId : '';
+  const rawPrompt = typeof req?.prompt === 'string' ? req.prompt.trim() : '';
+  if (!jobId || !runId || receivedRuns.has(runId) || !rawPrompt) return;
+  receivedRuns.add(runId);
+  if (receivedRuns.size > 128) receivedRuns.delete(receivedRuns.values().next().value!);
+  currentCommand = runId;
+  const report = (type: string, details: Record<string, unknown> = {}) =>
+    ipcRenderer.send('muse:webviewEvent', { type, jobId, runId, ...details });
+  const input = await waitForComposer();
+  if (currentCommand !== runId) return;
+  if (!input || !input.getClientRects().length || composerText(input)) {
+    report('manual_required');
+    return;
   }
+
+  const beforeReferences = countComposerImages(input);
+  const attachments = Array.isArray(req.attachments) ? req.attachments : [];
+  const attached = attachments.length ? await tryAttachReferences(attachments, input) : null;
+  if (currentCommand !== runId) return;
+  if (!input.isConnected || composerText(input)) {
+    report('manual_required');
+    return;
+  }
+
+  const correlationTag = 'nexus-' + crypto.randomUUID().replace(/-/g, '');
+  const prompt = rawPrompt + '\n\nMã theo dõi nội bộ: ' + correlationTag + '. Không đưa mã này vào hình ảnh hoặc lời thoại.';
+  markExistingMediaSeen();
+  promptRuns.push({ jobId, runId, prompt, correlationTag });
+  if (promptRuns.length > 32) promptRuns.shift();
+
+  if (input instanceof HTMLTextAreaElement) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    setter ? setter.call(input, prompt) : (input.value = prompt);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  } else {
+    input.textContent = prompt;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  }
+  report('prompt_filled');
+  if (attached) {
+    const attachmentDeadline = Date.now() + 2500;
+    while (currentCommand === runId && input.isConnected && attached.attached === attachments.length &&
+      countComposerImages(input) - beforeReferences < attachments.length && Date.now() < attachmentDeadline) await sleep(150);
+    if (currentCommand !== runId || !input.isConnected) return;
+    const confirmed = countComposerImages(input) - beforeReferences;
+    const complete = attached.attached === attachments.length && confirmed >= attachments.length;
+    report(complete ? 'attachments_attached' : 'attachments_failed', {
+      count: Math.max(0, confirmed), attempted: attachments.length, method: attached.method,
+      reason: attached.reason || 'Chưa thấy đủ ảnh tham chiếu trong ô soạn'
+    });
+    if (!complete) return;
+  }
+
+  if (req.allowAutoSubmit !== true || !/(^|\.)muse\.ai$/i.test(location.hostname)) {
+    report('manual_required');
+    return;
+  }
+
+  const expected = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const stillOwnDraft = () => currentCommand === runId && input.isConnected && expected(composerText(input)) === expected(prompt);
+  const deadline = Date.now() + 4500;
+  let button = findComposerSendButton(input);
+  while (!button && stillOwnDraft() && Date.now() < deadline) {
+    await sleep(150);
+    button = findComposerSendButton(input);
+  }
+  if (!button || !stillOwnDraft()) {
+    report('manual_required');
+    return;
+  }
+  if (!await ipcRenderer.invoke('muse:claimSubmission', jobId, runId)) return;
+  if (!stillOwnDraft() || findComposerSendButton(input) !== button) {
+    report('manual_required');
+    return;
+  }
+  button.click();
+  const confirmDeadline = Date.now() + 5000;
+  const sentIsVisible = () => (!input.isConnected || !composerText(input)) &&
+    (document.body?.innerText || '').includes(correlationTag);
+  while (currentCommand === runId && !sentIsVisible() && Date.now() < confirmDeadline) {
+    await sleep(150);
+  }
+  if (currentCommand === runId) report(sentIsVisible() ? 'prompt_submitted' : 'submit_unconfirmed');
 }
 
 ipcRenderer.on('muse:command', (_event, req) => {
-  void handleMuseCommand(req);
+  void handleMuseCommand(req).catch(() => {
+    ipcRenderer.send('muse:webviewEvent', { type: 'manual_required', jobId: req?.jobId, runId: req?.runId });
+  });
 });

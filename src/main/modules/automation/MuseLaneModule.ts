@@ -21,8 +21,8 @@ export const MUSE_AGENT_ACCOUNT_KEY = 'muse:agentAccountId';
 
 // Câu lệnh gửi lại khi Muse không trả ảnh: chỉ là vòng kiểm soát (giới hạn số
 // lần, rồi đánh dấu job lỗi), KHÔNG phải ép buộc — Muse là web bên thứ ba,
-// preload chỉ điền prompt, người dùng bấm Gửi, Muse tự quyết tạo ảnh hay
-// trả lời bằng chữ; không có tham số/API nào bắt được.
+// Muse tự quyết tạo ảnh hay
+// trả lời bằng chữ theo yêu cầu đã gửi.
 const IMAGE_RETRY_DIRECTIVE =
   'LƯU Ý QUAN TRỌNG: lần gửi trước Muse không trả về ảnh. Lần này BẮT BUỘC chỉ tạo và trả về đúng một ảnh duy nhất theo mô tả, không trả lời bằng chữ.';
 
@@ -48,6 +48,9 @@ export interface TaskTriple {
   workerId?: string;
   startedAtMs?: number;
   awaitingReconcile?: boolean;
+  autoSubmitAllowed?: boolean;
+  submitRequested?: boolean;
+  promptFilled?: boolean;
   kind?: 'image' | 'video';
   prompt?: string;
   attachments?: MuseAttachment[];
@@ -284,24 +287,42 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:accounts:check', (_e, id: string, confirmQuota?: boolean) => this.checkAccount(id, confirmQuota === true));
     ipcMain.handle('muse:accounts:setConcurrency', (_e, n: number | null) => this.setGlobalConcurrency(n));
     ipcMain.handle('veo:login', (_e, laneId: string, force: boolean) => this.veoLogin(laneId, force));
+    ipcMain.handle('muse:claimSubmission', (event, jobId: string, runId: string) => {
+      const lane = this.resolveSenderLane(event.sender.id);
+      const task = lane && this.activeTaskByLane.get(lane);
+      if (!task?.autoSubmitAllowed || !task.projectId || task.awaitingReconcile || task.submitRequested ||
+          task.jobId !== jobId || task.runId !== runId || this.activeRunIdByJobId.get(jobId) !== runId ||
+          this.canceledRunIds.has(runId) || this.failedRunIds.has(runId) || this.completedRunIds.has(runId)) return false;
+      task.submitRequested = true;
+      return true;
+    });
     ipcMain.on('muse:webviewEvent', (event, ev: any) => {
       const laneId = this.resolveSenderLane(event.sender.id);
       const task = laneId && this.activeTaskByLane.get(laneId);
       if (!laneId || !task || task.awaitingReconcile || ev?.jobId !== task.jobId || ev?.runId !== task.runId) return;
       if (ev.type === 'error') {
         this.handleJobError(laneId, task.jobId, ev.error || 'Lỗi từ cửa sổ Muse', task.runId);
+      } else if (ev.type === 'prompt_submitted' || ev.type === 'submit_unconfirmed') {
+        if (!task.submitRequested) return;
+        this.emitToRenderer('muse:jobStatus', {
+          ...task, laneId, status: 'running', progress: 25,
+          stepText: ev.type === 'prompt_submitted'
+            ? 'Đã gửi prompt tới Muse. Đang chờ kết quả tự về.'
+            : 'Đã bấm Gửi nhưng chưa xác nhận Muse nhận prompt. Mở Muse kiểm tra trước khi gửi lại.'
+        });
       } else if (ev.type === 'prompt_filled' || ev.type === 'manual_required') {
+        if (ev.type === 'prompt_filled') task.promptFilled = true;
         this.emitToRenderer('muse:jobStatus', {
           ...task, laneId, status: 'running', progress: 15,
           stepText: ev.type === 'prompt_filled'
-            ? 'Đã điền prompt. Đính kèm tư liệu và gửi trong Muse, rồi nạp kết quả.'
-            : 'Mở Muse, nhập prompt và gửi, rồi nạp kết quả.'
+            ? 'Đã điền prompt. Đang chuẩn bị gửi tự động vào Muse.'
+            : 'Chưa gửi tự động được. Mở Muse để kiểm tra ô soạn và gửi nếu cần.'
         });
       } else if (ev.type === 'attachments_attached') {
         const methodLabel = ev.method === 'input' ? 'ô nhập tệp' : ev.method === 'paste' ? 'dán' : ev.method === 'drop' ? 'kéo-thả' : '';
         this.emitToRenderer('muse:jobStatus', {
           ...task, laneId, status: 'running', progress: 15,
-          stepText: `Đã đính kèm ${ev.count || 0}/${ev.attempted || 0} ảnh tham chiếu vào Muse${methodLabel ? ` (${methodLabel})` : ''}. Bấm Gửi trong Muse, rồi nạp kết quả.`
+          stepText: `Đã đính kèm ${ev.count || 0}/${ev.attempted || 0} ảnh tham chiếu vào Muse${methodLabel ? ` (${methodLabel})` : ''}. Đang chuẩn bị gửi tự động.`
         });
       } else if (ev.type === 'attachments_failed') {
         this.emitToRenderer('muse:jobStatus', {
@@ -907,9 +928,8 @@ export class MuseLaneModule implements AppModule {
     }
   }
 
-  // Hết hạn chờ ảnh: gửi lại với câu lệnh mạnh hơn (giới hạn số lần), rồi
-  // đánh dấu job lỗi rõ ràng thay vì treo. Lệnh mới chỉ ĐIỀN lại vào ô chat
-  // (không tự bấm Gửi) nên không spam Muse; người dùng vẫn bấm gửi tay.
+  // Nếu đã bấm Gửi, không tự gửi lại khi Muse chưa xác nhận kết quả.
+  // Một ảnh trả về muộn vẫn có thể xuất phát từ lượt gửi đó.
   private onImageWatchTimeout(runId: string) {
     this.imageWatchTimers.delete(runId);
     const task = this.runsByRunId.get(runId);
@@ -918,6 +938,10 @@ export class MuseLaneModule implements AppModule {
     if (this.canceledRunIds.has(runId) || this.failedRunIds.has(runId) || this.completedRunIds.has(runId)) return;
     const laneId = task.workerId;
     if (!laneId || this.activeTaskByLane.get(laneId)?.runId !== runId) return;
+    if (task.submitRequested || task.promptFilled) {
+      this.handleJobError(laneId, task.jobId, 'Hết thời gian chờ ảnh của prompt Muse. Kiểm tra cửa sổ Muse hoặc khay Ảnh chờ gán trước khi thử lại.', runId);
+      return;
+    }
     const attempts = (this.imageWatchAttempts.get(task.jobId) || 0) + 1;
     this.imageWatchAttempts.set(task.jobId, attempts);
     if (attempts >= this.imageWatchdogMaxAttempts) {
@@ -1894,7 +1918,15 @@ export class MuseLaneModule implements AppModule {
       this.emitToRenderer('muse:event', { laneId, projectId: triple.projectId, jobId, runId,
         type: 'reference_missing', error: 'Không đọc được ảnh bối cảnh. Kiểm tra lại ảnh hoặc đính kèm tay trong Muse.' });
     }
-    lane.win.webContents.send('muse:command', this.buildMuseCommand(payload, jobId, runId, attachments));
+    const missingSceneImage = (payload?.referenceImageUrl || payload?.referenceImageMediaId) &&
+      !attachments.some((image) => image.name.startsWith('anh-dau-canh.'));
+    const missingBackground = (payload?.backgroundRef?.image || payload?.backgroundRef?.mediaId) &&
+      !attachments.some((image) => image.name.startsWith('boi-canh.'));
+    triple.autoSubmitAllowed = Boolean(payload?.projectId && !missingSceneImage && !missingBackground);
+    lane.win.webContents.send('muse:command', {
+      ...this.buildMuseCommand(payload, jobId, runId, attachments),
+      allowAutoSubmit: triple.autoSubmitAllowed
+    });
     this.emitToRenderer('muse:event', { laneId, projectId: triple.projectId, jobId, runId, type: 'sent', payload });
     return { ok: true, runId };
   }

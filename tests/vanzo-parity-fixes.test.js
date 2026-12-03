@@ -817,7 +817,7 @@ test('4.3 preload-muse.ts contract: tryCaptureVideo attribution, >=10KB seenImag
   assert.ok(pickBody.includes('!input.disabled'), 'pickEnabledFileInput must skip disabled file inputs');
   assert.ok(pickBody.includes('/image/i.test(input.accept'), 'pickEnabledFileInput must prefer image-accepting inputs');
   const findBody = fnBody(preloadMuseSrc, 'function findFileInput', 'function composerScope');
-  assert.ok(findBody.includes('pickEnabledFileInput(form)') && findBody.includes('pickEnabledFileInput(document)'), 'findFileInput must use pickEnabledFileInput');
+  assert.ok(findBody.includes('pickEnabledFileInput(form)') && findBody.includes('pickEnabledFileInput(composerScope(composer))'), 'findFileInput must use pickEnabledFileInput');
 });
 
 test('4.4 MuseAgentModule showForManualSend avoids loginWatch=true and preload-muse-agent.ts has extractFallbackTail', async () => {

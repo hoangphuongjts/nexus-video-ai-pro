@@ -5004,3 +5004,128 @@ test('49. Phòng Marketing: unblockReadyTextTasks chỉ mở lại việc chữ 
   assert.equal(opened.tasks.find((t) => t.id === 't-text-free').blockedUntil, undefined);
   assert.equal(m.unblockReadyTextTasks(opened), opened, 'Gọi lần hai khi không còn việc hoãn thì trả đúng room cũ');
 });
+
+test('Muse video preload sends one prompt and captures a delayed image with its original run', async () => {
+  const vm = require('node:vm');
+  const { outFile, tmpDir } = compileTsToTemp('src/preload/preload-muse.ts', 'museVideoPreload');
+  const requests = [];
+  const events = [];
+  const images = [];
+  const init = {};
+  let now = 0;
+  let scan;
+  let receive;
+  let clicked = 0;
+  let allowClaim = true;
+  let markerNumber = 0;
+  const form = {
+    querySelectorAll: (selector) => selector === 'button' ? [button] : []
+  };
+  const messageHistory = [];
+  const body = { get innerText() { return messageHistory.join('\n'); } };
+  class TextArea {
+    isConnected = true;
+    value = '';
+    closest() { return form; }
+    getClientRects() { return [{}]; }
+    dispatchEvent() {}
+  }
+  const input = new TextArea();
+  const button = {
+    disabled: false, title: '', textContent: 'Gửi', form,
+    getClientRects: () => [{}],
+    getAttribute: () => null,
+    click() { clicked++; messageHistory.push(input.value); input.value = ''; }
+  };
+  const ipcRenderer = {
+    on: (channel, fn) => { if (channel === 'muse:command') receive = fn; },
+    send: (channel, payload) => events.push({ channel, payload }),
+    invoke: async (...args) => { requests.push(args); return allowClaim; }
+  };
+  const command = (jobId, runId) => receive({}, {
+    jobId, runId, prompt: 'Cùng một nội dung để kiểm tra việc khớp mã lần chạy.', allowAutoSubmit: true
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  function addImage(prompt, src) {
+    const article = { tagName: 'ARTICLE', textContent: prompt, parentElement: null, querySelector: () => null };
+    images.push({
+      src, complete: true, naturalWidth: 320, naturalHeight: 240, tagName: 'IMG',
+      parentElement: article, textContent: '', closest: () => null, addEventListener() {}
+    });
+    scan();
+  }
+  try {
+    vm.runInNewContext(fs.readFileSync(outFile, 'utf8'), {
+      require: (name) => name === 'electron' ? { ipcRenderer } : require(name),
+      window: { addEventListener: (name, fn) => { init[name] = fn; } },
+      document: { body, querySelector: () => input, querySelectorAll: (selector) => selector === 'img' ? images : [] },
+      Date: { now: () => now },
+      location: { hostname: 'muse.ai' },
+      HTMLTextAreaElement: TextArea, Event, InputEvent: Event,
+      setTimeout: (fn, ms) => { now += ms; queueMicrotask(fn); },
+      MutationObserver: class { constructor(fn) { scan = fn; } observe() {} },
+      crypto: { randomUUID: () => String(++markerNumber).padStart(32, '0') },
+      fetch: async () => ({ headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array(12000).buffer }),
+      btoa: (text) => Buffer.from(text, 'binary').toString('base64')
+    });
+    init.DOMContentLoaded();
+    command('job-a', 'run-a');
+    await settle();
+    command('job-a', 'run-a');
+    await settle();
+    command('job-b', 'run-b');
+    await settle();
+    assert.equal(clicked, 2);
+    assert.deepEqual(requests.map((r) => r.slice(1)), [['job-a', 'run-a'], ['job-b', 'run-b']]);
+    assert.equal(events.filter(({ payload }) => payload.type === 'prompt_submitted').length, 2);
+    addImage(messageHistory[0], 'https://example.test/a.png');
+    addImage('Ảnh chưa rõ lần chạy', 'https://example.test/unknown.png');
+    await settle();
+    const captures = events.filter(({ channel }) => channel === 'muse:capturedImage');
+    assert.deepEqual(captures.map(({ payload }) => payload.runId), ['run-a', undefined]);
+    allowClaim = false;
+    command('job-c', 'run-c');
+    await settle();
+    assert.equal(clicked, 2);
+    input.value = 'Prompt người dùng đang viết';
+    command('job-d', 'run-d');
+    await settle();
+    assert.equal(input.value, 'Prompt người dùng đang viết');
+    assert.equal(events.at(-1).payload.type, 'manual_required');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Muse submission claim is scoped to its lane and can only be granted once', () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'museSubmissionClaim');
+  Module._load = function (request, ...args) {
+    return request === 'electron' ? {} : originalLoad.call(this, request, ...args);
+  };
+  try {
+    const { MuseLaneModule } = require(outFile);
+    const muse = new MuseLaneModule();
+    muse.lanes.set('lane-1', { win: { isDestroyed: () => false, webContents: { id: 1 } } });
+    muse.lanes.set('lane-2', { win: { isDestroyed: () => false, webContents: { id: 2 } } });
+    let claim;
+    muse.registerIpc({ handle: (channel, fn) => { if (channel === 'muse:claimSubmission') claim = fn; }, on() {} });
+    const task = { jobId: 'job', runId: 'run', projectId: 'A', autoSubmitAllowed: true };
+    muse.activeTaskByLane.set('lane-1', task);
+    muse.activeRunIdByJobId.set('job', 'run');
+    const call = (id, runId = 'run') => claim({ sender: { id } }, 'job', runId);
+    assert.equal(call(2), false);
+    assert.equal(call(1, 'stale'), false);
+    task.autoSubmitAllowed = false;
+    assert.equal(call(1), false);
+    task.autoSubmitAllowed = true;
+    assert.equal(call(1), true);
+    assert.equal(call(1), false);
+    muse.activeTaskByLane.delete('lane-1');
+    assert.equal(call(1), false);
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
