@@ -568,6 +568,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           const direction = [
             `Mẫu: ${scriptCfg.template}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}.`,
             `Mô tả sản phẩm: ${product.description.slice(0, 1500)}. Ghi chú: ${product.note}.`,
+            'Chỉ nêu thông tin sản phẩm có trong tên, mô tả và ghi chú. Không tự thêm công dụng, chất liệu hoặc ưu đãi.',
             noPriceMention ? 'Không nhắc giá.' : (product.price ? `Giá đã đọc: ${product.price}.` : 'Không tự thêm giá.'),
             scriptCfg.hasDialogue ? `Viết lời thoại bằng ${scriptCfg.language}, vùng ${scriptCfg.region}, vừa với thời lượng từng cảnh.` : 'Không có lời thoại; dialogue để trống.',
             scriptCfg.generalIdea, castAnchor
@@ -1272,9 +1273,24 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             <button className="btn" type="button" onClick={() => updateProjectById(activeProject.id, (project) => ({ ...project, quickScriptDraft: undefined }))}>Bỏ đề xuất</button>
           </section>}
           {autoRun?.sceneIds && <p role="status">{studioAutoStatus(activeProject, autoRun)}</p>}
-          <button className="btn" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px' }} disabled={!requestedSceneCount || submitting || autoRun?.status === 'running'} onClick={handleStartBatch}>
-            <Play size={15} /> 3. TẠO {validProducts.length * variantsPerProd} VIDEO CHO {validProducts.length} SẢN PHẨM · 1 CLIP / VIDEO
-          </button>
+          {products.length > validProducts.length && (
+            <p style={{ fontSize: 12, color: 'var(--muted)' }}>
+              {products.length - validProducts.length} sản phẩm chưa đủ tên hoặc chưa chọn ảnh sẽ được bỏ qua.
+            </p>
+          )}
+          <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <button className="btn btn-ruby" type="button"
+              disabled={!canDraft && (!quickDraft || autoRun?.status === 'running')}
+              onClick={quickDraft ? openDraftPreview : handleDraftBatch}>
+              <Sparkles size={15} />
+              {quickDraft ? 'Xem kịch bản trước khi dựng' : 'Lập kịch bản và dựng ' + validProducts.length * variantsPerProd + ' video'}
+            </button>
+            <button className="btn" type="button"
+              disabled={!validProducts.length || !requestedSceneCount || submitting || Boolean(draftingProjectId) || autoRun?.status === 'running'}
+              onClick={handleStartBatch}>
+              <Play size={15} /> Gửi Muse tạo 1 clip mỗi video
+            </button>
+          </div>
         </div>
 
         {jobs.length > 0 && (
