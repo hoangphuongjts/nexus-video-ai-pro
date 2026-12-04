@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Search, Square, Play, Eye, RotateCw, Sparkles, Zap, ChevronDown, ChevronRight } from 'lucide-react';
+import { Plus, Trash2, Search, Square, Play, Eye, RotateCw, Sparkles, Zap } from 'lucide-react';
 import { useApp, type QuickProduct, type QuickJob, type SceneItem } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import ShopLoginButtons from '../../components/ShopLoginButtons';
@@ -18,7 +18,6 @@ import { KOKORO_VOICES, kokoroVoiceByVoiceName, kokoroVoiceLabel } from '../../.
 
 const QUICK_VISUAL_STYLES = ['Vlog thực tế', 'Điện ảnh', 'Review sản phẩm', 'Livestream bán hàng', 'Hoài cổ 90s', 'Hoạt hình 3D'];
 const QUICK_MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuyên gia, điềm tĩnh'];
-const QUICK_HOOK_TYPES = ['Câu hỏi gây tò mò', 'Nêu vấn đề thực tế', 'So sánh bất ngờ', 'Review chân thực', 'Cảnh báo / lưu ý'];
 const QUICK_LANGUAGES = [
   'Tự nhận theo ý tưởng',
   'Tiếng Việt',
@@ -96,13 +95,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     bgMode,
     setBgMode,
     bgImage,
-    setBgImage,
-    backgrounds,
-    setBackgrounds,
-    presets,
-    setPresets,
-    mergeCfg,
-    setMergeCfg
+    setBgImage
   } = useApp();
   const api = (window as any).api;
 
@@ -176,8 +169,6 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const [noPriceMention, setNoPriceMention] = useState(true);
   const [variantsPerProd, setVariantsPerProd] = useState(1);
   const [showCharModal, setShowCharModal] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [selectedPresetId, setSelectedPresetId] = useState('');
   // Lỗi đọc link hiện ngay trên tab (link nào, lỗi gì) — không chỉ nằm trong
   // Logs (P1-3): mỗi mục {url, title, error, kind} — kind 'error' (đỏ) hoặc
   // 'warning' (vàng, VD thiếu giá/ảnh nhưng vẫn tạo được sản phẩm).
@@ -553,6 +544,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   };
 
   const validProducts = products.filter((p) => p.title.trim() && p.selectedImages.length > 0);
+
   const [videoSelection, setVideoSelection] = useState<Record<string, string[]>>({});
   const selectedVideoIds = videoSelection[activeProject.id] || [];
   const selectedVideoProducts = validProducts.filter((product) => selectedVideoIds.includes(product.id));
@@ -562,20 +554,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   });
   const canStartVideo = Boolean(requestedSceneCount && !reading && !rereadingId && !submitting && autoRun?.status !== 'running');
 
-  const buildQueueEntry = (job: QuickJob, product: QuickProduct) => {
-    const prodBg = product.backgroundId ? backgrounds.find((b) => b.id === product.backgroundId) : undefined;
-    const resolvedBgRef = prodBg
-      ? { image: prodBg.imageUrl, mediaId: prodBg.mediaId }
-      : activeProject.bgMode === 'reference'
-        ? { image: activeProject.bgImage, mediaId: activeProject.bgMediaId }
-        : undefined;
-    const bgDesc = prodBg
-      ? `\nBối cảnh: ${prodBg.description || prodBg.name}`
-      : activeProject.bgMode === 'reference'
-        ? `\n${activeProject.bgDescription || activeProject.bgName}`
-        : '';
-    const extraStyle = `Mở đầu: ${scriptCfg.hookType || QUICK_HOOK_TYPES[0]}. Nhịp độ: ${scriptCfg.speed}. Kiểu thoại: ${scriptCfg.speechStyle}.`;
-    return {
+  const buildQueueEntry = (job: QuickJob, product: QuickProduct) => ({
     jobId: job.id,
     sceneId: job.sceneId,
     projectId: activeProject.id,
@@ -595,17 +574,13 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     language: scriptCfg.language,
     voiceName: scriptCfg.voiceName,
     ttsProvider: scriptCfg.ttsProvider,
-    hookType: scriptCfg.hookType,
-    speed: scriptCfg.speed,
-    speechStyle: scriptCfg.speechStyle,
     // Giá chỉ nhắc khi tắt checkbox "Không nhắc giá" và giá đọc được (P2-2:
     // trước đây giá rỗng vẫn sinh ra "Giá: ." trong prompt).
-    prompt: `Review sản phẩm: ${product.title}. Mẫu kịch bản: ${scriptCfg.template}. Số cảnh: ${scriptCfg.sceneCount}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}. ${extraStyle} ${product.description ? `Mô tả: ${product.description} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : product.price ? `Giá: ${product.price}.` : ''} ${product.note} ${scriptCfg.generalIdea} ${scriptCfg.hasDialogue ? 'Có thoại bằng ' + scriptCfg.language + ', vùng ' + scriptCfg.region + '.' : 'Không có lời thoại.'}${castAnchor}${bgDesc}`,
-    backgroundRef: resolvedBgRef,
+    prompt: `Review sản phẩm: ${product.title}. Mẫu kịch bản: ${scriptCfg.template}. Số cảnh: ${scriptCfg.sceneCount}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}. ${product.description ? `Mô tả: ${product.description} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : product.price ? `Giá: ${product.price}.` : ''} ${product.note} ${scriptCfg.generalIdea} ${scriptCfg.hasDialogue ? 'Có thoại bằng ' + scriptCfg.language + ', vùng ' + scriptCfg.region + '.' : 'Không có lời thoại.'}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
+    backgroundRef: activeProject.bgMode === 'reference' ? { image: activeProject.bgImage, mediaId: activeProject.bgMediaId } : undefined,
     lockedCharacters: cast,
     lockedProductImages: product.selectedImages
-    };
-  };
+  });
 
   const submitJobs = async (entries: { job: QuickJob; product: QuickProduct }[], fresh: boolean) => {
     const targetProjectId = activeProject.id;
@@ -1041,79 +1016,12 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             </label>
           </div>
           {bgMode === 'reference' && bgImage ? (
-            <img src={bgImage} alt="Bối cảnh tham chiếu" style={{ width: '100%', maxHeight: 110, objectFit: 'cover', borderRadius: 8, marginBottom: 6 }} />
+            <img src={bgImage} alt="Bối cảnh tham chiếu" style={{ width: '100%', maxHeight: 110, objectFit: 'cover', borderRadius: 8 }} />
           ) : (
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
               Chọn "AI tự chọn" để dựng môi trường theo nội dung, hoặc tải ảnh bối cảnh để giữ không gian cố định.
             </div>
           )}
-          <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, background: 'var(--bg)' }}>
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: '#facc15' }}>DANH SÁCH BỐI CẢNH ({backgrounds.length})</span>
-              <label className="btn" style={{ fontSize: 11, padding: '3px 8px', cursor: 'pointer' }}>
-                + Tải ảnh
-                <input
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const reader = new FileReader();
-                    reader.onload = async () => {
-                      const dataUrl = String(reader.result || '');
-                      let mediaId = '';
-                      let imageUrl = dataUrl;
-                      try {
-                        const saved = await api?.media?.save?.('shared-backgrounds', 'image', file.name, dataUrl);
-                        if (saved?.ok) {
-                          mediaId = saved.mediaId || '';
-                          imageUrl = saved.mediaUrl || dataUrl;
-                        }
-                      } catch {}
-                      const newBg = {
-                        id: `bg-${Date.now()}`,
-                        name: file.name.replace(/\.[^.]+$/, '') || 'Bối cảnh mới',
-                        description: file.name.replace(/\.[^.]+$/, '') || 'Bối cảnh tham chiếu',
-                        imageUrl,
-                        mediaId
-                      };
-                      setBackgrounds((prev) => [newBg, ...prev]);
-                      addLog(`Đã thêm bối cảnh "${newBg.name}" vào danh sách.`);
-                    };
-                    reader.readAsDataURL(file);
-                  }}
-                />
-              </label>
-            </div>
-            <select
-              className="select"
-              style={{ fontSize: 11.5, marginBottom: 6 }}
-              value=""
-              onChange={(e) => {
-                const chosen = backgrounds.find((b) => b.id === e.target.value);
-                if (!chosen) return;
-                setBgMode('reference');
-                setBgImage(chosen.imageUrl || '');
-                updateProjectById(activeProject.id, (p) => ({
-                  ...p,
-                  bgMode: 'reference',
-                  bgImage: chosen.imageUrl || '',
-                  bgMediaId: chosen.mediaId || '',
-                  bgName: chosen.name,
-                  bgDescription: chosen.description || chosen.name
-                }));
-              }}
-            >
-              <option value="">+ Thêm từ thư viện bối cảnh ({backgrounds.length})</option>
-              {backgrounds.map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
-            </select>
-            <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-              Chọn bối cảnh cho từng video ở mỗi sản phẩm bên phải. Không chọn thì dùng bối cảnh chung ở trên.
-            </div>
-          </div>
         </div>
 
         <label className="label">MẪU KỊCH BẢN</label>
@@ -1281,151 +1189,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           </div>
         </div>
 
-        <label className="row" style={{ cursor: 'pointer', fontSize: 12.5, marginBottom: 10 }}>
+        <label className="row" style={{ cursor: 'pointer', fontSize: 12.5 }}>
           <input type="checkbox" checked={noPriceMention} onChange={(e) => setNoPriceMention(e.target.checked)} />
           <span>Không nhắc giá trong video (affiliate)</span>
         </label>
-
-        <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, marginBottom: 10, background: 'var(--bg)' }}>
-          <button
-            type="button"
-            className="row"
-            style={{ width: '100%', justifyContent: 'space-between', background: 'transparent', border: 'none', color: '#facc15', fontSize: 11.5, fontWeight: 700, cursor: 'pointer', padding: 0 }}
-            onClick={() => setShowAdvanced((v) => !v)}
-          >
-            <span className="row" style={{ gap: 4 }}>
-              {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              TÙY CHỈNH THÊM (KHÔNG BẮT BUỘC)
-            </span>
-          </button>
-          {showAdvanced && (
-            <div style={{ marginTop: 10, display: 'grid', gap: 8 }}>
-              <div className="row" style={{ gap: 6 }}>
-                <select
-                  className="select"
-                  style={{ flex: 1, fontSize: 11.5 }}
-                  value={selectedPresetId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setSelectedPresetId(id);
-                    const preset = presets.find((x) => x.id === id);
-                    if (!preset) return;
-                    setScriptCfg((s) => ({ ...s, ...preset.scriptCfgPatch }));
-                    if (preset.mergeCfgPatch) setMergeCfg((m) => ({ ...m, ...preset.mergeCfgPatch }));
-                    addLog(`Đã áp dụng mẫu cài đặt "${preset.name}".`);
-                  }}
-                >
-                  <option value="">Chọn mẫu cài đặt...</option>
-                  {presets.map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ fontSize: 11.5 }}
-                  onClick={() => {
-                    const name = window.prompt('Tên mẫu cài đặt mới:', `${scriptCfg.template} · ${scriptCfg.visualStyle}`);
-                    if (!name?.trim()) return;
-                    const item = {
-                      id: `preset-${Date.now()}`,
-                      name: name.trim(),
-                      scriptCfgPatch: {
-                        template: scriptCfg.template,
-                        visualStyle: scriptCfg.visualStyle,
-                        mood: scriptCfg.mood,
-                        speechStyle: scriptCfg.speechStyle,
-                        speed: scriptCfg.speed,
-                        hookType: scriptCfg.hookType,
-                        language: scriptCfg.language,
-                        region: scriptCfg.region
-                      },
-                      mergeCfgPatch: {
-                        subEnabled: mergeCfg.subEnabled,
-                        subStyle: mergeCfg.subStyle,
-                        endCardText: mergeCfg.endCardText,
-                        logoEnabled: mergeCfg.logoEnabled
-                      }
-                    };
-                    setPresets((prev) => [item, ...prev]);
-                    setSelectedPresetId(item.id);
-                    addLog(`Đã lưu mẫu cài đặt "${item.name}".`);
-                  }}
-                >Lưu mẫu</button>
-              </div>
-
-              <div className="seg-group">
-                {(['Tự nhiên', 'Lồng tiếng'] as const).map((style) => (
-                  <button
-                    key={style}
-                    type="button"
-                    className={`seg-btn ${scriptCfg.speechStyle === style ? 'active' : ''}`}
-                    onClick={() => setScriptCfg((s) => ({ ...s, speechStyle: style }))}
-                  >
-                    {style}
-                  </button>
-                ))}
-              </div>
-
-              <div className="seg-group">
-                {(['Chậm rãi', 'Vừa', 'Nhanh'] as const).map((sp) => (
-                  <button
-                    key={sp}
-                    type="button"
-                    className={`seg-btn ${scriptCfg.speed === sp ? 'active' : ''}`}
-                    onClick={() => setScriptCfg((s) => ({ ...s, speed: sp }))}
-                  >
-                    {sp}
-                  </button>
-                ))}
-              </div>
-
-              <div>
-                <label className="label">KIỂU MỞ ĐẦU (HOOK)</label>
-                <select
-                  className="select"
-                  value={scriptCfg.hookType || QUICK_HOOK_TYPES[0]}
-                  onChange={(e) => setScriptCfg((s) => ({ ...s, hookType: e.target.value }))}
-                >
-                  {!QUICK_HOOK_TYPES.includes(scriptCfg.hookType) && scriptCfg.hookType ? (
-                    <option value={scriptCfg.hookType}>{scriptCfg.hookType}</option>
-                  ) : null}
-                  {QUICK_HOOK_TYPES.map((h) => (
-                    <option key={h} value={h}>{h}</option>
-                  ))}
-                </select>
-              </div>
-
-              <label className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={mergeCfg.subEnabled && mergeCfg.subStyle === 'TikTok'}
-                  onChange={(e) => setMergeCfg((m) => ({ ...m, subEnabled: e.target.checked, subStyle: e.target.checked ? 'TikTok' : m.subStyle }))}
-                />
-                <span>Có phụ đề kiểu TikTok</span>
-              </label>
-
-              <label className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(mergeCfg.endCardText)}
-                  onChange={(e) => setMergeCfg((m) => ({ ...m, endCardText: e.target.checked ? (m.endCardText || 'Xem ngay ở giỏ hàng!') : '' }))}
-                />
-                <span>Cảnh kết bằng chữ (+ giá)</span>
-              </label>
-
-              <label className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={mergeCfg.logoEnabled !== false && Boolean(mergeCfg.logoWorkName || mergeCfg.logoMediaId)}
-                  disabled={!mergeCfg.logoWorkName && !mergeCfg.logoMediaId}
-                  onChange={(e) => setMergeCfg((m) => ({ ...m, logoEnabled: e.target.checked }))}
-                />
-                <span>Đóng logo shop (nếu đã tải logo)</span>
-              </label>
-            </div>
-          )}
-        </div>
 
         <div style={{ display: 'grid', gap: 6, borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
           <button className="btn btn-auto-create" type="button"
@@ -1597,27 +1364,11 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               </div>
               <textarea
                 className="textarea"
-                style={{ minHeight: 52, fontSize: 12, marginBottom: backgrounds.length > 0 ? 8 : 0 }}
+                style={{ minHeight: 52, fontSize: 12, marginBottom: 0 }}
                 placeholder="Chưa có mô tả. Bấm Đọc lại hoặc nhập mô tả tại đây."
                 value={prod.description}
                 onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, description: e.target.value } : x))}
               />
-              {backgrounds.length > 0 && (
-                <select
-                  className="select"
-                  style={{ fontSize: 11.5 }}
-                  value={prod.backgroundId || ''}
-                  onChange={(e) => {
-                    const backgroundId = e.target.value || undefined;
-                    setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, backgroundId } : x));
-                  }}
-                >
-                  <option value="">Bối cảnh: Dùng cài đặt chung</option>
-                  {backgrounds.map((b) => (
-                    <option key={b.id} value={b.id}>Bối cảnh riêng: {b.name}</option>
-                  ))}
-                </select>
-              )}
             </div>
           ))}
           {visibleBatch?.links.map((link, index) => {
@@ -1660,31 +1411,18 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               <Play size={15} /> Tạo video cho sản phẩm đã chọn ({selectedVideoProducts.length * variantsPerProd} video)
             </button>
           </div>
-          <div style={{ fontSize: 11.5, color: 'var(--muted)', textAlign: 'center', marginTop: 6 }}>
-            Sản phẩm chưa có tên hoặc chưa chọn ảnh sẽ bị bỏ qua.
-          </div>
         </div>
 
-        {jobs.length > 0 && (() => {
-          const doneCount = jobs.filter((j) => j.status === 'done').length;
-          const totalPct = Math.round(jobs.reduce((acc, j) => acc + (j.status === 'done' ? 100 : Math.min(100, Math.max(0, j.progress || 0))), 0) / jobs.length);
-          const hasQueued = jobs.some((j) => j.status === 'queued');
-          return (
+        {jobs.length > 0 && (
           <div className="card">
-            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
               <div className="card-title" style={{ margin: 0, color: '#facc15' }}>
-                VIDEO ĐANG LÀM ({doneCount}/{jobs.length} XONG)
+                HÀNG ĐỢI MUSE ({jobs.filter((j) => j.status === 'done').length}/{jobs.length} XONG)
               </div>
-              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                <strong style={{ fontSize: 13 }}>{totalPct}%</strong>
-                <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>Video xong tự lưu kèm caption vào thư mục "Video đã làm"</span>
-                <button
-                  className="btn btn-success"
-                  disabled={submitting || !hasQueued}
-                  onClick={handleResumeQueued}
-                >
-                  Chạy tiếp
-                </button>
+              <div className="row">
+                {jobs.some((j) => j.status === 'queued') && (
+                  <button className="btn btn-primary" disabled={submitting} onClick={handleResumeQueued}>Tiếp tục hàng đợi</button>
+                )}
                 <button
                   className="btn btn-danger"
                   disabled={submitting}
@@ -1697,7 +1435,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                     }
                   }}
                 >
-                  Buộc dừng tất cả
+                  Hủy hàng đợi
                 </button>
               </div>
             </div>
@@ -1718,10 +1456,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                     : j.status === 'canceled'
                       ? 'badge-red'
                       : '';
-              const pct = j.status === 'done' ? 100 : Math.min(100, Math.max(0, j.progress || 0));
               return (
                 <div key={j.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 10, marginBottom: 8, background: 'var(--bg)' }}>
-                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                  <div className="row" style={{ justifyContent: 'space-between' }}>
                     <div className="row">
                       <span className={`badge ${badgeClass}`} style={j.status === 'running' ? { background: '#eab308', color: '#000' } : undefined}>
                         {labelMap[j.status] || j.status}
@@ -1730,7 +1467,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                       {j.laneId && <span className="badge">{j.laneId}</span>}
                     </div>
                     <div className="row">
-                      <span style={{ fontSize: 12, fontWeight: 700 }}>{pct}%</span>
+                      <span style={{ fontSize: 12, color: 'var(--muted)' }}>{j.progress}% • {j.eta}</span>
                       {(j.status === 'failed' || j.status === 'interrupted') && (
                         <button className="btn btn-warning" disabled={submitting} onClick={() => handleRetryJob(j)}><RotateCw size={13} /> Thử lại</button>
                       )}
@@ -1743,27 +1480,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                       <button className="btn btn-danger" onClick={() => setJobs((p) => p.filter((x) => x.id !== j.id))}>Xoá</button>
                     </div>
                   </div>
-                  <div style={{ width: '100%', height: 6, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden', marginBottom: 6 }}>
-                    <div
-                      style={{
-                        width: `${pct}%`,
-                        height: '100%',
-                        borderRadius: 999,
-                        background: j.status === 'done' ? '#4ade80' : j.status === 'failed' ? '#f87171' : '#eab308',
-                        transition: 'width 0.25s ease'
-                      }}
-                    />
-                  </div>
-                  <div className="row" style={{ justifyContent: 'space-between', fontSize: 12, color: j.error ? 'var(--danger)' : 'var(--muted)' }}>
-                    <span>{j.error ? `${j.stepText}: ${j.error}` : j.status === 'queued' ? museQueueWaitByJobId.get(j.id)?.reason || j.stepText : j.stepText}</span>
-                    <span>{j.eta}</span>
+                  <div style={{ fontSize: 12, color: j.error ? 'var(--danger)' : 'var(--muted)', marginTop: 4 }}>
+                    {j.error ? `${j.stepText}: ${j.error}` : j.status === 'queued' ? museQueueWaitByJobId.get(j.id)?.reason || j.stepText : j.stepText}
                   </div>
                 </div>
               );
             })}
           </div>
-          );
-        })()}
+        )}
       </div>
 
       <CharacterLibraryModal open={showCharModal} onClose={() => setShowCharModal(false)} />
