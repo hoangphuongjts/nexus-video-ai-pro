@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Search, Square, Play, Eye, RotateCw } from 'lucide-react';
+import { Plus, Trash2, Search, Square, Play, Eye, RotateCw, Sparkles, Zap } from 'lucide-react';
 import { useApp, type QuickProduct, type QuickJob, type SceneItem } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import ShopLoginButtons from '../../components/ShopLoginButtons';
@@ -7,7 +7,7 @@ import UnassignedClipTray from './UnassignedClipTray';
 import MuseJobActions from './MuseJobActions';
 import { queueMuseScenes } from './museSceneJobs';
 import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
-import { markUnacknowledgedQuickJobs } from '../../../shared/projectState';
+import { hasSceneVideo, markUnacknowledgedQuickJobs, validateCreateScenesPayload } from '../../../shared/projectState';
 import { generateQuickScriptScenes, parseQuickSceneCount } from './quickScriptScenes';
 import { parseProductLine, pickProductTitle } from '../../../shared/quickProductLine';
 import { DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, isOfflinePresetName, resolvePresetForVoiceName } from '../../../shared/voiceNameMap';
@@ -58,6 +58,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     scriptCfg,
     setScriptCfg,
     museQueueWaitByJobId,
+    navigateToStep,
     addLog,
     bgMode,
     setBgMode,
@@ -82,7 +83,21 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const sceneCountText = sceneCountDraft?.projectId === activeProject.id ? sceneCountDraft.text : String(scriptCfg.sceneCount);
   const requestedSceneCount = parseQuickSceneCount(sceneCountText);
   const [draftError, setDraftError] = useState<{ projectId: string; message: string }>();
+  const manualScriptText = activeProject.quickScriptInput || '';
+  const [museAccounts, setMuseAccounts] = useState<Array<{ id: string; name: string }>>([]);
+  const draftPreviewRef = useRef<HTMLElement>(null);
+  const latestQuickProjectId = useRef(activeProject.id);
+  latestQuickProjectId.current = activeProject.id;
   const quickDraft = activeProject.quickScriptDraft;
+  useEffect(() => {
+    let live = true;
+    const update = ({ accounts = [] }: { accounts?: Array<{ id: string; name: string; enabled?: boolean; isAgentAccount?: boolean }> } = {}) => {
+      if (live) setMuseAccounts(accounts.filter((account) => account.enabled && !account.isAgentAccount));
+    };
+    void api.museAccounts?.getState?.().then(update).catch(() => {});
+    const unsubscribe = api.museAccounts?.onChanged?.(update);
+    return () => { live = false; unsubscribe?.(); };
+  }, [api]);
   const autoRun = activeProject.studioAutoRun;
   const [reading, setReading] = useState(false);
   const [rereadingId, setRereadingId] = useState<string | null>(null);
@@ -413,7 +428,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     // Mô tả gửi đủ 1500 ký tự như ô UI (P1-4) — trước đây chỉ slice(0, 500).
     // Giá chỉ nhắc khi tắt checkbox "Không nhắc giá" và giá đọc được (P2-2:
     // trước đây giá rỗng vẫn sinh ra "Giá: ." trong prompt).
-    prompt: `Review sản phẩm: ${product.title}. Mẫu kịch bản: ${scriptCfg.template}. Số cảnh: ${scriptCfg.sceneCount}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}. ${product.description ? `Mô tả: ${product.description.slice(0, 1500)} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : product.price ? `Giá: ${product.price}.` : ''} ${product.note}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
+    prompt: `Review sản phẩm: ${product.title}. Mẫu kịch bản: ${scriptCfg.template}. Số cảnh: ${scriptCfg.sceneCount}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}. ${product.description ? `Mô tả: ${product.description.slice(0, 1500)} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : product.price ? `Giá: ${product.price}.` : ''} ${product.note} ${scriptCfg.generalIdea} ${scriptCfg.hasDialogue ? 'Có thoại bằng ' + scriptCfg.language + ', vùng ' + scriptCfg.region + '.' : 'Không có lời thoại.'}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
     backgroundRef: activeProject.bgMode === 'reference' ? { image: activeProject.bgImage, mediaId: activeProject.bgMediaId } : undefined,
     lockedCharacters: cast,
     lockedProductImages: product.selectedImages
@@ -508,7 +523,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             `Mẫu: ${scriptCfg.template}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}.`,
             `Thông tin sản phẩm: ${product.description.slice(0, 1500)}. Ghi chú: ${product.note}.`,
             noPriceMention ? 'Không nhắc giá.' : (product.price ? `Giá đã đọc: ${product.price}.` : 'Không tự thêm giá.'),
-            scriptCfg.hasDialogue ? `Viết lời thoại bằng ${scriptCfg.language}, vừa với thời lượng từng cảnh.` : 'Không có lời thoại; dialogue để trống.',
+            scriptCfg.hasDialogue ? `Viết lời thoại bằng ${scriptCfg.language}, vùng ${scriptCfg.region}, vừa với thời lượng từng cảnh.` : 'Không có lời thoại; dialogue để trống.',
             scriptCfg.generalIdea, castAnchor
           ];
           const generated = await generateQuickScriptScenes({
@@ -561,6 +576,80 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       };
     });
     onOpenStudio?.();
+  };
+
+  const canDraft = Boolean(requestedSceneCount && validProducts.length && !draftingProjectId && !quickDraft && autoRun?.status !== 'running');
+  const quickScenes = activeProject.scenes.filter((scene) => scene.quickProductId);
+  const imageTargets = quickScenes.filter((scene) => !scene.imageUrl && !scene.imageMediaId && !hasSceneVideo(scene));
+  const videoTargets = quickScenes.filter((scene) => !hasSceneVideo(scene) && scene.imageApproved && (scene.imageUrl || scene.imageMediaId));
+  const hasMergeClip = activeProject.scenes.some(hasSceneVideo) || activeProject.capturedClips.length > 0;
+  const openDraftPreview = () => draftPreviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  const importQuickScript = () => {
+    if (!canDraft || !requestedSceneCount || !manualScriptText.trim()) return;
+    const product = validProducts.find(({ id }) => id === selectedProductId) || (validProducts.length === 1 ? validProducts[0] : undefined);
+    const projectId = activeProject.id;
+    try {
+      if (!product) throw new Error('Chọn sản phẩm nhận kịch bản ở bảng bên phải.');
+      const payload = JSON.parse(manualScriptText);
+      if (!Array.isArray(payload?.scenes) || payload.scenes.length !== requestedSceneCount) {
+        throw new Error('Kịch bản phải có đúng ' + requestedSceneCount + ' cảnh.');
+      }
+      const scenes: SceneItem[] = [];
+      for (let start = 0; start < payload.scenes.length; start += 20) {
+        const checked = validateCreateScenesPayload({ ...payload, scenes: payload.scenes.slice(start, start + 20) }, {
+          expectedAspectRatio: scriptCfg.aspectRatio, hasDialogue: scriptCfg.hasDialogue,
+          validCharacterIds: cast.map(({ id }) => id)
+        });
+        if (!checked.ok || !checked.normalizedScenes) throw new Error(checked.errors.join(' '));
+        for (const scene of checked.normalizedScenes) {
+          scenes.push({ ...scene, id: crypto.randomUUID(), index: scenes.length + 1,
+            quickProductId: product.id, quickProductTitle: product.title, quickVariantIndex: 1 });
+        }
+      }
+      setDraftError(undefined);
+      updateProjectById(projectId, (project) => ({ ...project, quickScriptDraft: {
+        scenes, sceneCount: requestedSceneCount, aspectRatio: scriptCfg.aspectRatio, hasDialogue: scriptCfg.hasDialogue
+      } }));
+    } catch (error) {
+      setDraftError({ projectId, message: error instanceof SyntaxError ? 'Kịch bản không phải JSON hợp lệ.' :
+        error instanceof Error ? error.message : 'Không đọc được kịch bản.' });
+    }
+  };
+
+  const handleQuickAuto = () => {
+    if (autoRun?.status === 'running') {
+      updateProjectById(activeProject.id, (project) => ({
+        ...project, studioAutoRun: { ...autoRun, status: 'paused', reason: 'Đã tạm dừng. Tác vụ đã gửi vẫn tiếp tục.' }
+      }));
+    } else if (quickDraft) {
+      openDraftPreview();
+    } else if (quickScenes.length) {
+      updateProjectById(activeProject.id, (project) => ({
+        ...project, studioAutoRun: {
+          ...startStudioAutoRun(crypto.randomUUID(), project.quickJobs),
+          sceneIds: autoRun?.status === 'paused' && autoRun.sceneIds ? autoRun.sceneIds : quickScenes.map(({ id }) => id)
+        }
+      }));
+      onOpenStudio?.();
+    } else {
+      void handleDraftBatch();
+    }
+  };
+
+  const sendQuickScenes = async (kind: 'image' | 'video') => {
+    const scenes = kind === 'image' ? imageTargets : videoTargets;
+    if (!scenes.length || autoRun?.status === 'running') return;
+    try {
+      const { count } = await queueMuseScenes(api, activeProject, characters, scenes, kind, updateProjectById);
+      updateProjectById(activeProject.id, (project) => ({
+        ...project, studioView: 'scenes', studioStep: kind === 'image' ? 'step2' : 'step3'
+      }));
+      addLog(count ? 'Đã xếp hàng ' + count + ' tác vụ Muse.' : 'Các cảnh đang có tác vụ xử lý.');
+      if (latestQuickProjectId.current === activeProject.id) onOpenStudio?.();
+    } catch (error) {
+      setDraftError({ projectId: activeProject.id, message: error instanceof Error ? error.message : 'Không xếp được tác vụ Muse.' });
+    }
   };
 
   const handleRetryJob = async (job: QuickJob) => {
@@ -824,6 +913,50 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           </div>
         </div>
 
+        <label className="label" htmlFor="quick-video-idea">Ý TƯỞNG VIDEO</label>
+        <textarea id="quick-video-idea" className="textarea" style={{ minHeight: 70, marginBottom: 8 }}
+          value={scriptCfg.generalIdea} onChange={(event) => {
+            const generalIdea = event.target.value;
+            setScriptCfg((config) => ({ ...config, generalIdea }));
+          }} placeholder="Nhập ý tưởng chung cho các sản phẩm trong lô…" />
+        <button className="btn btn-ruby" type="button" disabled={!canDraft}
+          style={{ width: '100%', marginBottom: 8 }} onClick={handleDraftBatch}>
+          <Sparkles size={14} /> {draftingProjectId === activeProject.id ? 'Đang lập kịch bản…' : 'Lập kịch bản bằng AI'}
+        </button>
+        <label className="label" htmlFor="quick-script-json">KỊCH BẢN</label>
+        <textarea id="quick-script-json" className="textarea" style={{ minHeight: 76, marginBottom: 6 }}
+          value={manualScriptText} onChange={(event) => {
+            const quickScriptInput = event.target.value;
+            updateProjectById(activeProject.id, (project) => ({ ...project, quickScriptInput }));
+          }}
+          placeholder="Dán JSON create_scenes cho sản phẩm đã chọn. Bản nháp AI hiển thị bên phải." />
+        <button type="button" className="btn" style={{ marginBottom: 12 }}
+          disabled={!quickDraft && (!canDraft || !manualScriptText.trim())}
+          onClick={quickDraft ? openDraftPreview : importQuickScript}>Kiểm tra &amp; xem trước kịch bản</button>
+
+        <div className="card-title" style={{ color: '#facc15' }}>LỜI THOẠI &amp; KỸ THUẬT</div>
+        <div className="seg-group" style={{ marginBottom: 8 }}>
+          {[false, true].map((enabled) => (
+            <button key={String(enabled)} type="button" aria-pressed={scriptCfg.hasDialogue === enabled}
+              className={'seg-btn' + (scriptCfg.hasDialogue === enabled ? ' active' : '')}
+              onClick={() => setScriptCfg((config) => ({ ...config, hasDialogue: enabled }))}>
+              {enabled ? 'Có thoại' : 'Không thoại'}
+            </button>
+          ))}
+        </div>
+        <label className="label" htmlFor="quick-muse-account">TÀI KHOẢN MUSE</label>
+        <select id="quick-muse-account" className="select" style={{ marginBottom: 8 }}
+          value={scriptCfg.preferredAccountId || 'auto'} onChange={(event) => {
+            const preferredAccountId = event.target.value;
+            setScriptCfg((config) => ({ ...config, preferredAccountId }));
+          }}>
+          <option value="auto">Muse: Tự động</option>
+          {scriptCfg.preferredAccountId && scriptCfg.preferredAccountId !== 'auto' &&
+            !museAccounts.some(({ id }) => id === scriptCfg.preferredAccountId) &&
+            <option value={scriptCfg.preferredAccountId}>Tài khoản đang chọn chưa sẵn sàng</option>}
+          {museAccounts.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+        </select>
+
         <div className="grid-2" style={{ marginBottom: 8 }}>
           <div>
             <label className="label">NGÔN NGỮ</label>
@@ -882,7 +1015,25 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           <span>Không nhắc giá trong video (affiliate)</span>
         </label>
 
-
+        <div style={{ display: 'grid', gap: 6, borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
+          <button className="btn btn-auto-create" type="button"
+            disabled={autoRun?.status !== 'running' && (Boolean(draftingProjectId) || (!quickDraft && !quickScenes.length && !canDraft))}
+            onClick={handleQuickAuto}>
+            <Zap size={14} /> {autoRun?.status === 'running' ? 'Tạm dừng tự động' : autoRun?.status === 'paused' ? 'Tiếp tục tự động' : 'Tự động tạo'}
+          </button>
+          <button className="btn" type="button" disabled={!canDraft && !quickDraft}
+            onClick={quickDraft ? openDraftPreview : handleDraftBatch}>1. Tạo bản nháp</button>
+          <button className="btn" type="button" disabled={!imageTargets.length || autoRun?.status === 'running'}
+            onClick={() => void sendQuickScenes('image')}>2. Tạo ảnh tất cả cảnh</button>
+          <button className="btn" type="button" disabled={!videoTargets.length || autoRun?.status === 'running'}
+            onClick={() => void sendQuickScenes('video')}>3. Tạo video tất cả cảnh</button>
+          <button className="btn" type="button" disabled={!hasMergeClip} onClick={() => {
+            const result = navigateToStep('step4', activeProject.id);
+            if (result.ok) onOpenStudio?.();
+            else setDraftError({ projectId: activeProject.id, message: result.reason || 'Chưa mở được bước Ghép phim.' });
+          }}>4. Ghép phim</button>
+        </div>
+        {draftError?.projectId === activeProject.id && <p role="alert">{draftError.message}</p>}
       </div>
 
       {/* Cột phải Làm nhanh */}
@@ -1034,11 +1185,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             </div>
           ))}
 
-          <button className="btn btn-yellow" type="button" disabled={!requestedSceneCount || Boolean(draftingProjectId) || !validProducts.length || Boolean(quickDraft) || autoRun?.status === 'running'} onClick={handleDraftBatch}>
-            {draftingProjectId === activeProject.id ? 'Đang lập kịch bản…' : 'Lập kịch bản nhiều cảnh cho lô'}
-          </button>
-          {draftError?.projectId === activeProject.id && <p role="alert">{draftError.message}</p>}
-          {quickDraft && <section className="card" aria-label="Kịch bản nhiều cảnh">
+          {quickDraft && <section ref={draftPreviewRef} className="card" aria-label="Kịch bản nhiều cảnh">
             <p>{quickDraft.scenes.length} cảnh chờ duyệt</p>
             <ol>{quickDraft.scenes.map((scene) => <li key={scene.id}>
               <strong>{scene.quickProductTitle} · Biến thể {scene.quickVariantIndex}</strong> · {scene.visualPrompt}

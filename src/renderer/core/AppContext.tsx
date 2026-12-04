@@ -247,6 +247,7 @@ export interface ProjectData {
   studioStep?: 'step1' | 'step2' | 'step3' | 'step4';
   studioView?: 'scenes' | 'merge';
   studioAutoRun?: StudioAutoRun;
+  quickScriptInput?: string;
   quickScriptDraft?: { aspectRatio: ScriptConfig['aspectRatio']; hasDialogue: boolean; sceneCount?: number; scenes: SceneItem[] };
   pendingAiProposals?: PendingAiProposal[];
   scriptResponseTimings?: Array<{ requestId: string; durationMs: number }>;
