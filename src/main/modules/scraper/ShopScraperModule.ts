@@ -83,6 +83,8 @@ export class ShopScraperModule implements AppModule {
       title: 'Trình duyệt Sản phẩm (Shopee / TikTok)',
       webPreferences: {
         partition: SHOP_PARTITION,
+        // Shopee renders product details and thumbnails after the initial page load.
+        backgroundThrottling: false,
         contextIsolation: true,
         nodeIntegration: false
       }
@@ -506,6 +508,13 @@ export class ShopScraperModule implements AppModule {
       if (!retried && !result.verifyKind && !result.isErrorPage && this.isEmptyExtract(result)) {
         result = await readPage();
         if (!result || this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
+      }
+      // Keep the loaded product page alive when only the header has rendered.
+      // Reloading here would cancel the description and gallery requests.
+      if (!result.verifyKind && !result.isErrorPage && shopProductKey(result.url) &&
+          !result.hasDescription && rankImageUrls(result.images).length === 0) {
+        const later = await this.waitForProductReady(win, 6000);
+        if (later && (later.verifyKind || shopProductKey(later.url) === shopProductKey(result.url))) result = later;
       }
       // Captcha / đăng nhập / chặn: mở cửa sổ cho người dùng xác minh tay rồi
       // tự đọc lại link đang dở, thay vì bắt bấm "Đọc lại" tay từng sản phẩm.

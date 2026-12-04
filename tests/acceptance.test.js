@@ -5596,6 +5596,25 @@ test('Shop product retries a transient read once and skips retrying a known miss
     loads = 0;
     assert.equal((await shop.readProduct(url)).errorKind, 'error-page');
     assert.equal(loads, 1);
+
+    missing = false;
+    loads = 0;
+    shop.loadWithTimeout = async () => { loads++; };
+    const waits = [];
+    shop.waitForProductReady = async (_window, timeoutMs) => {
+      waits.push(timeoutMs);
+      return {
+        url, verifyKind: null, isErrorPage: false, title: 'Áo len',
+        description: timeoutMs === 6000 ? 'Mô tả tải muộn' : '', hasDescription: timeoutMs === 6000,
+        priceCandidates: [], originalPriceCandidates: [],
+        images: timeoutMs === 6000 ? ['https://cdn.example.org/shirt.jpg'] : []
+      };
+    };
+    const hydrated = await shop.readProduct(url);
+    assert.deepEqual(waits, [10000, 6000]);
+    assert.equal(loads, 1, 'Chờ dữ liệu tải muộn trên cùng trang');
+    assert.equal(hydrated.product.description, 'Mô tả tải muộn');
+    assert.deepEqual(hydrated.product.images, ['https://cdn.example.org/shirt.jpg']);
   } finally {
     Module._load = originalLoad;
     fs.rmSync(tmpDir, { recursive: true, force: true });
