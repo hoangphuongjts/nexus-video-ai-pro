@@ -11,7 +11,7 @@ import { hasSceneVideo, markUnacknowledgedQuickJobs, validateCreateScenesPayload
 import { generateQuickScriptScenes, parseQuickSceneCount } from './quickScriptScenes';
 import { loadShopProductImages } from './shopProductImages';
 import { abortable } from '../../../shared/abortable';
-import { isShopInterfaceImage } from '../../../shared/shopScrape';
+import { isShopInterfaceImage, shopProductKey } from '../../../shared/shopScrape';
 import { parseProductLine, pickProductTitle } from '../../../shared/quickProductLine';
 import { DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, isOfflinePresetName, resolvePresetForVoiceName } from '../../../shared/voiceNameMap';
 import { KOKORO_VOICES, kokoroVoiceByVoiceName, kokoroVoiceLabel } from '../../../shared/kokoroVoices';
@@ -35,22 +35,29 @@ const QUICK_LANGUAGES = [
   'Español'
 ];
 const QUICK_REGIONS = ['Miền Bắc (Hà Nội)', 'Miền Nam (Sài Gòn)', 'Miền Tây'];
+type ReadLink = Pick<ReturnType<typeof parseProductLine>, 'url' | 'title'>;
+
+function matchesProductLink(product: QuickProduct, url: string): boolean {
+  const key = shopProductKey(url);
+  return product.sourceUrl === url || product.url === url || Boolean(key && shopProductKey(product.url) === key);
+}
+
 type LinkReadProgress = {
   projectId: string;
   stage: 'page' | 'images' | 'stopping';
 } & (
-  | { kind: 'batch'; url: string; title: string; index: number; total: number }
+  | { kind: 'batch'; links: ReadLink[]; index: number }
   | { kind: 'product'; productId: string }
 );
 
-function QuickLinkProgress({ progress, showTitle = false }: { progress: LinkReadProgress; showTitle?: boolean }) {
+function QuickLinkProgress({ progress }: { progress: LinkReadProgress }) {
   const action = progress.stage === 'stopping' ? 'Đang dừng đọc link' :
     progress.stage === 'images' ? 'Đang tải ảnh từ link' :
     progress.kind === 'product' ? 'Đang đọc lại sản phẩm' : 'Đang đọc link';
-  const label = progress.kind === 'batch' ? `${action} ${progress.index + 1}/${progress.total}` : action;
+  const label = progress.kind === 'batch' ? `${action} ${progress.index + 1}/${progress.links.length}` : action;
   return (
     <div className="quick-link-progress">
-      <div role="status">{label}…{showTitle && progress.kind === 'batch' && progress.title && <span> {progress.title}</span>}</div>
+      <div role="status">{label}…</div>
       <div className="quick-link-progress-track" role="progressbar" aria-label={label}><span /></div>
     </div>
   );
@@ -139,8 +146,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const reading = linkRead?.kind === 'batch';
   const rereadingId = linkRead?.kind === 'product' ? linkRead.productId : undefined;
   const visibleLinkRead = linkRead?.projectId === activeProject.id ? linkRead : undefined;
+  const activeLink = visibleLinkRead?.kind === 'batch' ? visibleLinkRead.links[visibleLinkRead.index] : undefined;
+  const waitingLinks = visibleLinkRead?.kind === 'batch' ? visibleLinkRead.links.slice(visibleLinkRead.index + 1) : [];
   const linkReadProductId = visibleLinkRead?.kind === 'product' ? visibleLinkRead.productId :
-    visibleLinkRead && products.find((product) => product.sourceUrl === visibleLinkRead.url || product.url === visibleLinkRead.url)?.id;
+    activeLink && products.find((product) => matchesProductLink(product, activeLink.url))?.id;
   const [noPriceMention, setNoPriceMention] = useState(true);
   const [variantsPerProd, setVariantsPerProd] = useState(1);
   const [showCharModal, setShowCharModal] = useState(false);
@@ -226,7 +235,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       .filter(Boolean);
     if (!lines.length) return addLog('Hãy dán ít nhất 1 link Shopee / TikTok Shop hợp lệ.', 'warning');
     const entries = lines.map(parseProductLine);
-    const withUrl = entries.filter((e) => e.url);
+    const seenLinks = new Set<string>();
+    const withUrl = entries.filter(({ url }) => {
+      if (!url) return false;
+      const key = shopProductKey(url) || url;
+      if (seenLinks.has(key)) return false;
+      seenLinks.add(key);
+      return true;
+    });
     const withoutUrl = entries.filter((e) => !e.url);
     // Dòng không có link: thêm làm sản phẩm nhập tay với tên/giá đã tách từ dòng.
     for (const entry of withoutUrl) {
@@ -255,11 +271,8 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     // kiểm tra cờ sau mỗi link — bấm "Dừng đọc link" dừng thật cả lượt (P0-2).
     setReadErrors((errors) => retryUrl ? errors.filter((error) => error.url !== retryUrl) : []);
     stopRequestedRef.current = false;
-    const progressFor = (entry: typeof withUrl[number], index: number): LinkReadProgress => ({
-      kind: 'batch', projectId: activeProject.id, stage: 'page',
-      url: entry.url, title: entry.title, index, total: withUrl.length
-    });
-    setLinkRead(progressFor(withUrl[0], 0));
+    const batch = { kind: 'batch' as const, projectId: activeProject.id, stage: 'page' as const, links: withUrl, index: 0 };
+    setLinkRead(batch);
     try {
       await api.shopBeginRead?.().catch(() => {});
       for (const [index, entry] of withUrl.entries()) {
@@ -267,7 +280,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           addLog('[Làm nhanh] Đã dừng đọc link theo yêu cầu.', 'warning');
           break;
         }
-        const progress = progressFor(entry, index);
+        const progress = { ...batch, index };
         setLinkRead(progress);
         addLog(`[Làm nhanh] Đang đọc link: ${entry.url}`);
         let res: any;
@@ -310,15 +323,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             }
           }
           setProducts((prev) => {
-            const saved = prev.find((item) => item.sourceUrl === entry.url ||
-              (item.url && item.url === (p.url || entry.url)));
+            const saved = prev.find((item) => matchesProductLink(item, entry.url) || matchesProductLink(item, p.url || entry.url));
             const next = {
               id: saved?.id || crypto.randomUUID(),
               url: p.url || entry.url,
               sourceUrl: entry.url,
               title: pickProductTitle(p.title, entry.title || saved?.title),
-              price: p.price || entry.price || saved?.price || '',
-              priceValue: p.priceValue ?? saved?.priceValue,
+              price: p.price || entry.price || (saved?.priceValue === undefined ? saved?.price : '') || '',
+              priceValue: p.priceValue,
               description: p.description || saved?.description || '',
               ...applyShopPictureSet(saved, photos),
               note: saved?.note || '',
@@ -413,8 +425,8 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                   ...x,
                   url: p.url || x.url,
                   title: pickProductTitle(p.title, x.title),
-                  price: p.price || x.price,
-                  priceValue: p.priceValue ?? x.priceValue,
+                  price: p.price || (x.priceValue === undefined ? x.price : ''),
+                  priceValue: p.priceValue,
                   description: p.description || x.description,
                   ...applyShopPictureSet(x, pictures)
                 }
@@ -1205,9 +1217,6 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
 
         <div className="card">
           <div className="card-title" style={{ color: '#facc15' }}>2. KIỂM TRA SẢN PHẨM (BẤM ẢNH ĐỂ CHỌN / BỎ, TỐI ĐA 5 ẢNH GỬI MUSE)</div>
-          {visibleLinkRead && !products.some((product) => product.id === linkReadProductId) && (
-            <div className="quick-link-placeholder"><QuickLinkProgress progress={visibleLinkRead} showTitle /></div>
-          )}
           {products.length > 0 && (
             <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 8 }}>
               <button
@@ -1233,7 +1242,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               <div className="row" style={{ marginBottom: 10 }}>
                 <span className="badge" style={{ background: '#eab308', color: '#000', fontWeight: 700 }}>{idx + 1}</span>
                 <input className="input" style={{ flex: 1 }} placeholder="Tên sản phẩm" value={prod.title} onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, title: e.target.value } : x))} />
-                <input className="input" style={{ width: 130 }} placeholder="Giá" value={prod.price} onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, price: e.target.value } : x))} />
+                <input className="input" style={{ width: 130 }} placeholder="Giá" value={prod.price} onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, price: e.target.value, priceValue: undefined } : x))} />
                 {prod.url ? (
                   <>
                     <button className="btn" title="Đọc lại link để cập nhật tên/giá/mô tả/ảnh mới nhất" disabled={reading || Boolean(rereadingId)} onClick={() => void handleRereadProduct(prod)}>
@@ -1248,6 +1257,8 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               </div>
 
               {visibleLinkRead && linkReadProductId === prod.id && <QuickLinkProgress progress={visibleLinkRead} />}
+              {linkReadProductId !== prod.id && waitingLinks.some((link) => matchesProductLink(prod, link.url)) &&
+                <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>Chờ đọc link</div>}
               {prod.commission ? (
                 <div style={{ fontSize: 11.5, color: '#4ade80', marginBottom: 8 }}>Hoa hồng: {prod.commission}</div>
               ) : null}
@@ -1294,18 +1305,31 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                 onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, note: e.target.value } : x))}
               />
               <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8, marginBottom: 4 }}>
-                Mô tả đọc được từ shop (sửa được, tối đa 1500 ký tự) — gửi kèm cho Muse khi tạo video
+                Mô tả sản phẩm · {prod.description.length}/1500 ký tự
               </div>
               <textarea
                 className="textarea"
                 style={{ minHeight: 52, fontSize: 12, marginBottom: 0 }}
-                placeholder="Mô tả đọc được từ shop…"
+                placeholder="Chưa có mô tả. Bấm Đọc lại hoặc nhập mô tả tại đây."
                 maxLength={1500}
                 value={prod.description}
                 onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, description: e.target.value } : x))}
               />
             </div>
           ))}
+          {visibleLinkRead?.kind === 'batch' && visibleLinkRead.links.slice(visibleLinkRead.index).map((link, offset) => {
+            if (products.some((product) => matchesProductLink(product, link.url))) return null;
+            return (
+              <div className="quick-link-placeholder" key={link.url}>
+                <div className="row" style={{ marginBottom: 8 }}>
+                  <strong>{link.title || `Link ${visibleLinkRead.index + offset + 1}`}</strong>
+                  <span className="muted" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{link.url}</span>
+                </div>
+                {offset === 0 ? <QuickLinkProgress progress={visibleLinkRead} /> :
+                  <span className="muted" style={{ fontSize: 12 }}>Chờ đọc link</span>}
+              </div>
+            );
+          })}
 
           {quickDraft && <section ref={draftPreviewRef} className="card" aria-label="Kịch bản nhiều cảnh">
             <p>{quickDraft.scenes.length} cảnh chờ duyệt</p>

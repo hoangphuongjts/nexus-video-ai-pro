@@ -6,7 +6,6 @@ import type { EventBus } from '../../core/EventBus';
 import type { ProxyModule } from '../proxy/ProxyModule';
 import type { FfmpegModule } from '../media/FfmpegModule';
 import {
-  isAffiliateShopeeUrl,
   isProductPageUrl,
   pickPriceFromCandidates,
   rankImageUrls,
@@ -256,32 +255,21 @@ export class ShopScraperModule implements AppModule {
     });
   }
 
-  /** Chờ trang render xong dữ liệu sản phẩm (giá/gallery/tiêu đề) thay vì đợi
-   * cố định 2,5s: Shopee/TikTok là SPA nặng, mạng chậm thì 2,5s chưa hydrate
-   * kịp, mạng nhanh thì 2,5s là lãng phí. Link affiliate cần thêm điều kiện
-   * href đã rời khỏi miền affiliate (SPA chuyển hướng bằng JS). */
-  private async waitForProductReady(win: BrowserWindow, timeoutMs: number): Promise<void> {
-    const startedAt = Date.now();
-    const deadline = startedAt + timeoutMs;
+  /** Chờ ảnh và mô tả của đúng sản phẩm khi trang tải hai phần này sau tiêu đề. */
+  private async waitForProductReady(win: BrowserWindow, timeoutMs: number) {
+    const deadline = Date.now() + timeoutMs;
+    let latest: Awaited<ReturnType<ShopScraperModule['extractProduct']>> | undefined;
     while (Date.now() < deadline) {
       if (this.aborted || win.isDestroyed()) return;
-      const state = await win.webContents
-        .executeJavaScript(
-          `(() => ({ href: location.href, hasPrice: /(?:₫|đ|VND)\\s*[0-9.,]+|[0-9.,]+\\s*(?:₫|đ|VND)/i.test(document.body?.innerText || ''), imgs: document.querySelectorAll('img').length, title: (document.querySelector('h1')?.innerText || document.title || '').trim() }))()`
-        )
-        .catch(() => null);
-      if (!state) {
-        await new Promise((r) => setTimeout(r, 500));
-        continue;
+      const state = await this.extractProduct(win).catch(() => undefined);
+      if (state) {
+        latest = state;
+        if (state.verifyKind || state.isErrorPage) return state;
+        if (shopProductKey(state.url) && state.title && state.hasDescription && state.images.length) return state;
       }
-      // Giá là tín hiệu chắc nhất. Đường "đã render" (tiêu đề + ảnh, đã rời
-      // miền affiliate) chỉ tính sau tối thiểu 2s để tránh trả về khi SPA mới
-      // vẽ khung mà chưa hydrate dữ liệu.
-      const leftAffiliate = !isAffiliateShopeeUrl(state.href);
-      const settled = leftAffiliate && Boolean(state.title) && state.imgs >= 3 && Date.now() - startedAt >= 2000;
-      if (state.hasPrice || settled) return;
       await new Promise((r) => setTimeout(r, 500));
     }
+    return latest;
   }
 
   private async extractProduct(win: BrowserWindow): Promise<{
@@ -290,6 +278,7 @@ export class ShopScraperModule implements AppModule {
     isErrorPage: boolean;
     title: string;
     description: string;
+    hasDescription: boolean;
     priceCandidates: string[];
     originalPriceCandidates: string[];
     images: string[];
@@ -299,7 +288,8 @@ export class ShopScraperModule implements AppModule {
         const href = location.href;
         const bodyText = (document.body?.innerText || '');
         const lower = bodyText.toLowerCase();
-        const titleText = (document.querySelector('h1')?.innerText || '').trim();
+        const titleNode = document.querySelector('h1');
+        const titleText = (titleNode?.innerText || '').trim();
         const docTitle = document.title || '';
         const hasPasswordInput = Boolean(document.querySelector('input[type="password"]'));
         const isLoginUrl = /\\/buyer\\/login/i.test(href) || /(^|\\/)login(\\/|$|\\?)/i.test(href);
@@ -315,8 +305,8 @@ export class ShopScraperModule implements AppModule {
           : null;
         const isErrorPage = /404|không tìm thấy|page not found|trang không tồn tại/i.test(docTitle) ||
           /^\\s*404\\b/.test(bodyText) || lower.includes('trang này không tồn tại');
-        const title = titleText ||
-          document.querySelector('meta[property="og:title"]')?.content?.trim() || docTitle || '';
+        const metaTitle = document.querySelector('meta[property="og:title"]')?.content?.trim() || docTitle;
+        const title = titleText || (/^shopee(?: affiliate program| việt nam|\\s*[|–-]|$)/i.test(metaTitle) ? '' : metaTitle);
         const productKeyFor = (${shopProductKey.toString()});
         const pageKey = productKeyFor(href);
         const normalizeName = (value) => String(value || '').normalize('NFC').trim().replace(/\\s+/g, ' ').toLowerCase();
@@ -353,40 +343,89 @@ export class ShopScraperModule implements AppModule {
         };
         const descriptionSelector = '[data-testid="product-description"], [data-e2e="product-description"], [class*="product-description" i], [id="product-description"]';
         const descriptionNode = [...document.querySelectorAll(descriptionSelector)].find(belongsToProduct);
+        const headings = [...document.querySelectorAll('h2,h3,[role="heading"]')];
+        const sectionText = (pattern) => {
+          const heading = headings.find((node) => pattern.test(normalizeName(node.innerText)) && belongsToProduct(node));
+          if (!heading) return '';
+          for (let node = heading, depth = 0; depth < 3 && node?.parentElement; node = node.parentElement, depth++) {
+            const parts = [];
+            for (let sibling = node.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+              if (!belongsToProduct(sibling) || sibling.matches('h2,[role="heading"][aria-level="2"]') || sibling.querySelector('h2,[role="heading"][aria-level="2"]')) break;
+              const text = sibling.innerText?.trim();
+              if (text) parts.push(text);
+            }
+            if (parts.length) return parts.join('\\n');
+            if (node.nextElementSibling) break;
+          }
+          return '';
+        };
         const rawDescription = typeof productRecord?.description === 'string' ? productRecord.description.trim() : '';
         const metadataDescription = rawDescription && /[<&]/.test(rawDescription)
           ? new DOMParser().parseFromString(rawDescription, 'text/html').body.textContent.trim()
           : rawDescription;
-        const description = (descriptionNode?.innerText?.trim() || metadataDescription || '').slice(0, 1500);
-        // Giá: JSON-LD của sản phẩm đích -> meta -> selector -> regex toàn trang.
+        const mainDescription = sectionText(/^(?:mô tả sản phẩm|product description)$/i) || descriptionNode?.innerText?.trim() || metadataDescription;
+        const specifications = sectionText(/^(?:chi tiết sản phẩm|thông số sản phẩm|product specifications)$/i);
+        const description = [specifications && '[Chi tiết sản phẩm]\\n' + specifications.slice(0, mainDescription ? 450 : 1470), mainDescription]
+          .filter(Boolean).join('\\n\\n').slice(0, 1500);
         const priceCandidates = [];
+        const explicitPrice = /^(?:(?:₫|đ|VND)\\s*\\d[\\d.,]*|\\d[\\d.,]*\\s*(?:₫|đ|VND))$/i;
+        const addStructuredPrice = (value, currency) => {
+          if (value == null || (currency && String(currency).toUpperCase() !== 'VND')) return;
+          const amount = String(value).trim();
+          if (explicitPrice.test(amount)) priceCandidates.push(amount);
+          else if (/^\\d+(?:[.]0+)?$/.test(amount)) priceCandidates.push(String(Math.round(Number(amount))) + 'đ');
+        };
         const offers = productRecord?.offers;
         for (const offer of [offers].flat()) {
-          if (offer?.price != null) priceCandidates.push(String(offer.price));
+          addStructuredPrice(offer?.price ?? offer?.lowPrice, offer?.priceCurrency);
         }
         document.querySelectorAll('meta[property="product:price:amount"], meta[property="og:price:amount"]').forEach((m) => {
-          const c = m.getAttribute('content'); if (c) priceCandidates.push(c);
+          addStructuredPrice(m.getAttribute('content'), document.querySelector('meta[property="product:price:currency"], meta[property="og:price:currency"]')?.content);
         });
-        document.querySelectorAll('[itemprop="price"], [class*="price"]').forEach((el) => {
-          const t = (el.innerText || '').trim();
-          if (t && t.length < 20 && /(?:₫|đ|VND)/.test(t) && !/giảm|mua|freeship|ship/i.test(t)) priceCandidates.push(t);
-        });
-        const moneyMatches = bodyText.match(/(?:₫|đ|VND)\\s*[0-9.,]+|[0-9.,]+\\s*(?:₫|đ|VND)/gi) || [];
-        moneyMatches.slice(0, 10).forEach((m) => priceCandidates.push(m));
         const originalPriceCandidates = [];
-        document.querySelectorAll('s, del, [class*="original"], [class*="strike"]').forEach((el) => {
-          const t = (el.innerText || '').trim();
-          if (t && t.length < 20) originalPriceCandidates.push(t);
-        });
+        const oldPriceSelector = 's,del,[class*="original" i],[class*="strike" i],[class*="line-through" i]';
+        let galleryRoot;
+        const isShopeePhoto = (src) => /^https?:\\/\\/[^/]+[.]img[.]susercontent[.]com\\/file\\//i.test(src);
+        if (pageKey.startsWith('shopee:')) {
+          const hasShopeePhotos = (region) => [...region.querySelectorAll('img')].some((img) =>
+            belongsToProduct(img) && isShopeePhoto(img.currentSrc || img.src || img.getAttribute('data-src') || ''));
+          const sectionHeadings = headings.filter((heading) => /^(?:chi tiết sản phẩm|mô tả sản phẩm|product specifications|product description)$/i.test(normalizeName(heading.innerText)));
+          for (let branch = titleNode, depth = 0; branch?.parentElement && depth < 7; branch = branch.parentElement, depth++) {
+            const region = branch.parentElement;
+            if (region.matches('main,body') || sectionHeadings.some((heading) => region.contains(heading))) break;
+            if (!priceCandidates.length) {
+              for (const el of region.querySelectorAll('[itemprop="price"], [class*="price" i], div, span')) {
+                if (!belongsToProduct(el)) continue;
+                const amount = el.innerText?.trim();
+                if (!explicitPrice.test(amount || '')) continue;
+                if (el.closest(oldPriceSelector)) originalPriceCandidates.push(amount);
+                else priceCandidates.push(amount);
+              }
+            }
+            for (let sibling = branch.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+              if (!hasShopeePhotos(sibling)) continue;
+              galleryRoot = sibling;
+              break;
+            }
+            if (galleryRoot) break;
+          }
+        }
+        if (!priceCandidates.length) {
+          for (const el of document.querySelectorAll('[itemprop="price"], [data-testid="product-price"], [data-e2e="product-price"]')) {
+            if (!belongsToProduct(el) || el.closest(oldPriceSelector)) continue;
+            addStructuredPrice(el.getAttribute('content') || el.innerText, el.closest('[itemscope]')?.querySelector('[itemprop="priceCurrency"]')?.getAttribute('content'));
+          }
+        }
         const gallerySelector = '[data-testid="product-gallery"], [data-e2e="product-gallery"], [class*="product-gallery" i], [class*="product-image" i]';
         const galleryImages = [];
         const junk = /avatar|icon|logo|badge|banner|promo|suggest|recommend|placeholder|sprite|pixel|tracking|advert|qrcode|qr-code|download-app/i;
         for (const img of document.querySelectorAll('img')) {
-          if (!img.closest(gallerySelector) || !belongsToProduct(img)) continue;
+          if (!belongsToProduct(img)) continue;
           if (/^(avatar|logo|mã qr|qr code)(?:$| )/i.test((img.alt || '').trim())) continue;
           const lazySrc = img.getAttribute('data-src') || img.getAttribute('data-original') || '';
           const src = img.complete && !img.naturalWidth ? lazySrc : img.currentSrc || img.src || lazySrc;
           if (!src || !/^https?:\\/\\//i.test(src) || junk.test(src)) continue;
+          if (!img.closest(gallerySelector) && !(galleryRoot?.contains(img) && isShopeePhoto(src))) continue;
           const width = img.naturalWidth || img.getBoundingClientRect().width;
           const height = img.naturalHeight || img.getBoundingClientRect().height;
           if ((width && width < 80) || (height && height < 80)) continue;
@@ -396,14 +435,15 @@ export class ShopScraperModule implements AppModule {
           .map((ref) => typeof ref === 'string' ? ref : ref?.contentUrl || ref?.url)
           .filter((src) => typeof src === 'string' && /^https?:\\/\\//i.test(src) && !junk.test(src));
         const images = metadataImages.length ? metadataImages : galleryImages;
-        return { url: href, verifyKind, isErrorPage, title, description, priceCandidates, originalPriceCandidates, images };
+        return { url: href, verifyKind, isErrorPage, title: title || productRecord?.name || '', description,
+          hasDescription: Boolean(mainDescription), priceCandidates, originalPriceCandidates, images };
       })();
     `);
   }
 
-  private isEmptyExtract(result: { title: string; priceCandidates: string[]; images: string[] }): boolean {
+  private isEmptyExtract(result: { title: string; description: string; priceCandidates: string[]; images: string[] }): boolean {
     const usableTitle = result.title && !/shopee affiliate program/i.test(result.title);
-    return !usableTitle && result.priceCandidates.length === 0 && result.images.length === 0;
+    return !usableTitle && !result.description && result.priceCandidates.length === 0 && result.images.length === 0;
   }
 
   /** Sau khi mở cửa sổ xác minh tay (captcha/đăng nhập), chờ tối đa ~120s cho
@@ -450,8 +490,8 @@ export class ShopScraperModule implements AppModule {
       const readPage = async () => {
         await this.loadWithTimeout(win, url, 20000);
         if (this.aborted) return;
-        await this.waitForProductReady(win, 10000);
-        if (!this.aborted) return this.extractProduct(win);
+        const result = await this.waitForProductReady(win, 10000);
+        if (!this.aborted) return result || this.extractProduct(win);
       };
       let result;
       let retried = false;

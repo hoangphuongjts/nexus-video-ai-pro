@@ -184,7 +184,6 @@ body {
   overflow-wrap: anywhere;
 }
 .quick-link-placeholder .quick-link-progress { margin-bottom: 0; }
-.quick-link-progress [role='status'] span { color: var(--muted); }
 .quick-link-progress-track {
   height: 4px;
   border-radius: 4px;

@@ -79,24 +79,22 @@ test('P0-3: handleQuickGenerateDraft tra quickProducts và không đưa URL vào
 
 // ---- P1-1: giá đọc đúng ----
 
-test('P1-1: ưu tiên selector giá, chuẩn hóa số, JSON-LD trước meta/selector/regex', () => {
+test('P1-1: ưu tiên giá JSON-LD và không lấy giá từ toàn trang', () => {
   assert.ok(shopScrapeSrc.includes('normalizePriceValue'), 'có hàm chuẩn hóa giá');
   assert.ok(shopScrapeSrc.includes('pickPriceFromCandidates'), 'có hàm chọn giá theo thứ tự ưu tiên');
   const extract = fnBody(scraperSrc, 'private async extractProduct', 'private isEmptyExtract');
   assert.ok(extract.includes('"application/ld+json"'), 'ưu tiên JSON-LD');
+  assert.ok(!extract.includes('bodyText.match'), 'không đọc số đã bán, voucher hoặc giá gợi ý từ toàn trang');
   const read = fnBody(scraperSrc, 'async readProduct(url: string)', 'async readMusic(url: string)');
   assert.ok(read.includes('pickPriceFromCandidates(result.priceCandidates)'), 'readProduct chọn giá từ danh sách ứng viên');
 });
 
 // ---- P1-2: chờ render xong ----
 
-test('P1-2: chờ render xong — tín hiệu giá + gallery, timeout 10s, thử lại 1 lần khi rỗng', () => {
-  // waitForProductReady poll tín hiệu giá trong innerText + số ảnh (gallery),
-  // đường "đã render" chỉ tính sau tối thiểu 2s để SPA hydrate xong.
+test('P1-2: chờ cả ảnh và mô tả sản phẩm, timeout 10s, thử lại một lần khi rỗng', () => {
   const wait = fnBody(scraperSrc, 'private async waitForProductReady', 'private async extractProduct');
-  assert.ok(wait.includes('hasPrice'), 'chờ tín hiệu giá');
-  assert.ok(wait.includes('imgs >= 3'), 'chờ ảnh gallery');
-  assert.ok(wait.includes('>= 2000'), 'đường đã render tối thiểu 2s');
+  assert.ok(wait.includes('state.hasDescription && state.images.length'), 'không dừng sớm chỉ vì thấy giá hoặc tiêu đề');
+  assert.ok(wait.includes('return latest'), 'trả dữ liệu từng phần nếu hết thời gian chờ');
   const read = fnBody(scraperSrc, 'async readProduct(url: string)', 'async readMusic(url: string)');
   assert.ok(read.includes('waitForProductReady(win, 10000)'), 'timeout chờ tối đa 10s');
   assert.ok(read.includes('isEmptyExtract(result)'), 'thử lại 1 lần khi dữ liệu rỗng');

@@ -97,24 +97,21 @@ test('4. Thẻ sản phẩm có Đọc lại, Xem và ô Mô tả đọc đượ
   );
   const rereadBody = fnBody(quickSrc, 'const handleRereadProduct', 'const handleUploadBg');
   assert.ok(rereadBody.includes('api.shopRead(prod.sourceUrl || prod.url)'), '"Đọc lại" phải đọc lại đúng link của sản phẩm');
-  assert.ok(quickSrc.includes('Mô tả đọc được'), 'thẻ sản phẩm phải có ô "Mô tả đọc được"');
+  assert.ok(quickSrc.includes('value={prod.description}'), 'thẻ sản phẩm phải hiển thị mô tả đã đọc');
   assert.ok(quickSrc.includes('maxLength={1500}'), 'ô mô tả giới hạn 1500 ký tự như Vanzo');
 });
 
 test('5. ShopScraperModule chờ link affiliate Shopee render xong mới đọc', () => {
-  // Việc chờ render đã tách khỏi readProduct thành waitForProductReady (vòng
-  // v2): nhận diện affiliate + poll tín hiệu giá/gallery tới 10s, thử lại 1
-  // lần khi rỗng; extractProduct trả về URL thật sau chuyển hướng.
   const readBody = fnBody(scraperSrc, 'async readProduct(', 'async readMusic(');
   const waitBody = fnBody(scraperSrc, 'private async waitForProductReady', 'private async extractProduct');
   const extractBody = fnBody(scraperSrc, 'private async extractProduct', 'private isEmptyExtract');
   assert.ok(
-    waitBody.includes('isAffiliateShopeeUrl'),
-    'waitForProductReady phải nhận diện link affiliate.shopee.vn'
+    waitBody.includes('shopProductKey(state.url)'),
+    'chỉ hoàn tất sớm sau khi đến URL sản phẩm thật'
   );
   assert.ok(
-    waitBody.includes('hasPrice'),
-    'waitForProductReady phải chờ cho tới khi trang affiliate hiện giá hoặc chuyển khỏi affiliate'
+    waitBody.includes('state.hasDescription && state.images.length'),
+    'chờ cả mô tả và ảnh sau chuyển hướng'
   );
   assert.ok(
     readBody.includes('waitForProductReady(win, 10000)'),

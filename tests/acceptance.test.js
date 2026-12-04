@@ -5619,7 +5619,10 @@ test('Shop scraper keeps photos and descriptions tied to the requested product',
     const back = 'https://cdn.example.org/shirt-back.jpg';
     const wrong = 'https://cdn.example.org/other-shirt.jpg';
     const ownDescription = 'Áo len cổ lọ, chất len dệt, màu nâu.';
-    const ownRecord = { '@type': 'Product', name: 'Áo len', url: 'https://shopee.vn/Ao-len-i.123.456', image: [{ contentUrl: front }], description: ownDescription };
+    const ownRecord = {
+      '@type': 'Product', name: 'Áo len', url: 'https://shopee.vn/Ao-len-i.123.456',
+      image: [{ contentUrl: front }], description: ownDescription, offers: { price: 159000, priceCurrency: 'VND' }
+    };
     const otherRecord = { '@type': 'Product', name: 'Áo len', url: otherUrl, image: wrong, description: 'Mô tả hàng đề xuất' };
     const makeImage = (src, { gallery, excluded, url } = {}) => ({
       src, complete: true, naturalWidth: 500, naturalHeight: 500,
@@ -5633,9 +5636,14 @@ test('Shop scraper keeps photos and descriptions tied to the requested product',
     let resolvedUrl = productUrl;
     let records = [otherRecord, ownRecord];
     let images = [makeImage(wrong), makeImage(wrong, { gallery: true, url: otherUrl }), makeImage(wrong, { gallery: true, excluded: true }), makeImage(back, { gallery: true })];
+    let headings = [];
+    const section = (label, innerText) => ({
+      innerText: label, closest: () => null, parentElement: {},
+      nextElementSibling: { innerText, closest: () => null, matches: () => false, querySelector: () => null }
+    });
     const doc = {
       title: 'Áo len',
-      body: { innerText: 'Áo len' },
+      body: { innerText: 'Áo len · 29đã bán · Mã giảm ₫50.000' },
       querySelector(selector) {
         if (selector === 'h1') return { innerText: 'Áo len' };
         if (selector.startsWith('meta')) return { content: 'Dữ liệu chung toàn trang' };
@@ -5643,6 +5651,7 @@ test('Shop scraper keeps photos and descriptions tied to the requested product',
       },
       querySelectorAll(selector) {
         if (selector === 'img') return images;
+        if (selector === 'h2,h3,[role="heading"]') return headings;
         if (selector === 'script[type="application/ld+json"]') {
           return [{ textContent: JSON.stringify({ '@graph': records }) }];
         }
@@ -5657,10 +5666,16 @@ test('Shop scraper keeps photos and descriptions tied to the requested product',
     const first = await shop.readProduct(productUrl);
     assert.deepEqual(first.product.images, [front]);
     assert.equal(first.product.description, ownDescription);
+    assert.equal(first.product.priceValue, 159000);
     records = [otherRecord];
     const fallback = await shop.readProduct(productUrl);
     assert.deepEqual(fallback.product.images, [back]);
     assert.equal(fallback.product.description, '');
+    assert.equal(fallback.product.price, '');
+    headings = [section('Product Specifications', 'Chất liệu: len'), section('Product Description', ownDescription)];
+    const withoutMetadata = await shop.readProduct(productUrl);
+    assert.equal(withoutMetadata.product.description, '[Chi tiết sản phẩm]\nChất liệu: len\n\n' + ownDescription);
+    headings = [];
     images = images.slice(0, -1);
     const noGallery = await shop.readProduct(productUrl);
     assert.deepEqual(noGallery.product.images, []);
