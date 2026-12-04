@@ -14,7 +14,7 @@ import {
   Eye,
   Volume2
 } from 'lucide-react';
-import { useApp, type QuickJob, type SceneItem, type SceneDialogueLine } from '../../core/AppContext';
+import { useApp, type QuickJob, type SceneItem, type SceneDialogueLine, type CloneProduct } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import ShopLoginButtons from '../../components/ShopLoginButtons';
@@ -1061,6 +1061,15 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     }
   };
 
+  const updateCloneScene = (productId: string, index: number, patch: Partial<NonNullable<CloneProduct['scriptScenes']>[number]>) => {
+    updateProjectById(activeProject.id, (current) => ({
+      ...current,
+      cloneProducts: current.cloneProducts.map((entry) => entry.id === productId && entry.scriptScenes
+        ? { ...entry, scriptScenes: entry.scriptScenes.map((scene, i) => i === index ? { ...scene, ...patch } : scene) }
+        : entry)
+    }));
+  };
+
   const handleCloneRewriteScript = async (item: typeof cloneProducts[number]) => {
     if (cloneRewritingId) return;
     setCloneRewritingId(item.id);
@@ -1068,14 +1077,25 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     const transcriptSummary = (sampleTranscript?.segments || [])
       .map((s) => `${s.startSec.toFixed(1)}-${s.endSec.toFixed(1)}s: ${s.text}`)
       .join('\n');
+    const boundaries = sampleInspection
+      ? [0, ...sampleInspection.cutsSec, sampleInspection.scannedSec]
+      : [];
     const inspectionSummary = sampleInspection
-      ? `Thời lượng ${sampleInspection.durationSec.toFixed(1)}s, ${sampleInspection.cutsSec.length + 1} nhịp cắt.`
+      ? [
+        `Thời lượng video mẫu ${sampleInspection.durationSec.toFixed(2)} giây.`,
+        'Các đoạn đã dò trong video mẫu:',
+        ...boundaries.slice(1).map((end, index) => `Đoạn ${index + 1}: ${boundaries[index].toFixed(2)}–${end.toFixed(2)} giây.`)
+      ].join('\n')
       : '';
-    const dialogueFields = scriptCfg.hasDialogue ? '"dialogue":"...","dialogueLines":[{"speakerId":"...","text":"..."}]' : '"dialogue":"","dialogueLines":[]';
+    const cast = characters.filter((character) => castCharacterIds.includes(character.id));
+    const dialogueFields = scriptCfg.hasDialogue
+      ? `"dialogue":"...","dialogueLines":[{"${cast.length ? 'speakerId' : 'speakerName'}":"...","text":"..."}]`
+      : '"dialogue":"","dialogueLines":[]';
     const prompt = [
       `Viết lại kịch bản quay/dựng video review bằng tiếng Việt cho sản phẩm "${item.title}"${item.price ? ` (giá ${item.price})` : ''}, giữ đúng nhịp của video mẫu.`,
       item.description ? `Mô tả sản phẩm: ${item.description.slice(0, 400)}` : '',
       inspectionSummary,
+      cast.length ? `Mã người nói hợp lệ (dùng speakerId): ${cast.map(({ id, name }) => `${id} = ${name}`).join(', ')}.` : 'Nếu chưa chọn nhân vật, dùng speakerName để phân vai.',
       cloneNotes ? `Ghi chú cảnh video mẫu:\n${cloneNotes}` : '',
       transcriptSummary ? `Lời chép video mẫu:\n${transcriptSummary}` : '',
       dialogueReviewInstruction({ ...scriptCfg, reviewDialogueNatural: true }),
@@ -1088,27 +1108,33 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
         includeSkills: true,
         projectId: activeProject.id,
         requestId: reqId,
-        previewInStudio: true
+        returnOnly: true
       });
       if (!res?.ok || !res?.text) {
         addLog('[Sao chép ý tưởng] ' + (res?.error || 'Không viết lại được kịch bản qua AI.'), 'warning');
         return;
       }
-      let nextScriptText = res.text;
-      try {
-        const parsed = JSON.parse(res.text);
-        if (Array.isArray(parsed?.scenes) && parsed.scenes.length > 0) {
-          nextScriptText = parsed.scenes.map((sc: any, i: number) =>
-            `Cảnh ${i + 1} (hình): ${sc.visualPrompt || ''}${sc.dialogue ? `\nCảnh ${i + 1}: "${sc.dialogue}"` : ''}`
-          ).join('\n');
-        }
-      } catch {
-        // Fallback giữ nguyên res.text nếu không parse được JSON.
+      const check = validateCreateScenesPayload(JSON.parse(res.text), {
+        expectedAspectRatio: scriptCfg.aspectRatio,
+        hasDialogue: scriptCfg.hasDialogue,
+        validCharacterIds: cast.map(({ id }) => id)
+      });
+      if (!check.ok || !check.normalizedScenes) {
+        addLog('[Sao chép ý tưởng] ' + check.errors.join(' '), 'warning');
+        return;
       }
+      const scriptScenes = check.normalizedScenes.map(({ visualPrompt, durationSec, dialogue, dialogueLines, hasProduct }) => ({
+        visualPrompt, durationSec, dialogue, hasProduct,
+        dialogueLines: dialogueLines?.map((line) => ({
+          ...line,
+          speakerName: cast.find(({ id }) => id === line.speakerId)?.name || line.speakerName
+        }))
+      }));
       updateProjectById(activeProject.id, (current) => ({
         ...current,
         cloneProducts: current.cloneProducts.map((entry) =>
-          entry.id === item.id ? { ...entry, scriptText: nextScriptText } : entry)
+          entry.id === item.id && entry.scriptText === item.scriptText && entry.scriptScenes === item.scriptScenes
+            ? { ...entry, scriptScenes } : entry)
       }));
       addLog(`[Sao chép ý tưởng] Đã viết kịch bản AI cho "${item.title}".`);
     } catch (err: any) {
@@ -1526,7 +1552,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                     className="btn"
                     type="button"
                     style={{ fontSize: 11, padding: '3px 8px' }}
-                    disabled={cloneRewritingId === item.id}
+                    disabled={Boolean(cloneRewritingId)}
                     onClick={() => void handleCloneRewriteScript(item)}
                   >
                     <Sparkles size={11} /> {cloneRewritingId === item.id ? 'Đang viết...' : 'Viết kịch bản theo mẫu (AI)'}
@@ -1568,12 +1594,39 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                     })}
                   </div>
                 )}
-                <textarea className="textarea" aria-label={'Kịch bản Muse cho ' + item.title} placeholder="Nhập kịch bản đã duyệt" value={item.scriptText}
+                {item.scriptScenes?.length ? item.scriptScenes.map((scene, index) => (
+                  <fieldset key={index} style={{ marginBottom: 8 }}>
+                    <legend>Cảnh {index + 1}</legend>
+                    <label>Hình ảnh
+                      <textarea className="textarea" value={scene.visualPrompt}
+                        onChange={(event) => updateCloneScene(item.id, index, { visualPrompt: event.target.value })} />
+                    </label>
+                    <label>Thời lượng (giây)
+                      <input type="number" min={2} max={60} step="any" value={scene.durationSec || ''}
+                        onChange={(event) => updateCloneScene(item.id, index, { durationSec: Number(event.target.value) })} />
+                    </label>
+                    <label>
+                      <input type="checkbox" checked={Boolean(scene.hasProduct)}
+                        onChange={(event) => updateCloneScene(item.id, index, { hasProduct: event.target.checked })} /> Có sản phẩm
+                    </label>
+                    {scene.dialogueLines?.length ? scene.dialogueLines.map((line, lineIndex) => (
+                      <label key={line.id}>{line.speakerName || line.speakerId || 'Lời thoại'}
+                        <textarea className="textarea" value={line.text}
+                          onChange={(event) => updateCloneScene(item.id, index, {
+                            dialogueLines: scene.dialogueLines.map((entry, i) => i === lineIndex ? { ...entry, text: event.target.value } : entry)
+                          })} />
+                      </label>
+                    )) : scriptCfg.hasDialogue && <label>Lời thoại
+                      <textarea className="textarea" value={scene.dialogue || ''}
+                        onChange={(event) => updateCloneScene(item.id, index, { dialogue: event.target.value })} />
+                    </label>}
+                  </fieldset>
+                )) : <textarea className="textarea" aria-label={'Kịch bản Muse cho ' + item.title} placeholder="Nhập kịch bản đã duyệt" value={item.scriptText}
                   onChange={(event) => {
                     const scriptText = event.target.value;
                     updateProjectById(activeProject.id, (current) => ({ ...current, cloneProducts: current.cloneProducts.map((entry) =>
                       entry.id === item.id ? { ...entry, scriptText } : entry) }));
-                  }} />
+                  }} />}
               </div>)}
               <button className="btn btn-ruby" disabled={cloneSending || !cloneProducts.some(canQueueCloneProduct)} onClick={() => void enqueueCloneVideos()}>
                 Tạo {cloneProducts.filter(canQueueCloneProduct).length} video

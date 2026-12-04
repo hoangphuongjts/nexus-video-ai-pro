@@ -6,7 +6,9 @@ type QueueApi = { museEnqueueBatch: (jobs: unknown[]) => Promise<{ ok: boolean; 
 const submitting = new Set<string>();
 
 export function canQueueCloneProduct(product: CloneProduct): boolean {
-  return Boolean(product.title.trim() && product.scriptText.trim());
+  if (!product.title.trim()) return false;
+  if (!product.scriptScenes?.length) return Boolean(product.scriptText.trim());
+  return product.scriptScenes.every((scene) => scene.visualPrompt.trim() && scene.durationSec >= 2 && scene.durationSec <= 60);
 }
 
 export async function queueCloneProducts(
@@ -31,7 +33,16 @@ export async function queueCloneProducts(
     productId: product.id,
     kind: 'video',
     title: product.title.trim(),
-    prompt: product.scriptText.trim(),
+    prompt: product.scriptScenes?.length
+      ? product.scriptScenes.map((scene, index) => [
+        `Cảnh ${index + 1} · ${scene.durationSec} giây`,
+        scene.visualPrompt,
+        scene.hasProduct ? 'Có sản phẩm trong cảnh.' : 'Không đưa sản phẩm vào cảnh.',
+        ...(scene.dialogueLines?.length
+          ? scene.dialogueLines.filter((line) => line.text.trim()).map((line) => `${line.speakerName || line.speakerId || 'Lời thoại'}: ${line.text}`)
+          : scene.dialogue ? [`Lời thoại: ${scene.dialogue}`] : [])
+      ].join('\n')).join('\n\n')
+      : product.scriptText.trim(),
     status: 'queued',
     progress: 0,
     eta: 'Đang chờ lane',

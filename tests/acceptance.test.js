@@ -2126,7 +2126,10 @@ test('16. CloneIdea queueCloneProducts: Tạo 2 video hiện 2 job riêng, lane 
       id: 'proj-1', scriptCfg: { aspectRatio: '9:16', preferredAccountId: 'auto' },
       quickJobs: [],
       cloneProducts: [
-        { id: 'p1', title: 'Áo khoác HAGOO', scriptText: 'Cảnh 1: ...', selectedImages: ['img1'] },
+        { id: 'p1', title: 'Áo khoác HAGOO', scriptText: 'Kịch bản cũ', selectedImages: ['img1'], scriptScenes: [
+          { visualPrompt: 'Cận cảnh áo khoác', durationSec: 3.5, hasProduct: true, dialogueLines: [{ speakerName: 'Mai', text: 'Áo này rất nhẹ.' }] },
+          { visualPrompt: 'Toàn cảnh cửa hàng', durationSec: 6, hasProduct: false, dialogueLines: [{ speakerName: 'Nam', text: 'Mời bạn vào xem.' }] }
+        ] },
         { id: 'p2', title: 'Váy lụa', scriptText: 'Cảnh 1: ...', selectedImages: ['img2'] },
         { id: 'p3', title: '', scriptText: '', selectedImages: [] }
       ]
@@ -2135,6 +2138,7 @@ test('16. CloneIdea queueCloneProducts: Tạo 2 video hiện 2 job riêng, lane 
     assert.equal(canQueueCloneProduct(project.cloneProducts[0]), true);
     assert.equal(canQueueCloneProduct(project.cloneProducts[2]), false);
 
+    project = JSON.parse(JSON.stringify(project));
     const n1 = await queueCloneProducts(api, project, project.cloneProducts, update);
     assert.equal(n1, 2, 'Tạo 2 video phải xếp 2 job');
     assert.equal(project.quickJobs.length, 2);
@@ -2145,6 +2149,13 @@ test('16. CloneIdea queueCloneProducts: Tạo 2 video hiện 2 job riêng, lane 
     assert.equal(captured.every((p) => p.runId === undefined), true, 'Cầu nối không tự đặt runId — main cấp mới khi chạy');
     assert.equal(captured[0].jobId, project.quickJobs[0].id);
     assert.equal(captured[1].jobId, project.quickJobs[1].id);
+    assert.match(captured[0].prompt, /Cảnh 1 · 3\.5 giây[\s\S]*Có sản phẩm[\s\S]*Mai: Áo này rất nhẹ/);
+    assert.match(captured[0].prompt, /Cảnh 2 · 6 giây[\s\S]*Không đưa sản phẩm[\s\S]*Nam: Mời bạn vào xem/);
+    assert.doesNotMatch(captured[0].prompt, /Kịch bản cũ/);
+    assert.match(captured[1].prompt, /Cảnh 1: \.\.\./);
+    assert.equal(canQueueCloneProduct({ ...project.cloneProducts[0],
+      scriptScenes: [{ visualPrompt: '', durationSec: 6 }]
+    }), false);
 
     // Gọi lại ngay: hai job đang chờ nên không xếp trùng
     assert.equal(await queueCloneProducts(api, project, project.cloneProducts, update), 0);
@@ -4445,6 +4456,11 @@ test('41. Lập kịch bản trong tab qua đường việc chữ đã nối —
       const studioAction = events.find((e) => e.payload.channel === 'ai:action' && e.payload.payload.requestId === 'req-studio');
       assert.equal(studioAction.payload.payload.previewInStudio, true);
       assert.equal(studioAction.payload.payload.lockedProjectId, 'proj-2');
+      const clone = await hub.generateScript({ prompt: PROMPT, projectId: 'proj-2', requestId: 'req-clone', returnOnly: true });
+      assert.equal(clone.ok, true);
+      assert.equal(JSON.parse(clone.text).scenes.length, 2);
+      assert.equal(events.some((e) => e.payload.channel === 'ai:action' && e.payload.payload.requestId === 'req-clone'), false,
+        'Kịch bản của sản phẩm không mở đề xuất thay thế cảnh trong Studio');
       const parsed = JSON.parse(res.text);
       assert.equal(parsed.scenes[0].visualPrompt, 'Cảnh 1: mở hộp ốp lưng', 'JSON hiện trong ô Kịch bản phải đúng nội dung AI trả');
     }
