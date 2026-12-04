@@ -5572,3 +5572,22 @@ test('Quick product thumbnails keep usable photos only and retry protected CDN i
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Shopee product photo filtering drops the reused store artwork and storefront graphics', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/shared/shopScrape.ts', 'shopeeStoreArtwork');
+  try {
+    const { rankImageUrls, isShopInterfaceImage } = require(outFile);
+    const base = 'https://down-vn.img.susercontent.com/file/';
+    const logo = base + 'vn-11134004-81ztc-mvd45h1848hvf3_tn';
+    const resizedLogo = base + 'vn-11134004-81ztc-mvd45h1848hvf3@resize_w164_nl.webp';
+    const storefront = 'https://deo.shopeemobile.com/shopee/shopee-pcmall-live-sg/productdetailspage/277cd45b9f3ad073.png';
+    const firstPhoto = base + 'vn-11134201-7qukw-leuvrlylb62yfe_tn';
+    const duplicate = base + 'vn-11134201-7qukw-leuvrlylb62yfe@resize_w164_nl.webp';
+    const secondPhoto = base + 'vn-11134201-7qukw-lepgqiy7ij76b2@resize_w164_nl.webp';
+    for (const url of [logo, resizedLogo, storefront]) assert.equal(isShopInterfaceImage(url), true);
+    for (const url of [firstPhoto, secondPhoto, 'data:image/png;base64,example']) assert.equal(isShopInterfaceImage(url), false);
+    assert.deepEqual(rankImageUrls([logo, firstPhoto, resizedLogo, storefront, duplicate, secondPhoto]), [firstPhoto, secondPhoto]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

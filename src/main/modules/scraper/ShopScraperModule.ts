@@ -326,12 +326,23 @@ export class ShopScraperModule implements AppModule {
         }
         // Giá: JSON-LD -> meta -> selector -> regex toàn trang (fallback cuối).
         const priceCandidates = [];
+        const productMetadataImages = [];
         try {
           document.querySelectorAll('script[type="application/ld+json"]').forEach((el) => {
             try {
               const data = JSON.parse(el.textContent || '');
-              const items = Array.isArray(data) ? data : [data];
+              const items = Array.isArray(data) ? data : [data, ...(Array.isArray(data?.['@graph']) ? data['@graph'] : [])];
               items.forEach((item) => {
+                const type = Array.isArray(item?.['@type']) ? item['@type'] : [item?.['@type']];
+                const name = String(item?.name || '').trim().toLowerCase();
+                if (type.some((entry) => typeof entry === 'string' && /(?:^|[/])Product$/i.test(entry)) &&
+                    name && title.toLowerCase().includes(name)) {
+                  const refs = Array.isArray(item.image) ? item.image : [item.image];
+                  refs.forEach((ref) => {
+                    const src = typeof ref === 'string' ? ref : ref?.contentUrl || ref?.url;
+                    if (typeof src === 'string') productMetadataImages.push(src);
+                  });
+                }
                 const offers = item?.offers;
                 const list = Array.isArray(offers) ? offers : offers ? [offers] : [];
                 list.forEach((o) => { if (o?.price !== undefined && o.price !== null) priceCandidates.push(String(o.price)); });
@@ -365,7 +376,8 @@ export class ShopScraperModule implements AppModule {
           if ((w > 0 && w < 80) || (h > 0 && h < 80)) return;
           let inGallery = false;
           let node = img.parentElement;
-          if (img.closest('header, nav, footer, aside, [class*="qrcode" i], [class*="qr-code" i], [class*="recommend" i]')) return;
+          if (/^(avatar|logo|mã qr|qr code)(?:$| )/i.test((img.alt || '').trim()) ||
+              img.closest('header, nav, footer, aside, [class*="qrcode" i], [class*="qr-code" i], [class*="recommend" i], [class*="shop-avatar" i], [class*="shop-info" i], [class*="seller-avatar" i], [class*="seller-info" i]')) return;
           for (let i = 0; i < 3 && node; i++, node = node.parentElement) {
             const cls = ((node.className || '') + ' ' + (node.id || '')).toLowerCase();
             if (/gallery|product-image|product-brief|image-preview|carousel/.test(cls)) { inGallery = true; break; }
@@ -377,9 +389,10 @@ export class ShopScraperModule implements AppModule {
         });
         scored.sort((a, b) => (b.score - a.score) || (b.w - a.w));
         const gallery = scored.filter(({ score }) => score >= 3);
-        const images = (gallery.length ? gallery : scored).map((s) => s.src);
         const ogImg = document.querySelector('meta[property="og:image"]')?.content;
-        if (ogImg) images.unshift(ogImg);
+        const galleryImages = gallery.map((item) => item.src);
+        const primaryImages = [...productMetadataImages, ...(ogImg ? [ogImg] : []), ...galleryImages];
+        const images = primaryImages.length ? primaryImages : scored.map((item) => item.src);
         return { url: href, verifyKind, isErrorPage, title, description, priceCandidates, originalPriceCandidates, images };
       })();
     `);

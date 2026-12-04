@@ -10,6 +10,7 @@ import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { hasSceneVideo, markUnacknowledgedQuickJobs, validateCreateScenesPayload } from '../../../shared/projectState';
 import { generateQuickScriptScenes, parseQuickSceneCount } from './quickScriptScenes';
 import { loadShopProductImages } from './shopProductImages';
+import { isShopInterfaceImage } from '../../../shared/shopScrape';
 import { parseProductLine, pickProductTitle } from '../../../shared/quickProductLine';
 import { DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, isOfflinePresetName, resolvePresetForVoiceName } from '../../../shared/voiceNameMap';
 import { KOKORO_VOICES, kokoroVoiceByVoiceName, kokoroVoiceLabel } from '../../../shared/kokoroVoices';
@@ -77,6 +78,15 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     updateProjectById(activeProject.id, (p) => ({ ...p, quickProducts: updater(p.quickProducts || []) }));
   const setJobs = (updater: (prev: QuickJob[]) => QuickJob[]) =>
     updateProjectById(activeProject.id, (p) => ({ ...p, quickJobs: updater(p.quickJobs || []) }));
+
+  useEffect(() => {
+    if (!products.some(({ images, selectedImages }) => [...images, ...selectedImages].some(isShopInterfaceImage))) return;
+    setProducts((items) => items.map((item) => ({
+      ...item,
+      images: item.images.filter((url) => !isShopInterfaceImage(url)),
+      selectedImages: item.selectedImages.filter((url) => !isShopInterfaceImage(url))
+    })));
+  }, [activeProject.id, products]);
 
   const [linksText, setLinksText] = useState('');
   const [draftingProjectId, setDraftingProjectId] = useState('');

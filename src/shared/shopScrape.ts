@@ -70,6 +70,24 @@ export function isProductPageUrl(raw: string): boolean {
   return false;
 }
 
+const SHOPEE_IMAGE_HOST = /(?:^|[.])img[.]susercontent[.]com$/i;
+const KNOWN_SHOP_BRANDING = new Set(['vn-11134004-81ztc-mvd45h1848hvf3']);
+
+function shopeeImageAsset(url: URL): string | undefined {
+  if (!SHOPEE_IMAGE_HOST.test(url.hostname) || !url.pathname.startsWith('/file/')) return;
+  return url.pathname.slice('/file/'.length).replace(/(?:_tn|_cover|@.*|[.](?:jpe?g|png|webp|avif))+$/gi, '');
+}
+
+export function isShopInterfaceImage(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.hostname === 'deo.shopeemobile.com' && /^\/shopee\/shopee-pcmall-/i.test(url.pathname)) return true;
+    return KNOWN_SHOP_BRANDING.has(shopeeImageAsset(url) || '');
+  } catch {
+    return false;
+  }
+}
+
 const IMAGE_JUNK_RE = /avatar|icon|logo|badge|banner|promo|suggest|recommend|placeholder|sprite|pixel|tracking|advert|qrcode|qr-code|download-app/i;
 
 /**
@@ -83,8 +101,12 @@ export function rankImageUrls(urls: Array<string | null | undefined>): string[] 
     if (!raw || typeof raw !== 'string') continue;
     const url = raw.trim();
     if (!/^https?:\/\//i.test(url) || IMAGE_JUNK_RE.test(url)) continue;
-    if (seen.has(url)) continue;
-    seen.add(url);
+    if (isShopInterfaceImage(url)) continue;
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { continue; }
+    const key = shopeeImageAsset(parsed) || url;
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push(url);
   }
   return out;
