@@ -35,6 +35,27 @@ const QUICK_LANGUAGES = [
   'Español'
 ];
 const QUICK_REGIONS = ['Miền Bắc (Hà Nội)', 'Miền Nam (Sài Gòn)', 'Miền Tây'];
+type LinkReadProgress = {
+  projectId: string;
+  stage: 'page' | 'images' | 'stopping';
+} & (
+  | { kind: 'batch'; url: string; title: string; index: number; total: number }
+  | { kind: 'product'; productId: string }
+);
+
+function QuickLinkProgress({ progress, showTitle = false }: { progress: LinkReadProgress; showTitle?: boolean }) {
+  const action = progress.stage === 'stopping' ? 'Đang dừng đọc link' :
+    progress.stage === 'images' ? 'Đang tải ảnh từ link' :
+    progress.kind === 'product' ? 'Đang đọc lại sản phẩm' : 'Đang đọc link';
+  const label = progress.kind === 'batch' ? `${action} ${progress.index + 1}/${progress.total}` : action;
+  return (
+    <div className="quick-link-progress">
+      <div role="status">{label}…{showTitle && progress.kind === 'batch' && progress.title && <span> {progress.title}</span>}</div>
+      <div className="quick-link-progress-track" role="progressbar" aria-label={label}><span /></div>
+    </div>
+  );
+}
+
 const QUICK_VOICES_BY_REGION: Record<string, string[]> = {
   'Miền Bắc (Hà Nội)': [
     'Nữ Hà Nội (Bạn bè)',
@@ -114,8 +135,12 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     return () => { live = false; unsubscribe?.(); };
   }, [api]);
   const autoRun = activeProject.studioAutoRun;
-  const [reading, setReading] = useState(false);
-  const [rereadingId, setRereadingId] = useState<string | null>(null);
+  const [linkRead, setLinkRead] = useState<LinkReadProgress>();
+  const reading = linkRead?.kind === 'batch';
+  const rereadingId = linkRead?.kind === 'product' ? linkRead.productId : undefined;
+  const visibleLinkRead = linkRead?.projectId === activeProject.id ? linkRead : undefined;
+  const linkReadProductId = visibleLinkRead?.kind === 'product' ? visibleLinkRead.productId :
+    visibleLinkRead && products.find((product) => product.sourceUrl === visibleLinkRead.url || product.url === visibleLinkRead.url)?.id;
   const [noPriceMention, setNoPriceMention] = useState(true);
   const [variantsPerProd, setVariantsPerProd] = useState(1);
   const [showCharModal, setShowCharModal] = useState(false);
@@ -230,14 +255,20 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     // kiểm tra cờ sau mỗi link — bấm "Dừng đọc link" dừng thật cả lượt (P0-2).
     setReadErrors((errors) => retryUrl ? errors.filter((error) => error.url !== retryUrl) : []);
     stopRequestedRef.current = false;
-    setReading(true);
+    const progressFor = (entry: typeof withUrl[number], index: number): LinkReadProgress => ({
+      kind: 'batch', projectId: activeProject.id, stage: 'page',
+      url: entry.url, title: entry.title, index, total: withUrl.length
+    });
+    setLinkRead(progressFor(withUrl[0], 0));
     try {
       await api.shopBeginRead?.().catch(() => {});
-      for (const entry of withUrl) {
+      for (const [index, entry] of withUrl.entries()) {
         if (stopRequestedRef.current) {
           addLog('[Làm nhanh] Đã dừng đọc link theo yêu cầu.', 'warning');
           break;
         }
+        const progress = progressFor(entry, index);
+        setLinkRead(progress);
         addLog(`[Làm nhanh] Đang đọc link: ${entry.url}`);
         let res: any;
         try {
@@ -267,6 +298,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         };
         if (res?.ok && res.product) {
           const p = res.product;
+          if (p.images?.length) setLinkRead({ ...progress, stage: 'images' });
           const photos = await loadShopProductImages(p.images || [], api.shopImage, () => stopRequestedRef.current);
           if (stopRequestedRef.current) break;
           if (!photos.length && p.images?.length) {
@@ -327,8 +359,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       }
     } finally {
       await api.shopEndRead?.().catch(() => {});
-      setReading(false);
+      setLinkRead(undefined);
     }
+  };
+
+  const stopReadingLinks = () => {
+    stopRequestedRef.current = true;
+    setLinkRead((progress) => progress && { ...progress, stage: 'stopping' });
+    void api.shopStop();
   };
 
   const handleAddManual = () => {
@@ -351,12 +389,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   // giữ nguyên ghi chú của người dùng; ảnh đã chọn tay giữ lại nếu vẫn còn trong danh sách mới.
   const handleRereadProduct = async (prod: QuickProduct) => {
     if (!prod.url || rereadingId || reading) return;
-    setRereadingId(prod.id);
+    const progress: LinkReadProgress = { kind: 'product', projectId: activeProject.id, productId: prod.id, stage: 'page' };
+    setLinkRead(progress);
     addLog(`[Làm nhanh] Đang đọc lại link: ${prod.url}`);
     try {
       const res = await api.shopRead(prod.sourceUrl || prod.url);
       if (res?.ok && res.product) {
         const p = res.product;
+        if (p.images?.length) setLinkRead({ ...progress, stage: 'images' });
         const pictures = await loadShopProductImages(p.images || [], api.shopImage);
         if (!pictures.length && p.images?.length) {
           setReadErrors((prev) => [...prev, { url: prod.url, title: prod.title, error: 'Đã bỏ qua ảnh trống hoặc không tải được.', kind: 'warning' }]);
@@ -389,7 +429,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     } catch {
       setReadErrors((prev) => [...prev, { url: prod.url, title: prod.title, error: 'Không đọc lại được link.', kind: 'error' }]);
     } finally {
-      setRereadingId(null);
+      setLinkRead(undefined);
     }
   };
 
@@ -1133,7 +1173,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <div className="row">
               <button className="btn btn-yellow" disabled={reading || Boolean(rereadingId)} onClick={() => void handleReadLinks()}><Search size={14} /> Đọc link</button>
-              {reading && <button className="btn btn-danger" onClick={() => { stopRequestedRef.current = true; void api.shopStop(); }}><Square size={14} /> Dừng đọc link</button>}
+              {visibleLinkRead?.kind === 'batch' && <button className="btn btn-danger" disabled={visibleLinkRead.stage === 'stopping'} onClick={stopReadingLinks}><Square size={14} /> Dừng đọc link</button>}
               <button className="btn" onClick={handleAddManual}><Plus size={14} /> Nhập tay 1 sản phẩm</button>
               <button
                 className="btn"
@@ -1165,6 +1205,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
 
         <div className="card">
           <div className="card-title" style={{ color: '#facc15' }}>2. KIỂM TRA SẢN PHẨM (BẤM ẢNH ĐỂ CHỌN / BỎ, TỐI ĐA 5 ẢNH GỬI MUSE)</div>
+          {visibleLinkRead && !products.some((product) => product.id === linkReadProductId) && (
+            <div className="quick-link-placeholder"><QuickLinkProgress progress={visibleLinkRead} showTitle /></div>
+          )}
           {products.length > 0 && (
             <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 8 }}>
               <button
@@ -1204,6 +1247,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                 <button className="btn btn-danger" title="Xóa sản phẩm này (cả link đã dán và các việc đang chờ của nó)" onClick={() => removeProduct(prod.id)}><Trash2 size={13} /></button>
               </div>
 
+              {visibleLinkRead && linkReadProductId === prod.id && <QuickLinkProgress progress={visibleLinkRead} />}
               {prod.commission ? (
                 <div style={{ fontSize: 11.5, color: '#4ade80', marginBottom: 8 }}>Hoa hồng: {prod.commission}</div>
               ) : null}
