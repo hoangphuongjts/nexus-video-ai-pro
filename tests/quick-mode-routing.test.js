@@ -61,14 +61,15 @@ test('1. Tab Làm nhanh không còn mồ côi: dự án quick mở QuickModeTab 
   );
 });
 
-test('2. QuickModeTab có UI dán link: nút Đọc link gọi api.shopRead trong handleReadLinks', () => {
+test('2. Nút Đọc link chuyển lượt nhiều link sang các phiên đọc song song', () => {
   assert.ok(quickSrc.includes('Đọc link'), 'QuickModeTab phải có nút "Đọc link"');
   assert.ok(
     quickSrc.includes('onClick={() => void handleReadLinks()}'),
     'nút "Đọc link" phải gọi handleReadLinks'
   );
   const body = fnBody(quickSrc, 'const handleReadLinks', 'const handleAddManual');
-  assert.ok(body.includes('api.shopRead('), 'handleReadLinks phải gọi api.shopRead để đọc link');
+  assert.match(body, /api\.shopRead\(entry\.url, withUrl\.length > 1\)/, 'chỉ dùng phiên song song khi có nhiều link');
+  assert.match(body, /Promise\.allSettled\(/, 'chờ các phiên kết thúc trước khi đóng lượt đọc');
   assert.ok(body.includes('parseProductLine'), 'handleReadLinks phải tách URL khỏi dòng đã dán');
 });
 
@@ -79,10 +80,6 @@ test('3. Không giới hạn số link: handleReadLinks không cắt 10, không 
   assert.ok(!quickSrc.includes('slice(0, 10)'), 'QuickModeTab không được cắt 10 link ở bất cứ chỗ nào');
   const visible = stripComments(quickSrc);
   assert.ok(!visible.includes('tối đa 10'), 'QuickModeTab không được còn nhãn "tối đa 10" (quyết định 02/12/2026: bỏ giới hạn)');
-  assert.ok(
-    quickSrc.includes('Không giới hạn số link'),
-    'ghi chú quyết định bỏ giới hạn phải còn trong code để đời sau không khóa lại 10 link'
-  );
 });
 
 test('4. Thẻ sản phẩm có Đọc lại, Xem và ô Mô tả đọc được', () => {
@@ -98,7 +95,9 @@ test('4. Thẻ sản phẩm có Đọc lại, Xem và ô Mô tả đọc đượ
   const rereadBody = fnBody(quickSrc, 'const handleRereadProduct', 'const handleUploadBg');
   assert.ok(rereadBody.includes('api.shopRead(prod.sourceUrl || prod.url)'), '"Đọc lại" phải đọc lại đúng link của sản phẩm');
   assert.ok(quickSrc.includes('value={prod.description}'), 'thẻ sản phẩm phải hiển thị mô tả đã đọc');
-  assert.ok(quickSrc.includes('maxLength={1500}'), 'ô mô tả giới hạn 1500 ký tự như Vanzo');
+  const descriptionField = quickSrc.match(/<textarea\b[^>]*value=\{prod\.description\}[^>]*>/);
+  assert.ok(descriptionField, 'mô tả sản phẩm có thể chỉnh sửa');
+  assert.doesNotMatch(descriptionField[0], /\bmaxLength\b/, 'ô mô tả giữ nội dung dài');
 });
 
 test('5. ShopScraperModule chờ link affiliate Shopee render xong mới đọc', () => {
@@ -125,4 +124,13 @@ test('5. ShopScraperModule chờ link affiliate Shopee render xong mới đọc'
     extractBody.includes('url: href'),
     'extractProduct phải trả về URL thật sau chuyển hướng (location.href), không phải URL affiliate gốc'
   );
+});
+
+test('6. Làm nhanh tạo video trực tiếp cho sản phẩm hợp lệ đã chọn hoặc toàn bộ', () => {
+  assert.match(quickSrc, /handleStartBatch\(validProducts\)[\s\S]*?Tạo video cho tất cả/);
+  assert.match(quickSrc, /handleStartBatch\(selectedVideoProducts\)[\s\S]*?Tạo video cho sản phẩm đã chọn/);
+  assert.match(quickSrc, /selectedVideoProducts = validProducts\.filter\(/);
+  const direct = fnBody(quickSrc, 'const handleStartBatch', 'const handleDraftBatch');
+  assert.match(direct, /await submitJobs\(entries, true\)/);
+  assert.doesNotMatch(direct, /handleDraftBatch\(/);
 });

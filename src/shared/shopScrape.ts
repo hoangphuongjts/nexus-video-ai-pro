@@ -5,18 +5,25 @@
 // đây để chọn/chuẩn hoá.
 
 /** Chuỗi tiền Việt, VD "189.000đ", "1.840.000đ", "₫189.000", "12,500 VND", "500đ". */
-const MONEY_AFTER_RE = /(\d[\d.,]*)\s*(?:₫|đ|VND)/i;
-const MONEY_BEFORE_RE = /(?:₫|đ|VND)\s*(\d[\d.,]*)/i;
+const VND_UNIT = '(?:₫|đ|VND)';
+const VND_AMOUNT = String.raw`(?:\d{1,3}(?:[., \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d{1,2})?`;
+const MONEY_AFTER_RE = new RegExp(`(${VND_AMOUNT})\\s*${VND_UNIT}(?!\\p{L})`, 'iu');
+const MONEY_BEFORE_RE = new RegExp(`${VND_UNIT}\\s*(${VND_AMOUNT})`, 'iu');
+const PRICE_RANGE_RE = new RegExp(`^(${VND_UNIT})?\\s*(${VND_AMOUNT})\\s*(${VND_UNIT})?\\s*(?:[-–—]|đến)\\s*(${VND_UNIT})?\\s*(${VND_AMOUNT})\\s*(${VND_UNIT})?$`, 'iu');
+
+function parseVndAmount(amount: string): number | null {
+  const decimals = amount.match(/[.,](\d{1,2})$/);
+  const whole = decimals ? amount.slice(0, -decimals[0].length) : amount;
+  const digits = whole.replace(/[.,\s]/g, '');
+  const value = Math.round(Number(digits + (decimals ? `.${decimals[1]}` : '')));
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
 
 /** Đọc số tiền từ một chuỗi. Trả null nếu không có số tiền (VD "12%" không phải giá). */
 export function normalizePriceValue(text: string): number | null {
   if (!text) return null;
   const m = String(text).match(MONEY_AFTER_RE) || String(text).match(MONEY_BEFORE_RE);
-  if (!m) return null;
-  const digits = (m[1] || '').replace(/[.,]/g, '');
-  if (!/^\d+$/.test(digits)) return null;
-  const value = Number(digits);
-  return Number.isFinite(value) && value > 0 ? value : null;
+  return m ? parseVndAmount(m[1]) : null;
 }
 
 /** Chuẩn hoá số tiền về dạng hiển thị "189.000đ" (ngàn cách bằng dấu chấm). */
@@ -25,15 +32,25 @@ export function formatPriceVnd(value: number): string {
 }
 
 /**
- * Chọn giá từ danh sách ứng viên đã xếp theo độ tin cậy (JSON-LD/meta/selector
- * trước, regex toàn trang sau). Trả null nếu không ứng viên nào đọc được giá.
+ * Chọn ứng viên giá hợp lệ đầu tiên theo thứ tự nguồn. Với khoảng giá, giữ cả
+ * hai mốc để hiển thị và dùng mốc thấp nhất làm giá trị số.
  */
 export function pickPriceFromCandidates(
   candidates: Array<string | null | undefined>
 ): { display: string; value: number } | null {
   for (const raw of candidates) {
     if (!raw) continue;
-    const value = normalizePriceValue(String(raw));
+    const candidate = String(raw).trim();
+    const range = candidate.match(PRICE_RANGE_RE);
+    if (range) {
+      if (!(range[1] || range[3] || range[4] || range[6])) continue;
+      const low = parseVndAmount(range[2]);
+      const high = parseVndAmount(range[5]);
+      if (low === null || high === null || low > high) continue;
+      const display = low === high ? formatPriceVnd(low) : `${formatPriceVnd(low)} – ${formatPriceVnd(high)}`;
+      return { display, value: low };
+    }
+    const value = normalizePriceValue(candidate);
     if (value !== null) return { display: formatPriceVnd(value), value };
   }
   return null;

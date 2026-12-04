@@ -28,6 +28,9 @@ test('normalizePriceValue: giá Việt chuẩn', () => {
   assert.equal(mod.normalizePriceValue('₫189.000'), 189000);
   assert.equal(mod.normalizePriceValue('12,500 VND'), 12500);
   assert.equal(mod.normalizePriceValue('500đ'), 500);
+  assert.equal(mod.normalizePriceValue('169\u202f000 ₫'), 169000);
+  assert.equal(mod.normalizePriceValue('169000.00 VND'), 169000);
+  assert.equal(mod.normalizePriceValue('169.000,00đ'), 169000);
   assert.equal(mod.normalizePriceValue('Giá: 359.000đ × 12% = 43.080đ'), 359000);
 });
 
@@ -36,6 +39,7 @@ test('normalizePriceValue: không nhầm % hoa hồng hay số thường thành 
   assert.equal(mod.normalizePriceValue(''), null);
   assert.equal(mod.normalizePriceValue('Miễn phí vận chuyển'), null);
   assert.equal(mod.normalizePriceValue('0đ'), null);
+  assert.equal(mod.normalizePriceValue('29đã bán'), null);
 });
 
 test('formatPriceVnd: ngàn cách bằng dấu chấm + đ', () => {
@@ -51,6 +55,16 @@ test('pickPriceFromCandidates: lấy ứng viên tin cậy đầu tiên đọc �
   });
   assert.equal(mod.pickPriceFromCandidates(['', null, undefined]), null);
   assert.equal(mod.pickPriceFromCandidates([]), null);
+});
+
+test('pickPriceFromCandidates: giữ giá theo khoảng của sản phẩm', () => {
+  const expected = { display: '169.000đ – 239.000đ', value: 169000 };
+  assert.deepEqual(mod.pickPriceFromCandidates(['₫169.000 - ₫239.000']), expected);
+  assert.deepEqual(mod.pickPriceFromCandidates(['169.000–239.000 đ']), expected);
+  assert.deepEqual(mod.pickPriceFromCandidates(['169\u00a0000 đến 239\u00a0000 VND']), expected);
+  assert.deepEqual(mod.pickPriceFromCandidates(['VND 169000.00 — 239000.00']), expected);
+  assert.equal(mod.pickPriceFromCandidates(['169.000-239.000', '₫239.000 - ₫169.000', '0đ–239.000đ']), null);
+  assert.deepEqual(mod.pickPriceFromCandidates(['169.000đ–169.000đ']), { display: '169.000đ', value: 169000 });
 });
 
 test('isProductPageUrl: chỉ nhận trang sản phẩm', () => {

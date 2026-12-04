@@ -5637,7 +5637,7 @@ test('Shop scraper keeps photos and descriptions tied to the requested product',
     const front = 'https://cdn.example.org/shirt-front.jpg';
     const back = 'https://cdn.example.org/shirt-back.jpg';
     const wrong = 'https://cdn.example.org/other-shirt.jpg';
-    const ownDescription = 'Áo len cổ lọ, chất len dệt, màu nâu.';
+    const ownDescription = `${'Áo len cổ lọ, chất len dệt, màu nâu.\n'.repeat(60)}Chi tiết cuối sản phẩm.`;
     const ownRecord = {
       '@type': 'Product', name: 'Áo len', url: 'https://shopee.vn/Ao-len-i.123.456',
       image: [{ contentUrl: front }], description: ownDescription, offers: { price: 159000, priceCurrency: 'VND' }
@@ -5691,9 +5691,10 @@ test('Shop scraper keeps photos and descriptions tied to the requested product',
     assert.deepEqual(fallback.product.images, [back]);
     assert.equal(fallback.product.description, '');
     assert.equal(fallback.product.price, '');
-    headings = [section('Product Specifications', 'Chất liệu: len'), section('Product Description', ownDescription)];
+    const specs = `${'Chất liệu: len\n'.repeat(35)}Kích thước: 70 cm`;
+    headings = [section('Product Specifications', specs), section('Product Description', ownDescription)];
     const withoutMetadata = await shop.readProduct(productUrl);
-    assert.equal(withoutMetadata.product.description, '[Chi tiết sản phẩm]\nChất liệu: len\n\n' + ownDescription);
+    assert.equal(withoutMetadata.product.description, `[Chi tiết sản phẩm]\n${specs}\n\n${ownDescription}`);
     headings = [];
     images = images.slice(0, -1);
     const noGallery = await shop.readProduct(productUrl);
@@ -5701,6 +5702,84 @@ test('Shop scraper keeps photos and descriptions tied to the requested product',
     assert.equal(noGallery.product.description, '');
     resolvedUrl = otherUrl;
     assert.equal((await shop.readProduct(productUrl)).errorKind, 'not-product');
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Parallel shop reads isolate navigation and stop together', async () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/scraper/ShopScraperModule.ts', 'shopParallelRead');
+  const windows = [];
+  const pending = new Map();
+  const partition = {};
+  class FakeWindow {
+    constructor(options) {
+      this.options = options;
+      this.webContents = {};
+      windows.push(this);
+    }
+    isDestroyed() { return this.destroyed === true; }
+    destroy() {
+      this.destroyed = true;
+      pending.get(this.url)?.reject(new Error('Window closed'));
+    }
+  }
+  Module._load = function (request, ...args) {
+    return request === 'electron' ? {
+      BrowserWindow: FakeWindow,
+      session: { fromPartition: () => partition }
+    } : originalLoad.call(this, request, ...args);
+  };
+  try {
+    const { ShopScraperModule } = require(outFile);
+    const shop = new ShopScraperModule();
+    const applied = [];
+    const sharedWindow = new FakeWindow({ show: true });
+    shop.win = sharedWindow;
+    shop.proxyModule = {
+      getProxy: () => '',
+      applyToSession: async (session) => applied.push(session)
+    };
+    shop.loadWithTimeout = (win, url) => new Promise((resolve, reject) => {
+      win.url = url;
+      pending.set(url, { win, resolve, reject });
+    });
+    shop.waitForProductReady = async (win) => ({
+      url: win.url, title: win.url, description: 'Mô tả', hasDescription: true,
+      priceCandidates: [], originalPriceCandidates: [], images: [], verifyKind: null, isErrorPage: false
+    });
+
+    const firstUrl = 'https://shopee.vn/product/123/456';
+    const secondUrl = 'https://shopee.vn/product/123/789';
+    assert.equal((await shop.beginBatch()).ok, true);
+    const first = shop.readProduct(firstUrl, true);
+    const second = shop.readProduct(secondUrl, true);
+    assert.deepEqual([...pending.keys()], [firstUrl, secondUrl]);
+    assert.notEqual(pending.get(firstUrl).win, pending.get(secondUrl).win);
+    assert.deepEqual(windows.slice(1).map((win) => win.options.webPreferences.partition), ['persist:shop', 'persist:shop']);
+    assert.deepEqual(applied, [partition]);
+
+    pending.get(secondUrl).resolve();
+    assert.equal((await second).product.url, secondUrl);
+    assert.equal(windows[1].isDestroyed(), false);
+    assert.equal(windows[2].isDestroyed(), true);
+    pending.get(firstUrl).resolve();
+    assert.equal((await first).product.url, firstUrl);
+    assert.equal(windows[1].isDestroyed(), true);
+    shop.endBatch();
+
+    assert.equal((await shop.beginBatch()).ok, true);
+    const stopped = [shop.readProduct(firstUrl, true), shop.readProduct(secondUrl, true)];
+    shop.stop();
+    const results = await Promise.all(stopped);
+    assert.deepEqual(results.map(({ ok }) => ok), [false, false]);
+    assert.ok(windows.slice(1).every((win) => win.isDestroyed()));
+    assert.equal(sharedWindow.isDestroyed(), false);
+    assert.equal(shop.batchWindows.size, 0);
+    shop.endBatch();
   } finally {
     Module._load = originalLoad;
     fs.rmSync(tmpDir, { recursive: true, force: true });

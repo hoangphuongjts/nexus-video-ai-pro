@@ -27,6 +27,7 @@ export class ShopScraperModule implements AppModule {
   private ffmpegModule!: FfmpegModule;
   private bus!: EventBus;
   private win: BrowserWindow | null = null;
+  private readonly batchWindows = new Set<BrowserWindow>();
   private aborted = false;
   private loginWatch?: { timer?: ReturnType<typeof setTimeout> };
   private windowViewRevision = 0;
@@ -42,7 +43,7 @@ export class ShopScraperModule implements AppModule {
   }
 
   registerIpc(ipcMain: IpcMain): void {
-    ipcMain.handle('shop:read', (_e, url: string) => this.readProduct(url));
+    ipcMain.handle('shop:read', (_e, url: string, parallel?: boolean) => this.readProduct(url, parallel === true));
     ipcMain.handle('shop:music', (_e, url: string) => this.readMusic(url));
     ipcMain.handle('shop:stop', () => this.stop());
     ipcMain.handle('shop:beginRead', () => this.beginBatch());
@@ -76,7 +77,24 @@ export class ShopScraperModule implements AppModule {
       return this.win;
     }
 
-    this.win = new BrowserWindow({
+    this.win = this.createWindow(show);
+    const reportVisibility = () => this.emitToRenderer('shop:visibility', this.windowStatus());
+    this.win.on('show', reportVisibility);
+    this.win.on('minimize', reportVisibility);
+    this.win.on('restore', reportVisibility);
+    this.win.on('hide', () => {
+      this.stopLoginWatch();
+      this.emitToRenderer('shop:visibility', { visible: false });
+    });
+    this.win.on('close', (e) => {
+      e.preventDefault();
+      this.win?.hide();
+    });
+    return this.win;
+  }
+
+  private createWindow(show: boolean): BrowserWindow {
+    return new BrowserWindow({
       width: 1100,
       height: 760,
       show,
@@ -90,20 +108,6 @@ export class ShopScraperModule implements AppModule {
       }
     });
 
-    const reportVisibility = () => this.emitToRenderer('shop:visibility', this.windowStatus());
-    this.win.on('show', reportVisibility);
-    this.win.on('minimize', reportVisibility);
-    this.win.on('restore', reportVisibility);
-    this.win.on('hide', () => {
-      this.stopLoginWatch();
-      this.emitToRenderer('shop:visibility', { visible: false });
-    });
-    this.win.on('close', (e) => {
-      e.preventDefault();
-      this.win?.hide();
-    });
-
-    return this.win;
   }
 
   async show(visible: boolean, targetUrl?: string) {
@@ -218,7 +222,9 @@ export class ShopScraperModule implements AppModule {
 
   stop() {
     this.aborted = true;
-    if (this.win && !this.win.isDestroyed()) {
+    if (this.batchWindows.size) {
+      for (const win of this.batchWindows) if (!win.isDestroyed()) win.destroy();
+    } else if (this.win && !this.win.isDestroyed()) {
       this.win.webContents.stop();
     }
     return { ok: true };
@@ -227,10 +233,17 @@ export class ShopScraperModule implements AppModule {
   /** Bắt đầu một lượt đọc link mới: cờ dừng được reset Ở ĐÂY, không reset ở
    * đầu mỗi lần readProduct — nếu không, bấm "Dừng đọc link" giữa lượt sẽ bị
    * lần readProduct tiếp theo xóa cờ và lượt vẫn đọc hết (P0-2). */
-  beginBatch() {
+  async beginBatch() {
+    if (this.batchActive) return { ok: false, error: 'Một lượt đọc link đang chạy.' };
     this.aborted = false;
     this.batchActive = true;
-    return { ok: true };
+    try {
+      await this.proxyModule.applyToSession(session.fromPartition(SHOP_PARTITION), this.proxyModule.getProxy('shop'));
+      return { ok: true };
+    } catch {
+      this.batchActive = false;
+      return { ok: false, error: 'Không chuẩn bị được phiên đọc link.' };
+    }
   }
 
   endBatch() {
@@ -260,6 +273,7 @@ export class ShopScraperModule implements AppModule {
   /** Chờ ảnh và mô tả của đúng sản phẩm khi trang tải hai phần này sau tiêu đề. */
   private async waitForProductReady(win: BrowserWindow, timeoutMs: number) {
     const deadline = Date.now() + timeoutMs;
+    let contentReadyAt: number | undefined;
     let latest: Awaited<ReturnType<ShopScraperModule['extractProduct']>> | undefined;
     while (Date.now() < deadline) {
       if (this.aborted || win.isDestroyed()) return;
@@ -267,7 +281,10 @@ export class ShopScraperModule implements AppModule {
       if (state) {
         latest = state;
         if (state.verifyKind || state.isErrorPage) return state;
-        if (shopProductKey(state.url) && state.title && state.hasDescription && state.images.length) return state;
+        if (shopProductKey(state.url) && state.title && state.hasDescription && state.images.length) {
+          contentReadyAt ??= Date.now();
+          if (state.priceCandidates.length || Date.now() - contentReadyAt >= 2000) return state;
+        }
       }
       await new Promise((r) => setTimeout(r, 500));
     }
@@ -367,19 +384,38 @@ export class ShopScraperModule implements AppModule {
           : rawDescription;
         const mainDescription = sectionText(/^(?:mô tả sản phẩm|product description)$/i) || descriptionNode?.innerText?.trim() || metadataDescription;
         const specifications = sectionText(/^(?:chi tiết sản phẩm|thông số sản phẩm|product specifications)$/i);
-        const description = [specifications && '[Chi tiết sản phẩm]\\n' + specifications.slice(0, mainDescription ? 450 : 1470), mainDescription]
-          .filter(Boolean).join('\\n\\n').slice(0, 1500);
+        const description = [specifications && '[Chi tiết sản phẩm]\\n' + specifications, mainDescription]
+          .filter(Boolean).join('\\n\\n');
         const priceCandidates = [];
-        const explicitPrice = /^(?:(?:₫|đ|VND)\\s*\\d[\\d.,]*|\\d[\\d.,]*\\s*(?:₫|đ|VND))$/i;
+        const pricePart = /^(?:(?:₫|đ|VND)\\s*)?(?:\\d{1,3}(?:[., \\u00a0\\u202f]\\d{3})+|\\d+)(?:[.,]\\d{1,2})?(?:\\s*(?:₫|đ|VND))?$/i;
+        const explicitPrice = (text) => {
+          const parts = text.split(/\\s*(?:[-–—]|đến)\\s*/i);
+          return parts.length <= 2 && /₫|đ|VND/i.test(parts.join('')) && parts.every((part) => pricePart.test(part.trim()));
+        };
+        const wholeVnd = (value) => {
+          const amount = String(value ?? '').trim();
+          return /^\\d+(?:[.]0+)?$/.test(amount) && Number.isSafeInteger(Number(amount)) ? Number(amount) : undefined;
+        };
         const addStructuredPrice = (value, currency) => {
           if (value == null || (currency && String(currency).toUpperCase() !== 'VND')) return;
           const amount = String(value).trim();
-          if (explicitPrice.test(amount)) priceCandidates.push(amount);
-          else if (/^\\d+(?:[.]0+)?$/.test(amount)) priceCandidates.push(String(Math.round(Number(amount))) + 'đ');
+          if (explicitPrice(amount)) priceCandidates.push(amount);
+          else if (wholeVnd(amount) !== undefined) priceCandidates.push(wholeVnd(amount) + 'đ');
         };
         const offers = productRecord?.offers;
         for (const offer of [offers].flat()) {
-          addStructuredPrice(offer?.price ?? offer?.lowPrice, offer?.priceCurrency);
+          const low = wholeVnd(offer?.lowPrice);
+          const high = wholeVnd(offer?.highPrice);
+          if (low && high && high >= low && (!offer.priceCurrency || String(offer.priceCurrency).toUpperCase() === 'VND')) {
+            priceCandidates.push(low + 'đ – ' + high + 'đ');
+          } else {
+            addStructuredPrice(offer?.price ?? offer?.lowPrice, offer?.priceCurrency);
+          }
+          for (const spec of [offer?.priceSpecification].flat()) {
+            if (spec && !spec.referenceQuantity && !/strike|list|original/i.test(String(spec.priceType || ''))) {
+              addStructuredPrice(spec.price, spec.priceCurrency || offer?.priceCurrency);
+            }
+          }
         }
         document.querySelectorAll('meta[property="product:price:amount"], meta[property="og:price:amount"]').forEach((m) => {
           addStructuredPrice(m.getAttribute('content'), document.querySelector('meta[property="product:price:currency"], meta[property="og:price:currency"]')?.content);
@@ -398,8 +434,8 @@ export class ShopScraperModule implements AppModule {
             if (!priceCandidates.length) {
               for (const el of region.querySelectorAll('[itemprop="price"], [class*="price" i], div, span')) {
                 if (!belongsToProduct(el)) continue;
-                const amount = el.innerText?.trim();
-                if (!explicitPrice.test(amount || '')) continue;
+                const amount = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                if (!explicitPrice(amount)) continue;
                 if (el.closest(oldPriceSelector)) originalPriceCandidates.push(amount);
                 else priceCandidates.push(amount);
               }
@@ -415,7 +451,8 @@ export class ShopScraperModule implements AppModule {
         if (!priceCandidates.length) {
           for (const el of document.querySelectorAll('[itemprop="price"], [data-testid="product-price"], [data-e2e="product-price"]')) {
             if (!belongsToProduct(el) || el.closest(oldPriceSelector)) continue;
-            addStructuredPrice(el.getAttribute('content') || el.innerText, el.closest('[itemscope]')?.querySelector('[itemprop="priceCurrency"]')?.getAttribute('content'));
+            addStructuredPrice(el.getAttribute('content') || el.getAttribute('aria-label') || el.innerText,
+              el.closest('[itemscope]')?.querySelector('[itemprop="priceCurrency"]')?.getAttribute('content'));
           }
         }
         const gallerySelector = '[data-testid="product-gallery"], [data-e2e="product-gallery"], [class*="product-gallery" i], [class*="product-image" i]';
@@ -473,7 +510,7 @@ export class ShopScraperModule implements AppModule {
     return false;
   }
 
-  async readProduct(url: string) {
+  async readProduct(url: string, parallel = false) {
     if (!url || !/^https?:\/\//i.test(url)) {
       return { ok: false, error: 'URL sản phẩm không hợp lệ' };
     }
@@ -483,10 +520,13 @@ export class ShopScraperModule implements AppModule {
       return { ok: false, errorKind: 'not-product', error: 'Link không phải trang sản phẩm Shopee / TikTok Shop.' };
     }
     if (this.loginWatch) return { ok: false, error: 'Hãy hoàn tất hoặc đóng cửa sổ đăng nhập trước khi đọc link.' };
+    if (parallel && !this.batchActive) return { ok: false, error: 'Lượt đọc link chưa được mở hoặc đã kết thúc.' };
     // Chỉ reset cờ dừng khi đọc lẻ; trong lượt đọc hàng loạt, cờ dừng do nút
     // "Dừng đọc link" đặt phải sống qua mọi link trong lượt (xem beginBatch).
     if (!this.batchActive) this.aborted = false;
-    const win = await this._ensureWindow(false);
+    if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
+    const win = parallel ? this.createWindow(false) : await this._ensureWindow(false);
+    if (parallel) this.batchWindows.add(win);
 
     try {
       const readPage = async () => {
@@ -518,7 +558,7 @@ export class ShopScraperModule implements AppModule {
       }
       // Captcha / đăng nhập / chặn: mở cửa sổ cho người dùng xác minh tay rồi
       // tự đọc lại link đang dở, thay vì bắt bấm "Đọc lại" tay từng sản phẩm.
-      if (result.verifyKind && !this.aborted) {
+      if (result.verifyKind && !parallel && !this.aborted) {
         this.emitToRenderer('shop:captcha', { url: result.url, kind: result.verifyKind });
         const autoOpened = !win.isVisible();
         const revision = this.windowViewRevision;
@@ -539,7 +579,7 @@ export class ShopScraperModule implements AppModule {
           ok: false,
           captcha: true,
           errorKind: 'verify',
-          error: result.verifyKind === 'login'
+          error: parallel ? 'Sàn yêu cầu xác minh. Bấm Đọc lại ở link này để mở phiên xác minh.' : result.verifyKind === 'login'
             ? 'Trang yêu cầu đăng nhập Shopee/TikTok để xem giá. Hãy đăng nhập trên cửa sổ trình duyệt vừa mở rồi bấm "Đọc lại".'
             : result.verifyKind === 'blocked'
               ? 'Trang chặn xem giá (nghi ngờ truy cập tự động). Hãy xác minh trên cửa sổ trình duyệt vừa mở rồi bấm "Đọc lại".'
@@ -569,7 +609,7 @@ export class ShopScraperModule implements AppModule {
       const original = pickPriceFromCandidates(result.originalPriceCandidates);
       const images = rankImageUrls(result.images).slice(0, 12);
       const warnings: string[] = [];
-      if (!picked) warnings.push('Không đọc được giá');
+      if (!picked) warnings.push('Trang sàn chưa hiển thị giá. Hãy đăng nhập trang sàn nếu trang yêu cầu, rồi bấm Đọc lại.');
       if (!images.length) warnings.push('Không đọc được ảnh');
       if (!result.description) warnings.push('Không đọc được mô tả');
       return {
@@ -578,7 +618,7 @@ export class ShopScraperModule implements AppModule {
           url: result.url,
           sourceUrl: url,
           title: result.title,
-          description: (result.description || '').slice(0, 1500),
+          description: result.description || '',
           price: picked ? picked.display : '',
           priceValue: picked ? picked.value : undefined,
           originalPrice: original && (!picked || original.value !== picked.value) ? original.display : undefined,
@@ -590,10 +630,16 @@ export class ShopScraperModule implements AppModule {
       };
     } catch (err: any) {
       return { ok: false, error: this.aborted ? 'Đã dừng đọc sản phẩm' : err.message };
+    } finally {
+      if (parallel) {
+        this.batchWindows.delete(win);
+        if (!win.isDestroyed()) win.destroy();
+      }
     }
   }
 
   async readMusic(url: string) {
+    if (this.batchActive) return { ok: false, error: 'Hãy chờ lượt đọc sản phẩm kết thúc trước khi đọc nhạc.' };
     if (this.loginWatch) return { ok: false, error: 'Hãy hoàn tất hoặc đóng cửa sổ đăng nhập trước khi đọc nhạc.' };
     if (!url || !/^https?:\/\//i.test(url)) {
       return { ok: false, error: 'URL TikTok không hợp lệ' };
@@ -755,6 +801,8 @@ export class ShopScraperModule implements AppModule {
 
   dispose(): void {
     this.stopLoginWatch();
+    this.aborted = true;
+    for (const win of this.batchWindows) if (!win.isDestroyed()) win.destroy();
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
   }
 }

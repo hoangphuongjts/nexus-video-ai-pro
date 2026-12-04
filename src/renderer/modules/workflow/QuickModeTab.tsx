@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Search, Square, Play, Eye, RotateCw, Sparkles, Zap } from 'lucide-react';
+import { Plus, Trash2, Search, Square, Play, Eye, RotateCw, Sparkles, Zap, ChevronDown, ChevronRight } from 'lucide-react';
 import { useApp, type QuickProduct, type QuickJob, type SceneItem } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import ShopLoginButtons from '../../components/ShopLoginButtons';
@@ -18,6 +18,7 @@ import { KOKORO_VOICES, kokoroVoiceByVoiceName, kokoroVoiceLabel } from '../../.
 
 const QUICK_VISUAL_STYLES = ['Vlog thực tế', 'Điện ảnh', 'Review sản phẩm', 'Livestream bán hàng', 'Hoài cổ 90s', 'Hoạt hình 3D'];
 const QUICK_MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuyên gia, điềm tĩnh'];
+const QUICK_HOOK_TYPES = ['Câu hỏi gây tò mò', 'Nêu vấn đề thực tế', 'So sánh bất ngờ', 'Review chân thực', 'Cảnh báo / lưu ý'];
 const QUICK_LANGUAGES = [
   'Tự nhận theo ý tưởng',
   'Tiếng Việt',
@@ -36,25 +37,25 @@ const QUICK_LANGUAGES = [
 ];
 const QUICK_REGIONS = ['Miền Bắc (Hà Nội)', 'Miền Nam (Sài Gòn)', 'Miền Tây'];
 type ReadLink = Pick<ReturnType<typeof parseProductLine>, 'url' | 'title'>;
+type BatchLink = ReadLink & { stage: 'pending' | 'page' | 'images' | 'complete' };
+const QUICK_LINK_CONCURRENCY = 4;
 
 function matchesProductLink(product: QuickProduct, url: string): boolean {
   const key = shopProductKey(url);
   return product.sourceUrl === url || product.url === url || Boolean(key && shopProductKey(product.url) === key);
 }
 
-type LinkReadProgress = {
-  projectId: string;
-  stage: 'page' | 'images' | 'stopping';
-} & (
-  | { kind: 'batch'; links: ReadLink[]; index: number }
-  | { kind: 'product'; productId: string }
-);
+type LinkReadProgress =
+  | { kind: 'batch'; projectId: string; stage: 'reading' | 'stopping'; links: BatchLink[] }
+  | { kind: 'product'; projectId: string; stage: 'page' | 'images'; productId: string };
 
-function QuickLinkProgress({ progress }: { progress: LinkReadProgress }) {
-  const action = progress.stage === 'stopping' ? 'Đang dừng đọc link' :
-    progress.stage === 'images' ? 'Đang tải ảnh từ link' :
-    progress.kind === 'product' ? 'Đang đọc lại sản phẩm' : 'Đang đọc link';
-  const label = progress.kind === 'batch' ? `${action} ${progress.index + 1}/${progress.links.length}` : action;
+function QuickLinkProgress({ stage, position }: { stage: BatchLink['stage'] | 'stopping'; position?: string }) {
+  if (stage === 'complete') return null;
+  if (stage === 'pending') return <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>Chờ đọc link</div>;
+  const action = stage === 'stopping' ? 'Đang dừng đọc link' :
+    stage === 'images' ? 'Đang tải ảnh từ link' :
+    position ? 'Đang đọc link' : 'Đang đọc lại sản phẩm';
+  const label = position ? `${action} ${position}` : action;
   return (
     <div className="quick-link-progress">
       <div role="status">{label}…</div>
@@ -95,7 +96,13 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     bgMode,
     setBgMode,
     bgImage,
-    setBgImage
+    setBgImage,
+    backgrounds,
+    setBackgrounds,
+    presets,
+    setPresets,
+    mergeCfg,
+    setMergeCfg
   } = useApp();
   const api = (window as any).api;
 
@@ -146,16 +153,31 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   }, [api]);
   const autoRun = activeProject.studioAutoRun;
   const [linkRead, setLinkRead] = useState<LinkReadProgress>();
+  const linkReadBusy = useRef(false);
+  const ownedBatch = useRef(false);
   const reading = linkRead?.kind === 'batch';
   const rereadingId = linkRead?.kind === 'product' ? linkRead.productId : undefined;
   const visibleLinkRead = linkRead?.projectId === activeProject.id ? linkRead : undefined;
-  const activeLink = visibleLinkRead?.kind === 'batch' ? visibleLinkRead.links[visibleLinkRead.index] : undefined;
-  const waitingLinks = visibleLinkRead?.kind === 'batch' ? visibleLinkRead.links.slice(visibleLinkRead.index + 1) : [];
-  const linkReadProductId = visibleLinkRead?.kind === 'product' ? visibleLinkRead.productId :
-    activeLink && products.find((product) => matchesProductLink(product, activeLink.url))?.id;
+  const visibleBatch = visibleLinkRead?.kind === 'batch' ? visibleLinkRead : undefined;
+  const renderBatchLinkProgress = (link: BatchLink, index: number) => visibleBatch && (
+    <QuickLinkProgress
+      stage={visibleBatch.stage === 'stopping' && link.stage !== 'pending' && link.stage !== 'complete' ? 'stopping' : link.stage}
+      position={`${index + 1}/${visibleBatch.links.length}`}
+    />
+  );
+  const renderProductReadProgress = (product: QuickProduct) => {
+    if (visibleLinkRead?.kind === 'product' && visibleLinkRead.productId === product.id) {
+      return <QuickLinkProgress stage={visibleLinkRead.stage} />;
+    }
+    if (!visibleBatch) return null;
+    const index = visibleBatch.links.findIndex((link) => link.stage !== 'complete' && matchesProductLink(product, link.url));
+    return index === -1 ? null : renderBatchLinkProgress(visibleBatch.links[index], index);
+  };
   const [noPriceMention, setNoPriceMention] = useState(true);
   const [variantsPerProd, setVariantsPerProd] = useState(1);
   const [showCharModal, setShowCharModal] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [selectedPresetId, setSelectedPresetId] = useState('');
   // Lỗi đọc link hiện ngay trên tab (link nào, lỗi gì) — không chỉ nằm trong
   // Logs (P1-3): mỗi mục {url, title, error, kind} — kind 'error' (đỏ) hoặc
   // 'warning' (vàng, VD thiếu giá/ảnh nhưng vẫn tạo được sản phẩm).
@@ -227,9 +249,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   };
 
   const handleReadLinks = async (text = linksText, retryUrl?: string) => {
-    if (reading || rereadingId) return;
-    // Không giới hạn số link (quyết định 02/12/2026): Vanzo khóa tối đa 10 link,
-    // Nexus đọc lần lượt bao nhiêu link cũng được, lỗi từng link báo từng link.
+    if (linkReadBusy.current) return;
     // Mỗi dòng có thể chứa cả tên/giá/hoa hồng + link (dạng affiliate) — tách URL
     // ra khỏi dòng, giữ tên/giá làm dữ liệu dự phòng khi đọc link thất bại.
     const lines = text
@@ -270,118 +290,147 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     }
     if (!withUrl.length) return;
 
-    // Mở lượt đọc mới: reset cờ dừng ở main (shop:beginRead) rồi vòng lặp
-    // kiểm tra cờ sau mỗi link — bấm "Dừng đọc link" dừng thật cả lượt (P0-2).
     setReadErrors((errors) => retryUrl ? errors.filter((error) => error.url !== retryUrl) : []);
     stopRequestedRef.current = false;
-    const batch = { kind: 'batch' as const, projectId: activeProject.id, stage: 'page' as const, links: withUrl, index: 0 };
-    setLinkRead(batch);
-    try {
-      await api.shopBeginRead?.().catch(() => {});
-      for (const [index, entry] of withUrl.entries()) {
-        if (stopRequestedRef.current) {
-          addLog('[Làm nhanh] Đã dừng đọc link theo yêu cầu.', 'warning');
-          break;
+    linkReadBusy.current = true;
+    setLinkRead({ kind: 'batch', projectId: activeProject.id, stage: 'reading', links: withUrl.map((entry) => ({ ...entry, stage: 'pending' })) });
+    const setLinkStage = (index: number, stage: BatchLink['stage']) => setLinkRead((progress) => progress?.kind === 'batch' ? {
+      ...progress,
+      links: progress.links.map((link, position) => position === index ? { ...link, stage } : link)
+    } : progress);
+    const linkPositions = new Map(withUrl.map(({ url }, index) => [shopProductKey(url) || url, index]));
+    const insertProduct = (items: QuickProduct[], product: QuickProduct, index: number) => {
+      const before = items.findIndex(({ sourceUrl, url }) => {
+        const position = (sourceUrl ? linkPositions.get(shopProductKey(sourceUrl) || sourceUrl) : undefined) ??
+          linkPositions.get(shopProductKey(url) || url);
+        return position !== undefined && position > index;
+      });
+      return before === -1 ? [...items, product] : [...items.slice(0, before), product, ...items.slice(before)];
+    };
+
+    const readLink = async (entry: typeof withUrl[number], index: number) => {
+      addLog(`[Làm nhanh] Đang đọc link: ${entry.url}`);
+      let res: any;
+      try {
+        res = await api.shopRead(entry.url, withUrl.length > 1);
+      } catch (err: any) {
+        res = { ok: false, error: err?.message || 'Lỗi không xác định khi đọc link.' };
+      }
+      if (stopRequestedRef.current) return;
+      // Kho link (Drive): ghi 1 dòng cho link vừa dán/đọc xong — dùng dữ
+      // liệu thật đã đọc được, không thì tên/giá đã tách từ dòng dán.
+      // Ghi local luôn, đồng bộ lên Sheet nếu đã nối; lỗi đồng bộ không
+      // chặn luồng đọc link.
+      const recordLink = (resolvedUrl: string, title: string, price: string, priceValue: number | null) => {
+        void api.driveRecordLink?.({
+          sourceUrl: entry.url,
+          resolvedUrl,
+          title,
+          price,
+          priceValue,
+          commission: entry.commission,
+          projectId: activeProject.id,
+          projectName: activeProject.name
+        }).catch(() => {});
+      };
+      if (res?.ok && res.product) {
+        const p = res.product;
+        if (p.images?.length) setLinkStage(index, 'images');
+        const photos = await loadShopProductImages(p.images || [], api.shopImage, () => stopRequestedRef.current);
+        if (stopRequestedRef.current) return;
+        if (!photos.length && p.images?.length) {
+          setReadErrors((prev) => [...prev, { url: entry.url, title: p.title, error: 'Đã bỏ qua ảnh trống hoặc không tải được.', kind: 'warning' }]);
         }
-        const progress = { ...batch, index };
-        setLinkRead(progress);
-        addLog(`[Làm nhanh] Đang đọc link: ${entry.url}`);
-        let res: any;
-        try {
-          res = await api.shopRead(entry.url);
-        } catch (err: any) {
-          res = { ok: false, error: err?.message || 'Lỗi không xác định khi đọc link.' };
+        if (Array.isArray(p.warnings)) {
+          for (const w of p.warnings) {
+            setReadErrors((prev) => [...prev, { url: p.url || entry.url, title: p.title || entry.title, error: String(w), kind: 'warning' }]);
+          }
         }
-        if (stopRequestedRef.current) {
-          addLog('[Làm nhanh] Đã dừng đọc link theo yêu cầu.', 'warning');
-          break;
-        }
-        // Kho link (Drive): ghi 1 dòng cho link vừa dán/đọc xong — dùng dữ
-        // liệu thật đã đọc được, không thì tên/giá đã tách từ dòng dán.
-        // Ghi local luôn, đồng bộ lên Sheet nếu đã nối; lỗi đồng bộ không
-        // chặn luồng đọc link.
-        const recordLink = (resolvedUrl: string, title: string, price: string, priceValue: number | null) => {
-          void api.driveRecordLink?.({
+        setProducts((prev) => {
+          const saved = prev.find((item) => matchesProductLink(item, entry.url) || matchesProductLink(item, p.url || entry.url));
+          const next = {
+            id: saved?.id || crypto.randomUUID(),
+            url: p.url || entry.url,
             sourceUrl: entry.url,
-            resolvedUrl,
-            title,
-            price,
-            priceValue,
-            commission: entry.commission,
-            projectId: activeProject.id,
-            projectName: activeProject.name
-          }).catch(() => {});
-        };
-        if (res?.ok && res.product) {
-          const p = res.product;
-          if (p.images?.length) setLinkRead({ ...progress, stage: 'images' });
-          const photos = await loadShopProductImages(p.images || [], api.shopImage, () => stopRequestedRef.current);
-          if (stopRequestedRef.current) break;
-          if (!photos.length && p.images?.length) {
-            setReadErrors((prev) => [...prev, { url: entry.url, title: p.title, error: 'Đã bỏ qua ảnh trống hoặc không tải được.', kind: 'warning' }]);
-          }
-          if (Array.isArray(p.warnings)) {
-            for (const w of p.warnings) {
-              setReadErrors((prev) => [...prev, { url: p.url || entry.url, title: p.title || entry.title, error: String(w), kind: 'warning' }]);
-            }
-          }
-          setProducts((prev) => {
-            const saved = prev.find((item) => matchesProductLink(item, entry.url) || matchesProductLink(item, p.url || entry.url));
-            const next = {
-              id: saved?.id || crypto.randomUUID(),
-              url: p.url || entry.url,
-              sourceUrl: entry.url,
-              title: pickProductTitle(p.title, entry.title || saved?.title),
-              price: p.price || entry.price || (saved?.priceValue === undefined ? saved?.price : '') || '',
-              priceValue: p.priceValue,
-              description: p.description || saved?.description || '',
-              ...applyShopPictureSet(saved, photos),
-              note: saved?.note || '',
-              commission: entry.commission || saved?.commission
-            };
-            return saved ? prev.map((item) => item.id === saved.id ? next : item) : [...prev, next];
-          });
-          recordLink(p.url || entry.url, pickProductTitle(p.title, entry.title), p.price || entry.price, p.priceValue ?? null);
-        } else {
-          const errorKind = res?.errorKind;
-          const errorMsg = res?.error || 'Không đọc được link.';
-          setReadErrors((prev) => [...prev, { url: entry.url, title: entry.title, error: errorMsg, kind: 'error' }]);
-          addLog(`[Làm nhanh] Lỗi đọc link ${entry.url}: ${errorMsg}`, 'error');
-          // Trang lỗi (404) hoặc link không phải trang sản phẩm: KHÔNG tạo sản
-          // phẩm (P1-6) — chỉ giữ lại tên/giá khi đọc thất bại vì trang chưa
-          // render/captcha, để anh thêm ảnh tay rồi vẫn tạo video được.
-          if (errorKind === 'error-page' || errorKind === 'not-product' || (!entry.title && !entry.price)) {
-            recordLink(entry.url, entry.title || 'Sản phẩm', entry.price, null);
-            continue;
-          }
-          setProducts((prev) => prev.some((item) => item.sourceUrl === entry.url || item.url === entry.url) ? prev : [
-            ...prev,
-            {
-              id: crypto.randomUUID(),
-              url: entry.url,
-              sourceUrl: entry.url,
-              title: entry.title || 'Sản phẩm',
-              price: entry.price,
-              description: '',
-              images: [],
-              selectedImages: [],
-              note: '',
-              commission: entry.commission
-            }
-          ]);
+            title: pickProductTitle(p.title, entry.title || saved?.title),
+            price: p.price || entry.price || (saved?.priceValue === undefined ? saved?.price : '') || '',
+            priceValue: p.priceValue,
+            description: p.description || saved?.description || '',
+            ...applyShopPictureSet(saved, photos),
+            note: saved?.note || '',
+            commission: entry.commission || saved?.commission
+          };
+          return saved ? prev.map((item) => item.id === saved.id ? next : item) : insertProduct(prev, next, index);
+        });
+        recordLink(p.url || entry.url, pickProductTitle(p.title, entry.title), p.price || entry.price, p.priceValue ?? null);
+      } else {
+        const errorKind = res?.errorKind;
+        const errorMsg = res?.error || 'Không đọc được link.';
+        setReadErrors((prev) => [...prev, { url: entry.url, title: entry.title, error: errorMsg, kind: 'error' }]);
+        addLog(`[Làm nhanh] Lỗi đọc link ${entry.url}: ${errorMsg}`, 'error');
+        // Trang lỗi (404) hoặc link không phải trang sản phẩm: KHÔNG tạo sản
+        // phẩm (P1-6) — chỉ giữ lại tên/giá khi đọc thất bại vì trang chưa
+        // render/captcha, để anh thêm ảnh tay rồi vẫn tạo video được.
+        if (errorKind === 'error-page' || errorKind === 'not-product' || (!entry.title && !entry.price)) {
           recordLink(entry.url, entry.title || 'Sản phẩm', entry.price, null);
+          return;
+        }
+        setProducts((prev) => prev.some((item) => matchesProductLink(item, entry.url)) ? prev : insertProduct(prev, {
+          id: crypto.randomUUID(),
+          url: entry.url,
+          sourceUrl: entry.url,
+          title: entry.title || 'Sản phẩm',
+          price: entry.price,
+          description: '',
+          images: [],
+          selectedImages: [],
+          note: '',
+          commission: entry.commission
+        }, index));
+        recordLink(entry.url, entry.title || 'Sản phẩm', entry.price, null);
+      }
+    };
+
+    let nextIndex = 0;
+    const readWorker = async () => {
+      while (!stopRequestedRef.current && nextIndex < withUrl.length) {
+        const index = nextIndex++;
+        const entry = withUrl[index];
+        setLinkStage(index, 'page');
+        try {
+          await readLink(entry, index);
+        } catch (error) {
+          if (!stopRequestedRef.current) {
+            const message = error instanceof Error ? error.message : 'Không xử lý được dữ liệu của link.';
+            setReadErrors((prev) => [...prev, { url: entry.url, title: entry.title, error: message, kind: 'error' }]);
+          }
+        } finally {
+          if (!stopRequestedRef.current) setLinkStage(index, 'complete');
         }
       }
+    };
+
+    try {
+      const begin = await api.shopBeginRead?.();
+      if (begin?.ok === false) throw new Error(begin.error || 'Chưa thể bắt đầu đọc link.');
+      ownedBatch.current = true;
+      await Promise.allSettled(Array.from({ length: Math.min(QUICK_LINK_CONCURRENCY, withUrl.length) }, readWorker));
+      if (stopRequestedRef.current) addLog('[Làm nhanh] Đã dừng đọc link theo yêu cầu.', 'warning');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Chưa thể bắt đầu đọc link.';
+      setReadErrors((prev) => [...prev, { url: '', title: '', error: message, kind: 'error' }]);
     } finally {
-      await api.shopEndRead?.().catch(() => {});
+      if (ownedBatch.current) await api.shopEndRead?.().catch(() => {});
+      ownedBatch.current = false;
+      linkReadBusy.current = false;
       setLinkRead(undefined);
     }
   };
 
   const stopReadingLinks = () => {
     stopRequestedRef.current = true;
-    setLinkRead((progress) => progress && { ...progress, stage: 'stopping' });
-    void api.shopStop();
+    setLinkRead((progress) => progress?.kind === 'batch' ? { ...progress, stage: 'stopping' } : progress);
+    if (ownedBatch.current) void api.shopStop().catch(() => {});
   };
 
   const handleAddManual = () => {
@@ -403,7 +452,8 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   // Đọc lại 1 sản phẩm đã có link (như Vanzo): cập nhật tên/giá/mô tả/ảnh mới nhất,
   // giữ nguyên ghi chú của người dùng; ảnh đã chọn tay giữ lại nếu vẫn còn trong danh sách mới.
   const handleRereadProduct = async (prod: QuickProduct) => {
-    if (!prod.url || rereadingId || reading) return;
+    if (!prod.url || linkReadBusy.current) return;
+    linkReadBusy.current = true;
     const progress: LinkReadProgress = { kind: 'product', projectId: activeProject.id, productId: prod.id, stage: 'page' };
     setLinkRead(progress);
     addLog(`[Làm nhanh] Đang đọc lại link: ${prod.url}`);
@@ -444,6 +494,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     } catch {
       setReadErrors((prev) => [...prev, { url: prod.url, title: prod.title, error: 'Không đọc lại được link.', kind: 'error' }]);
     } finally {
+      linkReadBusy.current = false;
       setLinkRead(undefined);
     }
   };
@@ -502,8 +553,29 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   };
 
   const validProducts = products.filter((p) => p.title.trim() && p.selectedImages.length > 0);
+  const [videoSelection, setVideoSelection] = useState<Record<string, string[]>>({});
+  const selectedVideoIds = videoSelection[activeProject.id] || [];
+  const selectedVideoProducts = validProducts.filter((product) => selectedVideoIds.includes(product.id));
+  const toggleVideoProduct = (id: string) => setVideoSelection((selection) => {
+    const ids = selection[activeProject.id] || [];
+    return { ...selection, [activeProject.id]: ids.includes(id) ? ids.filter((value) => value !== id) : [...ids, id] };
+  });
+  const canStartVideo = Boolean(requestedSceneCount && !reading && !rereadingId && !submitting && autoRun?.status !== 'running');
 
-  const buildQueueEntry = (job: QuickJob, product: QuickProduct) => ({
+  const buildQueueEntry = (job: QuickJob, product: QuickProduct) => {
+    const prodBg = product.backgroundId ? backgrounds.find((b) => b.id === product.backgroundId) : undefined;
+    const resolvedBgRef = prodBg
+      ? { image: prodBg.imageUrl, mediaId: prodBg.mediaId }
+      : activeProject.bgMode === 'reference'
+        ? { image: activeProject.bgImage, mediaId: activeProject.bgMediaId }
+        : undefined;
+    const bgDesc = prodBg
+      ? `\nBối cảnh: ${prodBg.description || prodBg.name}`
+      : activeProject.bgMode === 'reference'
+        ? `\n${activeProject.bgDescription || activeProject.bgName}`
+        : '';
+    const extraStyle = `Mở đầu: ${scriptCfg.hookType || QUICK_HOOK_TYPES[0]}. Nhịp độ: ${scriptCfg.speed}. Kiểu thoại: ${scriptCfg.speechStyle}.`;
+    return {
     jobId: job.id,
     sceneId: job.sceneId,
     projectId: activeProject.id,
@@ -523,14 +595,17 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     language: scriptCfg.language,
     voiceName: scriptCfg.voiceName,
     ttsProvider: scriptCfg.ttsProvider,
-    // Mô tả gửi đủ 1500 ký tự như ô UI (P1-4) — trước đây chỉ slice(0, 500).
+    hookType: scriptCfg.hookType,
+    speed: scriptCfg.speed,
+    speechStyle: scriptCfg.speechStyle,
     // Giá chỉ nhắc khi tắt checkbox "Không nhắc giá" và giá đọc được (P2-2:
     // trước đây giá rỗng vẫn sinh ra "Giá: ." trong prompt).
-    prompt: `Review sản phẩm: ${product.title}. Mẫu kịch bản: ${scriptCfg.template}. Số cảnh: ${scriptCfg.sceneCount}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}. ${product.description ? `Mô tả: ${product.description.slice(0, 1500)} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : product.price ? `Giá: ${product.price}.` : ''} ${product.note} ${scriptCfg.generalIdea} ${scriptCfg.hasDialogue ? 'Có thoại bằng ' + scriptCfg.language + ', vùng ' + scriptCfg.region + '.' : 'Không có lời thoại.'}${castAnchor}${activeProject.bgMode === 'reference' ? `\n${activeProject.bgDescription || activeProject.bgName}` : ''}`,
-    backgroundRef: activeProject.bgMode === 'reference' ? { image: activeProject.bgImage, mediaId: activeProject.bgMediaId } : undefined,
+    prompt: `Review sản phẩm: ${product.title}. Mẫu kịch bản: ${scriptCfg.template}. Số cảnh: ${scriptCfg.sceneCount}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}. ${extraStyle} ${product.description ? `Mô tả: ${product.description} ` : ''}${noPriceMention ? 'Không nhắc giá trong video.' : product.price ? `Giá: ${product.price}.` : ''} ${product.note} ${scriptCfg.generalIdea} ${scriptCfg.hasDialogue ? 'Có thoại bằng ' + scriptCfg.language + ', vùng ' + scriptCfg.region + '.' : 'Không có lời thoại.'}${castAnchor}${bgDesc}`,
+    backgroundRef: resolvedBgRef,
     lockedCharacters: cast,
     lockedProductImages: product.selectedImages
-  });
+    };
+  };
 
   const submitJobs = async (entries: { job: QuickJob; product: QuickProduct }[], fresh: boolean) => {
     const targetProjectId = activeProject.id;
@@ -573,14 +648,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     }
   };
 
-  const handleStartBatch = async () => {
-    if (!requestedSceneCount) return;
-    if (!validProducts.length) {
+  const handleStartBatch = async (targetProducts: QuickProduct[]) => {
+    if (!canStartVideo) return;
+    if (!targetProducts.length) {
       return addLog('Sản phẩm chưa có tên hoặc chưa chọn ảnh sẽ bị bỏ qua.', 'warning');
     }
     const countVariants = Math.max(1, Math.min(3, variantsPerProd || 1));
     const existingScenes = activeProject.scenes || [];
-    const entries = validProducts.flatMap((product) => Array.from({ length: countVariants }, (_, index) => {
+    const entries = targetProducts.flatMap((product) => Array.from({ length: countVariants }, (_, index) => {
       const variantIndex = index + 1;
       const existingScene = existingScenes.find((scene) =>
         scene.quickProductId === product.id && (scene.quickVariantIndex || 1) === variantIndex
@@ -622,7 +697,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         for (let variant = 1; variant <= variantCount; variant++) {
           const direction = [
             `Mẫu: ${scriptCfg.template}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}.`,
-            `Mô tả sản phẩm: ${product.description.slice(0, 1500)}. Ghi chú: ${product.note}.`,
+            `Mô tả sản phẩm: ${product.description}. Ghi chú: ${product.note}.`,
             'Chỉ nêu thông tin sản phẩm có trong tên, mô tả và ghi chú. Không tự thêm công dụng, chất liệu hoặc ưu đãi.',
             noPriceMention ? 'Không nhắc giá.' : (product.price ? `Giá đã đọc: ${product.price}.` : 'Không tự thêm giá.'),
             scriptCfg.hasDialogue ? `Viết lời thoại bằng ${scriptCfg.language}, vùng ${scriptCfg.region}, vừa với thời lượng từng cảnh.` : 'Không có lời thoại; dialogue để trống.',
@@ -966,12 +1041,79 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             </label>
           </div>
           {bgMode === 'reference' && bgImage ? (
-            <img src={bgImage} alt="Bối cảnh tham chiếu" style={{ width: '100%', maxHeight: 110, objectFit: 'cover', borderRadius: 8 }} />
+            <img src={bgImage} alt="Bối cảnh tham chiếu" style={{ width: '100%', maxHeight: 110, objectFit: 'cover', borderRadius: 8, marginBottom: 6 }} />
           ) : (
-            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
               Chọn "AI tự chọn" để dựng môi trường theo nội dung, hoặc tải ảnh bối cảnh để giữ không gian cố định.
             </div>
           )}
+          <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, background: 'var(--bg)' }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: '#facc15' }}>DANH SÁCH BỐI CẢNH ({backgrounds.length})</span>
+              <label className="btn" style={{ fontSize: 11, padding: '3px 8px', cursor: 'pointer' }}>
+                + Tải ảnh
+                <input
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = async () => {
+                      const dataUrl = String(reader.result || '');
+                      let mediaId = '';
+                      let imageUrl = dataUrl;
+                      try {
+                        const saved = await api?.media?.save?.('shared-backgrounds', 'image', file.name, dataUrl);
+                        if (saved?.ok) {
+                          mediaId = saved.mediaId || '';
+                          imageUrl = saved.mediaUrl || dataUrl;
+                        }
+                      } catch {}
+                      const newBg = {
+                        id: `bg-${Date.now()}`,
+                        name: file.name.replace(/\.[^.]+$/, '') || 'Bối cảnh mới',
+                        description: file.name.replace(/\.[^.]+$/, '') || 'Bối cảnh tham chiếu',
+                        imageUrl,
+                        mediaId
+                      };
+                      setBackgrounds((prev) => [newBg, ...prev]);
+                      addLog(`Đã thêm bối cảnh "${newBg.name}" vào danh sách.`);
+                    };
+                    reader.readAsDataURL(file);
+                  }}
+                />
+              </label>
+            </div>
+            <select
+              className="select"
+              style={{ fontSize: 11.5, marginBottom: 6 }}
+              value=""
+              onChange={(e) => {
+                const chosen = backgrounds.find((b) => b.id === e.target.value);
+                if (!chosen) return;
+                setBgMode('reference');
+                setBgImage(chosen.imageUrl || '');
+                updateProjectById(activeProject.id, (p) => ({
+                  ...p,
+                  bgMode: 'reference',
+                  bgImage: chosen.imageUrl || '',
+                  bgMediaId: chosen.mediaId || '',
+                  bgName: chosen.name,
+                  bgDescription: chosen.description || chosen.name
+                }));
+              }}
+            >
+              <option value="">+ Thêm từ thư viện bối cảnh ({backgrounds.length})</option>
+              {backgrounds.map((b) => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
+            </select>
+            <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+              Chọn bối cảnh cho từng video ở mỗi sản phẩm bên phải. Không chọn thì dùng bối cảnh chung ở trên.
+            </div>
+          </div>
         </div>
 
         <label className="label">MẪU KỊCH BẢN</label>
@@ -1042,7 +1184,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           }} placeholder="Nhập ý tưởng chung cho các sản phẩm trong lô…" />
         <button className="btn btn-ruby" type="button" disabled={!canDraft}
           style={{ width: '100%', marginBottom: 8 }} onClick={handleDraftBatch}>
-          <Sparkles size={14} /> {draftingProjectId === activeProject.id ? 'Đang lập kịch bản…' : 'Lập kịch bản bằng AI'}
+          <Sparkles size={14} /> {draftingProjectId === activeProject.id ? 'Đang lập kịch bản…' : 'Lập kịch bản khác bằng AI'}
         </button>
         {draftingProjectId === activeProject.id && (
           <div className="row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
@@ -1139,10 +1281,151 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           </div>
         </div>
 
-        <label className="row" style={{ cursor: 'pointer', fontSize: 12.5 }}>
+        <label className="row" style={{ cursor: 'pointer', fontSize: 12.5, marginBottom: 10 }}>
           <input type="checkbox" checked={noPriceMention} onChange={(e) => setNoPriceMention(e.target.checked)} />
           <span>Không nhắc giá trong video (affiliate)</span>
         </label>
+
+        <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, marginBottom: 10, background: 'var(--bg)' }}>
+          <button
+            type="button"
+            className="row"
+            style={{ width: '100%', justifyContent: 'space-between', background: 'transparent', border: 'none', color: '#facc15', fontSize: 11.5, fontWeight: 700, cursor: 'pointer', padding: 0 }}
+            onClick={() => setShowAdvanced((v) => !v)}
+          >
+            <span className="row" style={{ gap: 4 }}>
+              {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              TÙY CHỈNH THÊM (KHÔNG BẮT BUỘC)
+            </span>
+          </button>
+          {showAdvanced && (
+            <div style={{ marginTop: 10, display: 'grid', gap: 8 }}>
+              <div className="row" style={{ gap: 6 }}>
+                <select
+                  className="select"
+                  style={{ flex: 1, fontSize: 11.5 }}
+                  value={selectedPresetId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedPresetId(id);
+                    const preset = presets.find((x) => x.id === id);
+                    if (!preset) return;
+                    setScriptCfg((s) => ({ ...s, ...preset.scriptCfgPatch }));
+                    if (preset.mergeCfgPatch) setMergeCfg((m) => ({ ...m, ...preset.mergeCfgPatch }));
+                    addLog(`Đã áp dụng mẫu cài đặt "${preset.name}".`);
+                  }}
+                >
+                  <option value="">Chọn mẫu cài đặt...</option>
+                  {presets.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ fontSize: 11.5 }}
+                  onClick={() => {
+                    const name = window.prompt('Tên mẫu cài đặt mới:', `${scriptCfg.template} · ${scriptCfg.visualStyle}`);
+                    if (!name?.trim()) return;
+                    const item = {
+                      id: `preset-${Date.now()}`,
+                      name: name.trim(),
+                      scriptCfgPatch: {
+                        template: scriptCfg.template,
+                        visualStyle: scriptCfg.visualStyle,
+                        mood: scriptCfg.mood,
+                        speechStyle: scriptCfg.speechStyle,
+                        speed: scriptCfg.speed,
+                        hookType: scriptCfg.hookType,
+                        language: scriptCfg.language,
+                        region: scriptCfg.region
+                      },
+                      mergeCfgPatch: {
+                        subEnabled: mergeCfg.subEnabled,
+                        subStyle: mergeCfg.subStyle,
+                        endCardText: mergeCfg.endCardText,
+                        logoEnabled: mergeCfg.logoEnabled
+                      }
+                    };
+                    setPresets((prev) => [item, ...prev]);
+                    setSelectedPresetId(item.id);
+                    addLog(`Đã lưu mẫu cài đặt "${item.name}".`);
+                  }}
+                >Lưu mẫu</button>
+              </div>
+
+              <div className="seg-group">
+                {(['Tự nhiên', 'Lồng tiếng'] as const).map((style) => (
+                  <button
+                    key={style}
+                    type="button"
+                    className={`seg-btn ${scriptCfg.speechStyle === style ? 'active' : ''}`}
+                    onClick={() => setScriptCfg((s) => ({ ...s, speechStyle: style }))}
+                  >
+                    {style}
+                  </button>
+                ))}
+              </div>
+
+              <div className="seg-group">
+                {(['Chậm rãi', 'Vừa', 'Nhanh'] as const).map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    className={`seg-btn ${scriptCfg.speed === sp ? 'active' : ''}`}
+                    onClick={() => setScriptCfg((s) => ({ ...s, speed: sp }))}
+                  >
+                    {sp}
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="label">KIỂU MỞ ĐẦU (HOOK)</label>
+                <select
+                  className="select"
+                  value={scriptCfg.hookType || QUICK_HOOK_TYPES[0]}
+                  onChange={(e) => setScriptCfg((s) => ({ ...s, hookType: e.target.value }))}
+                >
+                  {!QUICK_HOOK_TYPES.includes(scriptCfg.hookType) && scriptCfg.hookType ? (
+                    <option value={scriptCfg.hookType}>{scriptCfg.hookType}</option>
+                  ) : null}
+                  {QUICK_HOOK_TYPES.map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={mergeCfg.subEnabled && mergeCfg.subStyle === 'TikTok'}
+                  onChange={(e) => setMergeCfg((m) => ({ ...m, subEnabled: e.target.checked, subStyle: e.target.checked ? 'TikTok' : m.subStyle }))}
+                />
+                <span>Có phụ đề kiểu TikTok</span>
+              </label>
+
+              <label className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(mergeCfg.endCardText)}
+                  onChange={(e) => setMergeCfg((m) => ({ ...m, endCardText: e.target.checked ? (m.endCardText || 'Xem ngay ở giỏ hàng!') : '' }))}
+                />
+                <span>Cảnh kết bằng chữ (+ giá)</span>
+              </label>
+
+              <label className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={mergeCfg.logoEnabled !== false && Boolean(mergeCfg.logoWorkName || mergeCfg.logoMediaId)}
+                  disabled={!mergeCfg.logoWorkName && !mergeCfg.logoMediaId}
+                  onChange={(e) => setMergeCfg((m) => ({ ...m, logoEnabled: e.target.checked }))}
+                />
+                <span>Đóng logo shop (nếu đã tải logo)</span>
+              </label>
+            </div>
+          )}
+        </div>
 
         <div style={{ display: 'grid', gap: 6, borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
           <button className="btn btn-auto-create" type="button"
@@ -1243,6 +1526,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               style={{ border: selectedProductId === prod.id ? '1px solid #eab308' : '1px solid var(--border)', borderRadius: 10, padding: 12, marginBottom: 10, background: 'var(--bg)' }}
             >
               <div className="row" style={{ marginBottom: 10 }}>
+                <input type="checkbox" aria-label={`Chọn tạo video cho sản phẩm ${idx + 1}: ${prod.title}`}
+                  title="Chọn sản phẩm để tạo video" disabled={!prod.title.trim() || !prod.selectedImages.length}
+                  checked={selectedVideoIds.includes(prod.id) && Boolean(prod.title.trim() && prod.selectedImages.length)}
+                  onChange={() => toggleVideoProduct(prod.id)} />
                 <span className="badge" style={{ background: '#eab308', color: '#000', fontWeight: 700 }}>{idx + 1}</span>
                 <input className="input" style={{ flex: 1 }} placeholder="Tên sản phẩm" value={prod.title} onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, title: e.target.value } : x))} />
                 <input className="input" style={{ width: 130 }} placeholder="Giá" value={prod.price} onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, price: e.target.value, priceValue: undefined } : x))} />
@@ -1259,9 +1546,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                 <button className="btn btn-danger" title="Xóa sản phẩm này (cả link đã dán và các việc đang chờ của nó)" onClick={() => removeProduct(prod.id)}><Trash2 size={13} /></button>
               </div>
 
-              {visibleLinkRead && linkReadProductId === prod.id && <QuickLinkProgress progress={visibleLinkRead} />}
-              {linkReadProductId !== prod.id && waitingLinks.some((link) => matchesProductLink(prod, link.url)) &&
-                <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>Chờ đọc link</div>}
+              {renderProductReadProgress(prod)}
               {prod.commission ? (
                 <div style={{ fontSize: 11.5, color: '#4ade80', marginBottom: 8 }}>Hoa hồng: {prod.commission}</div>
               ) : null}
@@ -1308,28 +1593,42 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                 onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, note: e.target.value } : x))}
               />
               <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8, marginBottom: 4 }}>
-                Mô tả sản phẩm · {prod.description.length}/1500 ký tự
+                Mô tả sản phẩm · {prod.description.length} ký tự
               </div>
               <textarea
                 className="textarea"
-                style={{ minHeight: 52, fontSize: 12, marginBottom: 0 }}
+                style={{ minHeight: 52, fontSize: 12, marginBottom: backgrounds.length > 0 ? 8 : 0 }}
                 placeholder="Chưa có mô tả. Bấm Đọc lại hoặc nhập mô tả tại đây."
-                maxLength={1500}
                 value={prod.description}
                 onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, description: e.target.value } : x))}
               />
+              {backgrounds.length > 0 && (
+                <select
+                  className="select"
+                  style={{ fontSize: 11.5 }}
+                  value={prod.backgroundId || ''}
+                  onChange={(e) => {
+                    const backgroundId = e.target.value || undefined;
+                    setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, backgroundId } : x));
+                  }}
+                >
+                  <option value="">Bối cảnh: Dùng cài đặt chung</option>
+                  {backgrounds.map((b) => (
+                    <option key={b.id} value={b.id}>Bối cảnh riêng: {b.name}</option>
+                  ))}
+                </select>
+              )}
             </div>
           ))}
-          {visibleLinkRead?.kind === 'batch' && visibleLinkRead.links.slice(visibleLinkRead.index).map((link, offset) => {
-            if (products.some((product) => matchesProductLink(product, link.url))) return null;
+          {visibleBatch?.links.map((link, index) => {
+            if (link.stage === 'complete' || products.some((product) => matchesProductLink(product, link.url))) return null;
             return (
               <div className="quick-link-placeholder" key={link.url}>
                 <div className="row" style={{ marginBottom: 8 }}>
-                  <strong>{link.title || `Link ${visibleLinkRead.index + offset + 1}`}</strong>
+                  <strong>{link.title || `Link ${index + 1}`}</strong>
                   <span className="muted" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{link.url}</span>
                 </div>
-                {offset === 0 ? <QuickLinkProgress progress={visibleLinkRead} /> :
-                  <span className="muted" style={{ fontSize: 12 }}>Chờ đọc link</span>}
+                {renderBatchLinkProgress(link, index)}
               </div>
             );
           })}
@@ -1351,29 +1650,41 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           )}
           <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
             <button className="btn btn-ruby" type="button"
-              disabled={!canDraft && (!quickDraft || autoRun?.status === 'running')}
-              onClick={quickDraft ? openDraftPreview : handleDraftBatch}>
-              <Sparkles size={15} />
-              {quickDraft ? 'Xem kịch bản trước khi dựng' : 'Lập kịch bản và dựng ' + validProducts.length * variantsPerProd + ' video'}
+              disabled={!canStartVideo || !validProducts.length}
+              onClick={() => void handleStartBatch(validProducts)}>
+              <Play size={15} /> Tạo video cho tất cả ({validProducts.length * variantsPerProd} video)
             </button>
             <button className="btn" type="button"
-              disabled={!validProducts.length || !requestedSceneCount || submitting || Boolean(draftingProjectId) || autoRun?.status === 'running'}
-              onClick={handleStartBatch}>
-              <Play size={15} /> Gửi Muse tạo 1 clip mỗi video
+              disabled={!canStartVideo || !selectedVideoProducts.length}
+              onClick={() => void handleStartBatch(selectedVideoProducts)}>
+              <Play size={15} /> Tạo video cho sản phẩm đã chọn ({selectedVideoProducts.length * variantsPerProd} video)
             </button>
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--muted)', textAlign: 'center', marginTop: 6 }}>
+            Sản phẩm chưa có tên hoặc chưa chọn ảnh sẽ bị bỏ qua.
           </div>
         </div>
 
-        {jobs.length > 0 && (
+        {jobs.length > 0 && (() => {
+          const doneCount = jobs.filter((j) => j.status === 'done').length;
+          const totalPct = Math.round(jobs.reduce((acc, j) => acc + (j.status === 'done' ? 100 : Math.min(100, Math.max(0, j.progress || 0))), 0) / jobs.length);
+          const hasQueued = jobs.some((j) => j.status === 'queued');
+          return (
           <div className="card">
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
               <div className="card-title" style={{ margin: 0, color: '#facc15' }}>
-                HÀNG ĐỢI MUSE ({jobs.filter((j) => j.status === 'done').length}/{jobs.length} XONG)
+                VIDEO ĐANG LÀM ({doneCount}/{jobs.length} XONG)
               </div>
-              <div className="row">
-                {jobs.some((j) => j.status === 'queued') && (
-                  <button className="btn btn-primary" disabled={submitting} onClick={handleResumeQueued}>Tiếp tục hàng đợi</button>
-                )}
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 13 }}>{totalPct}%</strong>
+                <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>Video xong tự lưu kèm caption vào thư mục "Video đã làm"</span>
+                <button
+                  className="btn btn-success"
+                  disabled={submitting || !hasQueued}
+                  onClick={handleResumeQueued}
+                >
+                  Chạy tiếp
+                </button>
                 <button
                   className="btn btn-danger"
                   disabled={submitting}
@@ -1386,7 +1697,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                     }
                   }}
                 >
-                  Hủy hàng đợi
+                  Buộc dừng tất cả
                 </button>
               </div>
             </div>
@@ -1407,9 +1718,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                     : j.status === 'canceled'
                       ? 'badge-red'
                       : '';
+              const pct = j.status === 'done' ? 100 : Math.min(100, Math.max(0, j.progress || 0));
               return (
                 <div key={j.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 10, marginBottom: 8, background: 'var(--bg)' }}>
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
                     <div className="row">
                       <span className={`badge ${badgeClass}`} style={j.status === 'running' ? { background: '#eab308', color: '#000' } : undefined}>
                         {labelMap[j.status] || j.status}
@@ -1418,7 +1730,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                       {j.laneId && <span className="badge">{j.laneId}</span>}
                     </div>
                     <div className="row">
-                      <span style={{ fontSize: 12, color: 'var(--muted)' }}>{j.progress}% • {j.eta}</span>
+                      <span style={{ fontSize: 12, fontWeight: 700 }}>{pct}%</span>
                       {(j.status === 'failed' || j.status === 'interrupted') && (
                         <button className="btn btn-warning" disabled={submitting} onClick={() => handleRetryJob(j)}><RotateCw size={13} /> Thử lại</button>
                       )}
@@ -1431,14 +1743,27 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                       <button className="btn btn-danger" onClick={() => setJobs((p) => p.filter((x) => x.id !== j.id))}>Xoá</button>
                     </div>
                   </div>
-                  <div style={{ fontSize: 12, color: j.error ? 'var(--danger)' : 'var(--muted)', marginTop: 4 }}>
-                    {j.error ? `${j.stepText}: ${j.error}` : j.status === 'queued' ? museQueueWaitByJobId.get(j.id)?.reason || j.stepText : j.stepText}
+                  <div style={{ width: '100%', height: 6, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden', marginBottom: 6 }}>
+                    <div
+                      style={{
+                        width: `${pct}%`,
+                        height: '100%',
+                        borderRadius: 999,
+                        background: j.status === 'done' ? '#4ade80' : j.status === 'failed' ? '#f87171' : '#eab308',
+                        transition: 'width 0.25s ease'
+                      }}
+                    />
+                  </div>
+                  <div className="row" style={{ justifyContent: 'space-between', fontSize: 12, color: j.error ? 'var(--danger)' : 'var(--muted)' }}>
+                    <span>{j.error ? `${j.stepText}: ${j.error}` : j.status === 'queued' ? museQueueWaitByJobId.get(j.id)?.reason || j.stepText : j.stepText}</span>
+                    <span>{j.eta}</span>
                   </div>
                 </div>
               );
             })}
           </div>
-        )}
+          );
+        })()}
       </div>
 
       <CharacterLibraryModal open={showCharModal} onClose={() => setShowCharModal(false)} />

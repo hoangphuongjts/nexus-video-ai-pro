@@ -49,15 +49,15 @@ function fnBody(src, fnStart, fnEnd) {
 
 // ---- P0-2: nút Dừng đọc link dừng thật cả lượt ----
 
-test('P0-2: vòng lặp đọc link kiểm tra cờ dừng sau mỗi link', () => {
+test('P0-2: lượt đọc link kiểm tra cờ dừng và chờ các phiên kết thúc', () => {
   const body = fnBody(quickSrc, 'const handleReadLinks', 'const handleRereadProduct');
-  assert.ok(body.includes('if (stopRequestedRef.current)'), 'vòng lặp phải kiểm tra stopRequestedRef');
+  assert.match(body, /if\s*\(stopRequestedRef\.current\)/, 'phiên đọc phải kiểm tra stopRequestedRef');
   assert.ok(body.includes('shop:beginRead') || body.includes('shopBeginRead'), 'lượt đọc mới phải reset cờ ở main');
   assert.ok(body.includes('shopEndRead'), 'kết thúc lượt phải gọi shopEndRead (finally)');
 });
 
 test('P0-2: readProduct không reset aborted = false đầu mỗi lần gọi', () => {
-  const body = fnBody(scraperSrc, 'async readProduct(url: string)', 'async readMusic(url: string)');
+  const body = fnBody(scraperSrc, 'async readProduct(', 'async readMusic(');
   // Cờ chỉ reset khi đọc lẻ (không trong lượt); trong lượt hàng loạt, cờ dừng
   // do nút "Dừng đọc link" đặt phải sống qua mọi link.
   assert.ok(body.includes('if (!this.batchActive) this.aborted = false'), 'reset cờ chỉ khi đọc lẻ');
@@ -85,7 +85,7 @@ test('P1-1: ưu tiên giá JSON-LD và không lấy giá từ toàn trang', () =
   const extract = fnBody(scraperSrc, 'private async extractProduct', 'private isEmptyExtract');
   assert.ok(extract.includes('"application/ld+json"'), 'ưu tiên JSON-LD');
   assert.ok(!extract.includes('bodyText.match'), 'không đọc số đã bán, voucher hoặc giá gợi ý từ toàn trang');
-  const read = fnBody(scraperSrc, 'async readProduct(url: string)', 'async readMusic(url: string)');
+  const read = fnBody(scraperSrc, 'async readProduct(', 'async readMusic(');
   assert.ok(read.includes('pickPriceFromCandidates(result.priceCandidates)'), 'readProduct chọn giá từ danh sách ứng viên');
 });
 
@@ -95,7 +95,7 @@ test('P1-2: chờ cả ảnh và mô tả sản phẩm, timeout 10s, thử lại
   const wait = fnBody(scraperSrc, 'private async waitForProductReady', 'private async extractProduct');
   assert.ok(wait.includes('state.hasDescription && state.images.length'), 'không dừng sớm chỉ vì thấy giá hoặc tiêu đề');
   assert.ok(wait.includes('return latest'), 'trả dữ liệu từng phần nếu hết thời gian chờ');
-  const read = fnBody(scraperSrc, 'async readProduct(url: string)', 'async readMusic(url: string)');
+  const read = fnBody(scraperSrc, 'async readProduct(', 'async readMusic(');
   assert.ok(read.includes('waitForProductReady(win, 10000)'), 'timeout chờ tối đa 10s');
   assert.ok(read.includes('isEmptyExtract(result)'), 'thử lại 1 lần khi dữ liệu rỗng');
 });
@@ -108,11 +108,12 @@ test('P1-3: lỗi đọc link hiện inline trên tab, không chỉ nằm trong 
   assert.ok(/setReadErrors\(\(prev\) => \[\.\.\.prev/.test(quickSrc), 'lỗi được tích lũy hiển thị');
 });
 
-// ---- P1-4: mô tả vào prompt đủ 1500 ký tự ----
+// ---- P1-4: mô tả đầy đủ vào prompt ----
 
-test('P1-4: mô tả vào payload/prompt đủ 1500 ký tự, không còn slice 500', () => {
-  assert.ok(quickSrc.includes('slice(0, 1500)'), 'mô tả lấy đủ 1500 ký tự');
-  assert.ok(!quickSrc.includes('description.slice(0, 500)'), 'không còn giới hạn 500 ký tự trong code (chỉ còn nhắc trong comment)');
+test('P1-4: nội dung mô tả đầy đủ được đưa vào các prompt Làm nhanh', () => {
+  const build = fnBody(quickSrc, 'const buildQueueEntry', 'const submitJobs');
+  assert.match(build, /Mô tả: \$\{product\.description\}/);
+  assert.match(quickSrc, /Mô tả sản phẩm: \$\{product\.description\}/);
 });
 
 // ---- P1-5: mẫu + số cảnh nối vào payload ----

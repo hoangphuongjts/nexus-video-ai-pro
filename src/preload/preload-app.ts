@@ -51,7 +51,7 @@ contextBridge.exposeInMainWorld('api', {
     deactivate: () => ipcRenderer.invoke('license:deactivate')
   },
 
-  shopRead: (url: string) => ipcRenderer.invoke('shop:read', url),
+  shopRead: (url: string, parallel = false) => ipcRenderer.invoke('shop:read', url, parallel),
   shopMusic: (url: string) => ipcRenderer.invoke('shop:music', url),
   shopStop: () => ipcRenderer.invoke('shop:stop'),
   shopBeginRead: () => ipcRenderer.invoke('shop:beginRead'),
