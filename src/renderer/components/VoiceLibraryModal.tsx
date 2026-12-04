@@ -170,14 +170,19 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
   const [errorMsg, setErrorMsg] = useState('');
   const [sapiNotice, setSapiNotice] = useState('');
   const previewTempFileRef = useRef<string | null>(null);
+  const previewRequestRef = useRef(0);
+
+  const removePreviewFile = (fileName: unknown) => {
+    if (typeof fileName === 'string' && fileName.startsWith('voice-lib-test-')) {
+      void api?.ffmpeg?.remove?.(fileName).catch(() => {});
+    }
+  };
 
   const cleanupPreviewTemp = () => {
     const prevFile = previewTempFileRef.current;
     previewTempFileRef.current = null;
-    if (prevFile) void api?.ffmpeg?.remove?.(prevFile).catch?.(() => {});
+    removePreviewFile(prevFile);
   };
-
-  useEffect(() => () => cleanupPreviewTemp(), []);
 
   const [newName, setNewName] = useState('');
   const [newProvider, setNewProvider] = useState<'vieneu' | 'elevenlabs' | 'cit' | 'windows'>('elevenlabs');
@@ -187,7 +192,10 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
 
   useEffect(() => {
     if (!open) {
-      cleanupPreviewTemp();
+      setTestingId('');
+      setPreviewUrl('');
+      setPreviewStatus('');
+      setErrorMsg('');
       return;
     }
     void refreshTtsStatus();
@@ -251,6 +259,10 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
       }
       setVoices(list);
     })();
+    return () => {
+      previewRequestRef.current += 1;
+      cleanupPreviewTemp();
+    };
   }, [open]);
 
   if (!open) return null;
@@ -282,12 +294,15 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
   };
 
   const handlePreview = async (v: VoicePreset) => {
+    const requestId = ++previewRequestRef.current;
     cleanupPreviewTemp();
     setTestingId(v.id);
+    setPreviewUrl('');
     setErrorMsg('');
     setPreviewStatus('Đang tạo âm thanh...');
     try {
       const ttsCfg = (await api?.store?.get?.('ttsCfg')) || {};
+      if (requestId !== previewRequestRef.current) return;
       const speedFactor = scriptCfg.speed === 'Chậm rãi' ? 0.85 : scriptCfg.speed === 'Nhanh' ? 1.18 : 1.0;
       // Nghe thử giọng Kokoro phải dùng câu mẫu đúng thứ tiếng của giọng đó (câu mẫu
       // mặc định là tiếng Việt — gửi sang Kokoro sẽ lỗi 400 vì Kokoro không đọc
@@ -301,8 +316,12 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
         speed: speedFactor,
         text: previewText,
         endpoint: v.provider === 'vieneu' ? ttsCfg.vieneuEndpoint : v.provider === 'cit' ? ttsCfg.citEndpoint : undefined,
-        fileName: `voice-lib-test-${Date.now()}`
+        fileName: `voice-lib-test-${crypto.randomUUID()}`
       });
+      if (requestId !== previewRequestRef.current) {
+        removePreviewFile(res?.fileName);
+        return;
+      }
       if (typeof res?.fileName === 'string' && res.fileName.startsWith('voice-lib-test-')) {
         previewTempFileRef.current = res.fileName;
       }
@@ -320,10 +339,11 @@ export default function VoiceLibraryModal({ open, onClose, onPick }: { open: boo
         }
       }
     } catch (err: any) {
+      if (requestId !== previewRequestRef.current) return;
       setPreviewStatus('Lỗi phát');
       setErrorMsg(`Lỗi thử giọng: ${err?.message || 'Không xác định'}`);
     } finally {
-      setTestingId('');
+      if (requestId === previewRequestRef.current) setTestingId('');
     }
   };
 
