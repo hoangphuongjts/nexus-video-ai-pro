@@ -5553,6 +5553,77 @@ test('Shop product retries a transient read once and skips retrying a known miss
   }
 });
 
+test('Shop scraper keeps photos and descriptions tied to the requested product', async () => {
+  const Module = require('node:module');
+  const vm = require('node:vm');
+  const originalLoad = Module._load;
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/scraper/ShopScraperModule.ts', 'shopExactProduct');
+  Module._load = function (request, ...args) {
+    return request === 'electron' ? {} : originalLoad.call(this, request, ...args);
+  };
+  try {
+    const { ShopScraperModule } = require(outFile);
+    const shop = new ShopScraperModule();
+    const productUrl = 'https://shopee.vn/product/123/456';
+    const otherUrl = 'https://shopee.vn/product/123/789';
+    const front = 'https://cdn.example.org/shirt-front.jpg';
+    const back = 'https://cdn.example.org/shirt-back.jpg';
+    const wrong = 'https://cdn.example.org/other-shirt.jpg';
+    const ownDescription = 'Áo len cổ lọ, chất len dệt, màu nâu.';
+    const ownRecord = { '@type': 'Product', name: 'Áo len', url: 'https://shopee.vn/Ao-len-i.123.456', image: [{ contentUrl: front }], description: ownDescription };
+    const otherRecord = { '@type': 'Product', name: 'Áo len', url: otherUrl, image: wrong, description: 'Mô tả hàng đề xuất' };
+    const makeImage = (src, { gallery, excluded, url } = {}) => ({
+      src, complete: true, naturalWidth: 500, naturalHeight: 500,
+      getAttribute: () => '',
+      closest: (selector) => {
+        if (selector.startsWith('header')) return excluded ? {} : null;
+        if (selector === 'a[href]') return url ? { href: url } : null;
+        return gallery ? {} : null;
+      }
+    });
+    let resolvedUrl = productUrl;
+    let records = [otherRecord, ownRecord];
+    let images = [makeImage(wrong), makeImage(wrong, { gallery: true, url: otherUrl }), makeImage(wrong, { gallery: true, excluded: true }), makeImage(back, { gallery: true })];
+    const doc = {
+      title: 'Áo len',
+      body: { innerText: 'Áo len' },
+      querySelector(selector) {
+        if (selector === 'h1') return { innerText: 'Áo len' };
+        if (selector.startsWith('meta')) return { content: 'Dữ liệu chung toàn trang' };
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === 'img') return images;
+        if (selector === 'script[type="application/ld+json"]') {
+          return [{ textContent: JSON.stringify({ '@graph': records }) }];
+        }
+        return [];
+      }
+    };
+    shop._ensureWindow = async () => ({
+      webContents: { executeJavaScript: async (script) => vm.runInNewContext(script, { URL, document: doc, location: { href: resolvedUrl } }) }
+    });
+    shop.waitForProductReady = async () => {};
+    shop.loadWithTimeout = async () => {};
+    const first = await shop.readProduct(productUrl);
+    assert.deepEqual(first.product.images, [front]);
+    assert.equal(first.product.description, ownDescription);
+    records = [otherRecord];
+    const fallback = await shop.readProduct(productUrl);
+    assert.deepEqual(fallback.product.images, [back]);
+    assert.equal(fallback.product.description, '');
+    images = images.slice(0, -1);
+    const noGallery = await shop.readProduct(productUrl);
+    assert.deepEqual(noGallery.product.images, []);
+    assert.equal(noGallery.product.description, '');
+    resolvedUrl = otherUrl;
+    assert.equal((await shop.readProduct(productUrl)).errorKind, 'not-product');
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('Quick product thumbnails keep usable photos only and retry protected CDN images in the shop session', async () => {
   const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/shopProductImages.ts', 'shopThumbnailFilter');
   try {

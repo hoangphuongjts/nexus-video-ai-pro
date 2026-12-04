@@ -9,7 +9,8 @@ import {
   isAffiliateShopeeUrl,
   isProductPageUrl,
   pickPriceFromCandidates,
-  rankImageUrls
+  rankImageUrls,
+  shopProductKey
 } from '../../../shared/shopScrape';
 
 const SHOP_PARTITION = 'persist:shop';
@@ -316,40 +317,53 @@ export class ShopScraperModule implements AppModule {
           /^\\s*404\\b/.test(bodyText) || lower.includes('trang này không tồn tại');
         const title = titleText ||
           document.querySelector('meta[property="og:title"]')?.content?.trim() || docTitle || '';
-        let description =
-          document.querySelector('meta[property="og:description"]')?.content?.trim() ||
-          document.querySelector('meta[name="description"]')?.content?.trim() || '';
-        if (!description) {
-          const descEl = document.querySelector('[class*="product-description"], [class*="description"], [id*="description"]');
-          const descText = (descEl?.innerText || '').trim();
-          if (descText && descText.length > 20) description = descText.slice(0, 1500);
-        }
-        // Giá: JSON-LD -> meta -> selector -> regex toàn trang (fallback cuối).
+        const productKeyFor = (${shopProductKey.toString()});
+        const pageKey = productKeyFor(href);
+        const normalizeName = (value) => String(value || '').normalize('NFC').trim().replace(/\\s+/g, ' ').toLowerCase();
+        const pageTitle = normalizeName(title);
+        const productRecords = [];
+        document.querySelectorAll('script[type="application/ld+json"]').forEach((el) => {
+          try {
+            const data = JSON.parse(el.textContent || '');
+            const items = [data].flat();
+            for (const item of items.flatMap((entry) => [entry, ...[entry?.['@graph']].flat()])) {
+              const types = [item?.['@type']].flat();
+              if (!types.some((type) => typeof type === 'string' && /(?:^|[/])Product$/i.test(type))) continue;
+              const refs = [item.url, item['@id'], item.mainEntityOfPage];
+              const keys = refs.map((ref) => {
+                const value = typeof ref === 'string' ? ref : ref?.['@id'] || ref?.url;
+                if (!value) return '';
+                try { return productKeyFor(new URL(value, href).href); } catch { return ''; }
+              }).filter(Boolean);
+              if (keys.some((key) => key !== pageKey)) continue;
+              if (keys.length || (pageTitle && normalizeName(item.name) === pageTitle)) {
+                productRecords.push({ item, exact: keys.length > 0 });
+              }
+            }
+          } catch {}
+        });
+        const exactRecords = productRecords.filter((record) => record.exact);
+        const productRecord = exactRecords[0]?.item || (productRecords.length === 1 ? productRecords[0].item : undefined);
+        const excluded = 'header, nav, footer, aside, [class*="recommend" i], [class*="related" i], [class*="review" i], [class*="shop-info" i], [class*="shop-avatar" i], [class*="seller-info" i], [class*="seller-avatar" i], [class*="banner" i], [class*="qrcode" i], [class*="qr-code" i]';
+        const belongsToProduct = (node) => {
+          if (node.closest(excluded)) return false;
+          const link = node.closest('a[href]');
+          const key = link ? productKeyFor(link.href) : '';
+          return !key || key === pageKey;
+        };
+        const descriptionSelector = '[data-testid="product-description"], [data-e2e="product-description"], [class*="product-description" i], [id="product-description"]';
+        const descriptionNode = [...document.querySelectorAll(descriptionSelector)].find(belongsToProduct);
+        const rawDescription = typeof productRecord?.description === 'string' ? productRecord.description.trim() : '';
+        const metadataDescription = rawDescription && /[<&]/.test(rawDescription)
+          ? new DOMParser().parseFromString(rawDescription, 'text/html').body.textContent.trim()
+          : rawDescription;
+        const description = (descriptionNode?.innerText?.trim() || metadataDescription || '').slice(0, 1500);
+        // Giá: JSON-LD của sản phẩm đích -> meta -> selector -> regex toàn trang.
         const priceCandidates = [];
-        const productMetadataImages = [];
-        try {
-          document.querySelectorAll('script[type="application/ld+json"]').forEach((el) => {
-            try {
-              const data = JSON.parse(el.textContent || '');
-              const items = Array.isArray(data) ? data : [data, ...(Array.isArray(data?.['@graph']) ? data['@graph'] : [])];
-              items.forEach((item) => {
-                const type = Array.isArray(item?.['@type']) ? item['@type'] : [item?.['@type']];
-                const name = String(item?.name || '').trim().toLowerCase();
-                if (type.some((entry) => typeof entry === 'string' && /(?:^|[/])Product$/i.test(entry)) &&
-                    name && title.toLowerCase().includes(name)) {
-                  const refs = Array.isArray(item.image) ? item.image : [item.image];
-                  refs.forEach((ref) => {
-                    const src = typeof ref === 'string' ? ref : ref?.contentUrl || ref?.url;
-                    if (typeof src === 'string') productMetadataImages.push(src);
-                  });
-                }
-                const offers = item?.offers;
-                const list = Array.isArray(offers) ? offers : offers ? [offers] : [];
-                list.forEach((o) => { if (o?.price !== undefined && o.price !== null) priceCandidates.push(String(o.price)); });
-              });
-            } catch {}
-          });
-        } catch {}
+        const offers = productRecord?.offers;
+        for (const offer of [offers].flat()) {
+          if (offer?.price != null) priceCandidates.push(String(offer.price));
+        }
         document.querySelectorAll('meta[property="product:price:amount"], meta[property="og:price:amount"]').forEach((m) => {
           const c = m.getAttribute('content'); if (c) priceCandidates.push(c);
         });
@@ -364,35 +378,24 @@ export class ShopScraperModule implements AppModule {
           const t = (el.innerText || '').trim();
           if (t && t.length < 20) originalPriceCandidates.push(t);
         });
-        // Ảnh: chấm điểm theo kích thước + vùng gallery, bỏ ảnh nhỏ/icon.
+        const gallerySelector = '[data-testid="product-gallery"], [data-e2e="product-gallery"], [class*="product-gallery" i], [class*="product-image" i]';
+        const galleryImages = [];
         const junk = /avatar|icon|logo|badge|banner|promo|suggest|recommend|placeholder|sprite|pixel|tracking|advert|qrcode|qr-code|download-app/i;
-        const scored = [];
-        document.querySelectorAll('img').forEach((img) => {
+        for (const img of document.querySelectorAll('img')) {
+          if (!img.closest(gallerySelector) || !belongsToProduct(img)) continue;
+          if (/^(avatar|logo|mã qr|qr code)(?:$| )/i.test((img.alt || '').trim())) continue;
           const lazySrc = img.getAttribute('data-src') || img.getAttribute('data-original') || '';
           const src = img.complete && !img.naturalWidth ? lazySrc : img.currentSrc || img.src || lazySrc;
-          if (!src || !/^https?:\\/\\//i.test(src) || junk.test(src)) return;
-          const w = img.naturalWidth || img.getBoundingClientRect().width || 0;
-          const h = img.naturalHeight || img.getBoundingClientRect().height || 0;
-          if ((w > 0 && w < 80) || (h > 0 && h < 80)) return;
-          let inGallery = false;
-          let node = img.parentElement;
-          if (/^(avatar|logo|mã qr|qr code)(?:$| )/i.test((img.alt || '').trim()) ||
-              img.closest('header, nav, footer, aside, [class*="qrcode" i], [class*="qr-code" i], [class*="recommend" i], [class*="shop-avatar" i], [class*="shop-info" i], [class*="seller-avatar" i], [class*="seller-info" i]')) return;
-          for (let i = 0; i < 3 && node; i++, node = node.parentElement) {
-            const cls = ((node.className || '') + ' ' + (node.id || '')).toLowerCase();
-            if (/gallery|product-image|product-brief|image-preview|carousel/.test(cls)) { inGallery = true; break; }
-          }
-          let score = 0;
-          if (inGallery) score += 3;
-          if (w >= 600) score += 2; else if (w >= 300) score += 1;
-          scored.push({ src, score, w });
-        });
-        scored.sort((a, b) => (b.score - a.score) || (b.w - a.w));
-        const gallery = scored.filter(({ score }) => score >= 3);
-        const ogImg = document.querySelector('meta[property="og:image"]')?.content;
-        const galleryImages = gallery.map((item) => item.src);
-        const primaryImages = [...productMetadataImages, ...(ogImg ? [ogImg] : []), ...galleryImages];
-        const images = primaryImages.length ? primaryImages : scored.map((item) => item.src);
+          if (!src || !/^https?:\\/\\//i.test(src) || junk.test(src)) continue;
+          const width = img.naturalWidth || img.getBoundingClientRect().width;
+          const height = img.naturalHeight || img.getBoundingClientRect().height;
+          if ((width && width < 80) || (height && height < 80)) continue;
+          galleryImages.push(src);
+        }
+        const metadataImages = [productRecord?.image].flat()
+          .map((ref) => typeof ref === 'string' ? ref : ref?.contentUrl || ref?.url)
+          .filter((src) => typeof src === 'string' && /^https?:\\/\\//i.test(src) && !junk.test(src));
+        const images = metadataImages.length ? metadataImages : galleryImages;
         return { url: href, verifyKind, isErrorPage, title, description, priceCandidates, originalPriceCandidates, images };
       })();
     `);
@@ -508,8 +511,10 @@ export class ShopScraperModule implements AppModule {
         return { ok: false, errorKind: 'empty', error: 'Không đọc được thông tin sản phẩm từ link này (trang chưa hiện tên/giá/ảnh — có thể cần đăng nhập Shopee trước). Thông tin đã dán sẽ được giữ lại.' };
       }
 
-      if (!isProductPageUrl(result.url)) {
-        return { ok: false, errorKind: 'not-product', error: 'Link đã chuyển hướng tới trang không phải sản phẩm.' };
+      const requestedKey = shopProductKey(url);
+      const resolvedKey = shopProductKey(result.url);
+      if (!resolvedKey || (requestedKey && requestedKey !== resolvedKey)) {
+        return { ok: false, errorKind: 'not-product', error: 'Link không mở được đúng trang sản phẩm cần đọc.' };
       }
       const picked = pickPriceFromCandidates(result.priceCandidates);
       const original = pickPriceFromCandidates(result.originalPriceCandidates);

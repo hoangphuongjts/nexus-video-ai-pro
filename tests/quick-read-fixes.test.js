@@ -156,7 +156,7 @@ test('P1-7: phát hiện cả trang đăng nhập/chặn xem giá, tự đọc l
 test('P1-8: ảnh ưu tiên gallery chính, lọc kích thước, tránh banner', () => {
   assert.ok(shopScrapeSrc.includes('rankImageUrls'), 'có chấm điểm ảnh');
   const extract = fnBody(scraperSrc, 'private async extractProduct', 'private isEmptyExtract');
-  assert.ok(extract.includes('gallery|product-image'), 'ưu tiên vùng gallery chính');
+  assert.ok(extract.includes('img.closest(gallerySelector)'), 'ưu tiên vùng gallery chính');
 });
 
 // ---- P2 ----

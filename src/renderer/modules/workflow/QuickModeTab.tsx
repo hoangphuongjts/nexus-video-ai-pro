@@ -560,7 +560,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         for (let variant = 1; variant <= variantCount; variant++) {
           const direction = [
             `Mẫu: ${scriptCfg.template}. Phong cách: ${scriptCfg.visualStyle}. Biểu cảm: ${scriptCfg.mood}.`,
-            `Thông tin sản phẩm: ${product.description.slice(0, 1500)}. Ghi chú: ${product.note}.`,
+            `Mô tả sản phẩm: ${product.description.slice(0, 1500)}. Ghi chú: ${product.note}.`,
             noPriceMention ? 'Không nhắc giá.' : (product.price ? `Giá đã đọc: ${product.price}.` : 'Không tự thêm giá.'),
             scriptCfg.hasDialogue ? `Viết lời thoại bằng ${scriptCfg.language}, vùng ${scriptCfg.region}, vừa với thời lượng từng cảnh.` : 'Không có lời thoại; dialogue để trống.',
             scriptCfg.generalIdea, castAnchor

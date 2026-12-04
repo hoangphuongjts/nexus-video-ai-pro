@@ -70,6 +70,28 @@ export function isProductPageUrl(raw: string): boolean {
   return false;
 }
 
+/** Mã sản phẩm sau khi đã mở link trực tiếp hoặc resolve link rút gọn. */
+export function shopProductKey(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+    const host = url.hostname;
+    const path = url.pathname;
+    if (host === 'shopee.vn' || host.endsWith('.shopee.vn')) {
+      if (host === 'affiliate.shopee.vn') return '';
+      const id = path.match(/-i[.](\d+)[.](\d+)\/?$/i) || path.match(/^\/product\/(\d+)\/(\d+)\/?$/i);
+      return id ? 'shopee:' + id[1] + ':' + id[2] : '';
+    }
+    if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
+      const id = path.match(/\/product\/(\d+)(?:\/|$)/i);
+      return id ? 'tiktok:' + id[1] : '';
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 const SHOPEE_IMAGE_HOST = /(?:^|[.])img[.]susercontent[.]com$/i;
 const KNOWN_SHOPEE_INTERFACE_ASSETS = new Set([
   'vn-11134004-81ztc-mvd45h1848hvf3', // Logo Modolivio
