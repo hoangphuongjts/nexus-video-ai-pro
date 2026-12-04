@@ -71,7 +71,11 @@ export function isProductPageUrl(raw: string): boolean {
 }
 
 const SHOPEE_IMAGE_HOST = /(?:^|[.])img[.]susercontent[.]com$/i;
-const KNOWN_SHOP_BRANDING = new Set(['vn-11134004-81ztc-mvd45h1848hvf3']);
+const KNOWN_SHOPEE_INTERFACE_ASSETS = new Set([
+  'vn-11134004-81ztc-mvd45h1848hvf3', // Logo Modolivio
+  'vn-11134258-81ztc-mvyr74gkwlc3e3', // Khung ưu đãi 12.12
+  'vn-11134258-81ztc-mvyr4e8lce8781'
+]);
 
 function shopeeImageAsset(url: URL): string | undefined {
   if (!SHOPEE_IMAGE_HOST.test(url.hostname) || !url.pathname.startsWith('/file/')) return;
@@ -82,7 +86,7 @@ export function isShopInterfaceImage(value: string): boolean {
   try {
     const url = new URL(value);
     if (url.hostname === 'deo.shopeemobile.com' && /^\/shopee\/shopee-pcmall-/i.test(url.pathname)) return true;
-    return KNOWN_SHOP_BRANDING.has(shopeeImageAsset(url) || '');
+    return KNOWN_SHOPEE_INTERFACE_ASSETS.has(shopeeImageAsset(url) || '');
   } catch {
     return false;
   }

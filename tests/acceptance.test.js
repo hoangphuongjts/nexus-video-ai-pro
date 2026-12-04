@@ -5591,3 +5591,24 @@ test('Shopee product photo filtering drops the reused store artwork and storefro
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Quick thumbnails exclude almost-transparent sale frames and preserve dark product photos', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/shopProductImages.ts', 'shopPhotoOpacity');
+  const { outFile: sharedFile, tmpDir: sharedDir } = compileTsToTemp('src/shared/shopScrape.ts', 'shopPromoAsset');
+  try {
+    const { hasUsefulPhotoPixels } = require(outFile);
+    const { isShopInterfaceImage } = require(sharedFile);
+    const base = 'https://down-vn.img.susercontent.com/file/';
+    assert.equal(isShopInterfaceImage(base + 'vn-11134258-81ztc-mvyr74gkwlc3e3'), true);
+    assert.equal(isShopInterfaceImage(base + 'vn-11134258-81ztc-mvyr4e8lce8781@resize_w164_nl.webp'), true);
+    const frame = new Uint8ClampedArray(100 * 4);
+    frame.set([15, 0, 0, 255, 130, 30, 0, 255], 0);
+    assert.equal(hasUsefulPhotoPixels(frame), false);
+    const darkProduct = new Uint8ClampedArray(100 * 4);
+    for (let i = 0; i < 100; i++) darkProduct.set([i % 2 ? 24 : 10, 12, 18, 255], i * 4);
+    assert.equal(hasUsefulPhotoPixels(darkProduct), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(sharedDir, { recursive: true, force: true });
+  }
+});

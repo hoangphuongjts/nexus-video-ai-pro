@@ -1190,10 +1190,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                         overflow: 'hidden',
                         cursor: 'pointer',
                         border: `2px solid ${selected ? '#eab308' : 'var(--border)'}`,
-                        opacity: selected ? 1 : 0.45
+                        background: '#d5d8df'
                       }}
                     >
-                      <img src={img} alt="" onError={() => removeBrokenPicture(prod.id, img)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      <img src={img} alt="" onError={() => removeBrokenPicture(prod.id, img)} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
                       {selected && (
                         <span style={{ position: 'absolute', top: 4, right: 4, background: '#eab308', color: '#000', borderRadius: 999, width: 18, height: 18, fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                           {selIdx + 1}

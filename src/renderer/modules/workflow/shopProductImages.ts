@@ -3,6 +3,20 @@ import { rankImageUrls } from '../../../shared/shopScrape';
 type FetchImage = (url: string) => Promise<{ ok: boolean; dataUrl?: string }>;
 type InspectImage = (url: string, compact?: boolean) => Promise<string | undefined>;
 
+export function hasUsefulPhotoPixels(pixels: Uint8ClampedArray): boolean {
+  let reference = -1;
+  let visible = 0;
+  let varied = false;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] < 32) continue;
+    visible++;
+    if (reference < 0) reference = i;
+    else if ([0, 1, 2].some((channel) => Math.abs(pixels[i + channel] - pixels[reference + channel]) > 4)) varied = true;
+  }
+  // Ảnh chiếm rất ít diện tích thường là khung ưu đãi phủ lên ảnh thật.
+  return varied && visible >= (pixels.length / 4) * 0.2;
+}
+
 function inspectImage(url: string, compact = false): Promise<string | undefined> {
   return new Promise((resolve) => {
     const image = new Image();
@@ -22,9 +36,7 @@ function inspectImage(url: string, compact = false): Promise<string | undefined>
         if (context) {
           context.drawImage(image, 0, 0, 16, 16);
           const pixels = context.getImageData(0, 0, 16, 16).data;
-          // Bỏ ảnh trống một màu hoặc trong suốt cả khung nếu đọc được pixel.
-          const varied = pixels.some((value, i) => Math.abs(value - pixels[i % 4]) > 4);
-          if (!varied) return done();
+          if (!hasUsefulPhotoPixels(pixels)) return done();
         }
       } catch { /* CDN không cho đọc pixel nhưng ảnh đã tải và giải mã được. */ }
       if (!compact) return done(url);
@@ -41,6 +53,9 @@ function inspectImage(url: string, compact = false): Promise<string | undefined>
         done();
       }
     };
+    // Các khung ưu đãi Shopee dùng họ URL này. Nếu không đọc được ảnh bằng CORS,
+    // loadShopProductImages thử lấy byte qua phiên trang sàn trước khi lưu.
+    if (/^https?:\/\/[^/]+[.]img[.]susercontent[.]com\/file\/vn-11134258-/i.test(url)) image.crossOrigin = 'anonymous';
     image.src = url;
   });
 }
