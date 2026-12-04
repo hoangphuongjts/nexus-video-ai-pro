@@ -5493,3 +5493,25 @@ test('Quick script honors a custom count above 20 by requesting exact sequential
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Drive auth stops promptly with a useful message when the system browser cannot open', async () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/google/GoogleDriveModule.ts', 'driveOAuthBrowser');
+  let url;
+  Module._load = function (request, ...args) {
+    if (request === 'electron') return { shell: { async openExternal(value) { url = value; throw new Error('test browser unavailable'); } } };
+    return originalLoad.call(this, request, ...args);
+  };
+  try {
+    const { GoogleDriveModule } = require(outFile);
+    const drive = new GoogleDriveModule();
+    await assert.rejects(drive.runAuthFlow('desktop-test'), /Không mở được trình duyệt mặc định/);
+    assert.equal(new URL(url).origin, 'https://accounts.google.com');
+    assert.match(new URL(url).searchParams.get('redirect_uri'), /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+    assert.equal(new URL(url).searchParams.get('code_challenge_method'), 'S256');
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

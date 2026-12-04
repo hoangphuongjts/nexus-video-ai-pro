@@ -16,12 +16,14 @@ import {
   BookOpen,
   ChevronDown,
   LayoutGrid,
+  Cloud,
   Check
 } from 'lucide-react';
 import { AppProvider, useApp } from './core/AppContext';
 import { ONBOARDING_STORE_KEY, shouldShowOnboarding } from '../shared/onboarding';
 import OnboardingWizard from './components/OnboardingWizard';
 import UpdateCheckModal from './components/UpdateCheckModal';
+import DriveLinkModal from './components/DriveLinkModal';
 import QuickModeTab from './modules/workflow/QuickModeTab';
 import CloneIdeaTab from './modules/workflow/CloneIdeaTab';
 import DetailStudioView from './modules/workflow/DetailStudioView';
@@ -34,7 +36,7 @@ import ProxySettingsTab from './modules/settings/ProxySettingsTab';
 import LogsTab from './modules/logs/LogsTab';
 import MuseAccountDrawer from './components/MuseAccountDrawer';
 
-function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp }: { onOpenWizard: () => void; onOpenUpdate: () => void; onOpenQuickHelp: () => void }) {
+function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp, onOpenDrive }: { onOpenWizard: () => void; onOpenUpdate: () => void; onOpenQuickHelp: () => void; onOpenDrive: () => void }) {
   const {
     projects,
     activeProjectId,
@@ -56,6 +58,7 @@ function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp }: { onOpenWizard:
     { id: 'publisher', label: 'Đăng bài', icon: Send, run: () => setActiveTab('publisher') },
     { id: 'aihub', label: 'AI & Skills', icon: Bot, run: () => setActiveTab('aihub') },
     { id: 'agent', label: 'AI Agent', icon: Users, run: () => setActiveTab('agent') },
+    { id: 'drive', label: 'Kho link Google Drive', icon: Cloud, run: onOpenDrive },
     { id: 'update', label: 'Cập nhật', icon: Sparkles, run: onOpenUpdate },
     { id: 'guide', label: 'Hướng dẫn', icon: BookOpen, run: onOpenWizard }
   ];
@@ -304,6 +307,7 @@ function ShellContent() {
   const [showWizard, setShowWizard] = React.useState(false);
   const [showUpdateModal, setShowUpdateModal] = React.useState(false);
   const [showQuickHelp, setShowQuickHelp] = React.useState(false);
+  const [showDrive, setShowDrive] = React.useState(false);
   // Dự án Làm nhanh mặc định mở tab đầy đủ (QuickModeTab); bấm "Mở Studio"
   // mới chuyển sang Studio (ghép/xuất, luồng bản nháp cũ). Đổi dự án thì về lại tab đầy đủ.
   const [quickStudioOpen, setQuickStudioOpen] = React.useState(false);
@@ -350,7 +354,8 @@ function ShellContent() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      <TopBar onOpenWizard={() => setShowWizard(true)} onOpenUpdate={() => setShowUpdateModal(true)} onOpenQuickHelp={() => setShowQuickHelp(true)} />
+      <TopBar onOpenWizard={() => setShowWizard(true)} onOpenUpdate={() => setShowUpdateModal(true)} onOpenQuickHelp={() => setShowQuickHelp(true)}
+        onOpenDrive={() => setShowDrive(true)} />
       <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         {renderBody()}
       </div>
@@ -358,6 +363,7 @@ function ShellContent() {
       <MuseAccountDrawer />
       <QuickHelpModal open={showQuickHelp} onClose={() => setShowQuickHelp(false)} onOpenWizard={() => { setShowQuickHelp(false); setShowWizard(true); }} />
       <OnboardingWizard open={showWizard} onClose={() => setShowWizard(false)} />
+      <DriveLinkModal open={showDrive} onClose={() => setShowDrive(false)} />
       <UpdateCheckModal open={showUpdateModal} onClose={() => setShowUpdateModal(false)} />
     </div>
   );

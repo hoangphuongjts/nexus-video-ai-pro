@@ -1,4 +1,5 @@
-import { BrowserWindow, Menu, session, net, type IpcMain } from 'electron';
+import { BrowserWindow, Menu, dialog, session, net, type IpcMain } from 'electron';
+import { openBrowserLogin } from '../../core/SysUtils';
 import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
 import type { EventBus } from '../../core/EventBus';
@@ -171,7 +172,17 @@ export class ShopScraperModule implements AppModule {
               void this.openLogin('tiktok');
             }
           } },
-          { label: 'Dùng số điện thoại hoặc email', click: () => void this.openLogin('tiktok', true) }
+          { label: 'Dùng số điện thoại hoặc email', click: () => void this.openLogin('tiktok', true) },
+          { label: 'Đăng nhập bằng Google trên trình duyệt', click: () => {
+            void openBrowserLogin(SHOP_LOGIN.tiktok.url).then((result) => {
+              if (win.isDestroyed()) return;
+              void dialog.showMessageBox(win, {
+                type: result.ok ? 'info' : 'warning',
+                message: result.ok ? 'Chọn “Tiếp tục với Google” trên trang TikTok vừa mở.' : 'Không mở được trình duyệt.',
+                detail: result.ok ? 'Phiên TikTok này sẽ dùng trên trình duyệt.' : SHOP_LOGIN.tiktok.url
+              });
+            });
+          } }
         ]
       }]) : Menu.getApplicationMenu());
       win.show();

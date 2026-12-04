@@ -23,7 +23,7 @@ export default function ShopLoginButtons({ disabled = false }: { disabled?: bool
       if (!result?.ok) throw new Error(result?.error || 'Không mở được trang đăng nhập.');
       setStatus((current) => current.startsWith('Đã đăng nhập') ? current :
         platform === 'tiktok'
-          ? 'Nếu mã QR không tải, mở menu Đăng nhập TikTok trong cửa sổ và chọn tải lại hoặc dùng số điện thoại/email.'
+          ? 'Nếu mã QR không tải, mở menu Đăng nhập TikTok trong cửa sổ và chọn tải lại, dùng số điện thoại/email hoặc mở trình duyệt để đăng nhập bằng Google.'
           : 'Hoàn tất đăng nhập trong cửa sổ Shopee.');
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Không mở được trang đăng nhập.');

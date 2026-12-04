@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AI_BROWSER_LOGIN_LINKS } from '../../../shared/browserLogin';
 import { Plus, Trash2, Search, Square, Play, Eye, RotateCw } from 'lucide-react';
 import { useApp, type QuickProduct, type QuickJob, type SceneItem } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
@@ -134,60 +133,6 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   // Cờ dừng do nút "Dừng đọc link" đặt — vòng lặp đọc kiểm tra sau mỗi link
   // (P0-2). Dùng ref để vòng lặp đang chạy đọc được giá trị mới nhất.
   const stopRequestedRef = useRef(false);
-
-  // Kho link (Google Drive): trạng thái nối + Client ID/Secret cho lần đầu.
-  const [driveStatus, setDriveStatus] = useState<{ connected: boolean; email: string; sheetUrl: string; sheetTitle: string; pendingCount: number; clientConfigured: boolean } | null>(null);
-  const [driveBusy, setDriveBusy] = useState(false);
-  const [driveMsg, setDriveMsg] = useState('');
-  const [driveClientId, setDriveClientId] = useState('');
-  const [driveClientSecret, setDriveClientSecret] = useState('');
-  const refreshDriveStatus = async () => {
-    try { setDriveStatus(await api.driveStatus?.()); } catch { /* bản cũ chưa có module drive */ }
-  };
-  useEffect(() => { void refreshDriveStatus(); }, []);
-
-  const handleDriveConnect = async () => {
-    setDriveBusy(true);
-    setDriveMsg('');
-    try {
-      if (!driveStatus?.clientConfigured) {
-        if (!driveClientId.trim()) { setDriveMsg('Dán Client ID Google trước (xem hướng dẫn trong docs/nexus-vanzo/huong-dan-noi-google-drive-20261202.md).'); setDriveBusy(false); return; }
-        const r1 = await api.secret?.set?.('google.clientId', driveClientId.trim());
-        if (r1 && !r1.ok) { setDriveMsg(r1.error || 'Không lưu được Client ID.'); setDriveBusy(false); return; }
-        if (driveClientSecret.trim()) {
-          const r2 = await api.secret?.set?.('google.clientSecret', driveClientSecret.trim());
-          if (r2 && !r2.ok) { setDriveMsg(r2.error || 'Không lưu được Client secret.'); setDriveBusy(false); return; }
-        }
-        setDriveClientSecret('');
-      }
-      const res = await api.driveConnect?.();
-      if (res?.ok) {
-        setDriveMsg(`Đã nối Google Drive${res.email ? ` (${res.email})` : ''}. Sheet kho link sẽ tự tạo khi có link mới.`);
-        addLog('[Kho link] Đã nối Google Drive.');
-      } else {
-        setDriveMsg(res?.error || 'Nối Google Drive thất bại.');
-      }
-    } catch (err: any) {
-      setDriveMsg(err?.message || 'Nối Google Drive thất bại.');
-    } finally {
-      setDriveBusy(false);
-      await refreshDriveStatus();
-    }
-  };
-
-  const handleDriveSync = async () => {
-    setDriveBusy(true);
-    setDriveMsg('');
-    try {
-      const res = await api.driveSyncPending?.();
-      setDriveMsg(res?.ok ? `Đã đồng bộ ${res.synced} link lên Sheet.` : `Đồng bộ được ${res.synced} link, ${res.failed} link lỗi: ${res.error || ''}`);
-    } catch (err: any) {
-      setDriveMsg(err?.message || 'Đồng bộ thất bại.');
-    } finally {
-      setDriveBusy(false);
-      await refreshDriveStatus();
-    }
-  };
 
   // Dàn nhân vật Làm nhanh (không giới hạn số lượng): nhân vật đầu làm chính,
   // các nhân vật còn lại vẫn kèm vào prompt + payload để Muse giữ đúng mặt.
@@ -937,45 +882,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           <span>Không nhắc giá trong video (affiliate)</span>
         </label>
 
-        <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 10 }}>
-          <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>KHO LINK (GOOGLE DRIVE)</div>
-          <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 8 }}>
-            Link đã dán/đọc xong được lưu thêm 1 bản lên Google Sheet để anh quản lý.
-            {driveStatus?.connected
-              ? ` Đã nối: ${driveStatus.email || 'Google Drive'}${driveStatus.pendingCount ? ` · ${driveStatus.pendingCount} link chờ đồng bộ.` : ' · đã đồng bộ hết.'}`
-              : ' Chưa nối — link vẫn được lưu local trong app, không mất.'}
-          </div>
-          {driveStatus && !driveStatus.clientConfigured && (
-            <>
-              <label className="label">GOOGLE OAUTH — CLIENT ID (DESKTOP APP)</label>
-              <input className="input" style={{ marginBottom: 6 }} placeholder="VD 123456789-abc.apps.googleusercontent.com" value={driveClientId} onChange={(e) => setDriveClientId(e.target.value)} />
-              <label className="label">CLIENT SECRET</label>
-              <input className="input" type="password" style={{ marginBottom: 8 }} placeholder="Dán Client secret (lưu mã hóa, không hiện lại)" value={driveClientSecret} onChange={(e) => setDriveClientSecret(e.target.value)} />
-              <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 8 }}>Tạo ứng dụng OAuth loại Desktop app, rồi dán Client ID và Client secret trước khi nối Drive.</div>
-              <button className="btn" style={{ marginBottom: 8 }} onClick={async () => {
-                try {
-                  const result = await api.openBrowserLogin?.(AI_BROWSER_LOGIN_LINKS.googleCloud);
-                  if (!result?.ok) setDriveMsg(result?.error || 'Không mở được Google Cloud Console.');
-                } catch {
-                  setDriveMsg('Không mở được Google Cloud Console.');
-                }
-              }}>Mở cấu hình OAuth Google</button>
-            </>
-          )}
-          <div className="row" style={{ flexWrap: 'wrap' }}>
-            <button className="btn btn-yellow" disabled={driveBusy} onClick={() => void handleDriveConnect()}>
-              {driveStatus?.connected ? 'Nối lại Google Drive' : 'Nối Google Drive'}
-            </button>
-            {driveStatus?.connected && (
-              <>
-                <button className="btn" disabled={driveBusy || !driveStatus.sheetUrl} onClick={() => void api.driveOpenSheet?.()}>Mở Sheet</button>
-                <button className="btn" disabled={driveBusy || !driveStatus.pendingCount} onClick={() => void handleDriveSync()}>Đồng bộ lại ({driveStatus.pendingCount})</button>
-                <button className="btn" disabled={driveBusy} onClick={async () => { await api.driveDisconnect?.(); setDriveMsg('Đã ngắt kết nối Google Drive. Link local vẫn giữ nguyên.'); await refreshDriveStatus(); }}>Ngắt kết nối</button>
-              </>
-            )}
-          </div>
-          {driveMsg && <div style={{ fontSize: 11.5, marginTop: 8, color: '#facc15' }}>{driveMsg}</div>}
-        </div>
+
       </div>
 
       {/* Cột phải Làm nhanh */}

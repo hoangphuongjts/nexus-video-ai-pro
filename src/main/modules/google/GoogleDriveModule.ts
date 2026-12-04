@@ -7,7 +7,7 @@
 // (xem docs/nexus-vanzo/huong-dan-noi-google-drive-20261202.md) — KHÔNG
 // hardcode key nào trong code. Token lưu mã hóa qua SecretStore.
 // Quyền xin: drive.file (chỉ file do app tạo) + spreadsheets.
-import { app, shell, type IpcMain } from 'electron';
+import { app, type IpcMain } from 'electron';
 import http from 'http';
 import crypto from 'crypto';
 import path from 'path';
@@ -16,6 +16,7 @@ import type { Container } from '../../core/Container';
 import type { ConfigStore } from '../../core/ConfigStore';
 import type { SecretStore } from '../../core/SecretStore';
 import { buildLinkEntry, LINK_SHEET_TITLE, type LinkArchiveEntry } from '../../../shared/linkArchive';
+import { openBrowserLogin } from '../../core/SysUtils';
 import { LinkArchiveStore } from './linkArchiveStore';
 import {
   appendLinkRow,
@@ -78,17 +79,17 @@ export class GoogleDriveModule implements AppModule {
       sheetUrl: sheet?.webViewLink || '',
       sheetTitle: LINK_SHEET_TITLE,
       pendingCount: this.archive.pending().length,
-      clientConfigured: Boolean(this.secrets.getSecret(GOOGLE_CLIENT_ID_KEY))
+      clientConfigured: Boolean(this.secrets.getSecret(GOOGLE_CLIENT_ID_KEY) && this.secrets.getSecret(GOOGLE_CLIENT_SECRET_KEY))
     };
   }
 
   async connect(): Promise<{ ok: boolean; email?: string; error?: string; needsCredentials?: boolean }> {
     const clientId = this.secrets.getSecret(GOOGLE_CLIENT_ID_KEY);
-    if (!clientId) {
+    if (!clientId || !this.secrets.getSecret(GOOGLE_CLIENT_SECRET_KEY)) {
       return {
         ok: false,
         needsCredentials: true,
-        error: 'Chưa có Client ID Google. Tạo OAuth client loại "Desktop app" trong Google Cloud Console rồi dán Client ID + Client secret vào mục Kho link (hướng dẫn: docs/nexus-vanzo/huong-dan-noi-google-drive-20261202.md).'
+        error: 'Chưa có đủ Client ID và Client secret Google. Tạo OAuth client loại "Desktop app" trong Google Cloud Console rồi dán Client ID + Client secret vào mục Kho link (hướng dẫn: docs/nexus-vanzo/huong-dan-noi-google-drive-20261202.md).'
       };
     }
     try {
@@ -107,11 +108,10 @@ export class GoogleDriveModule implements AppModule {
     return { ok: true };
   }
 
-  openSheet(): { ok: boolean; error?: string } {
+  async openSheet(): Promise<{ ok: boolean; error?: string }> {
     const sheet = this.store.get<{ id: string; webViewLink: string } | null>(DRIVE_SHEET_KEY) || null;
     if (!sheet?.webViewLink) return { ok: false, error: 'Chưa có Sheet kho link. Bấm "Nối Google Drive" trước.' };
-    void shell.openExternal(sheet.webViewLink);
-    return { ok: true };
+    return openBrowserLogin(sheet.webViewLink);
   }
 
   /** Ghi 1 link: luôn ghi local trước; đồng bộ lên Sheet ngay nếu đã nối. */
@@ -265,24 +265,36 @@ export class GoogleDriveModule implements AppModule {
           const code = url.searchParams.get('code') || '';
           const gotState = url.searchParams.get('state') || '';
           const err = url.searchParams.get('error') || '';
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(
-            err
-              ? `<h2>Đăng nhập Google thất bại: ${err}</h2><p>Đóng cửa sổ này rồi thử lại trong Nexus.</p>`
-              : '<h2>Đã nối Google Drive!</h2><p>Đóng cửa sổ này rồi quay lại Nexus.</p>'
-          );
+          if (gotState !== state) {
+            res.writeHead(400);
+            res.end('Invalid OAuth state');
+            return;
+          }
+          const accepted = Boolean(code) && !err;
+          res.writeHead(accepted ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(accepted
+            ? '<h2>Nexus đã nhận mã xác nhận.</h2><p>Quay lại ứng dụng để xem kết quả kết nối.</p>'
+            : '<h2>Google chưa cấp quyền cho Nexus.</h2><p>Quay lại ứng dụng để thử lại.</p>');
+          if (!accepted) {
+            fail(new Error(err === 'access_denied' ? 'Google chưa cấp quyền đồng bộ. Kiểm tra tài khoản và xác nhận quyền rồi thử lại.' : 'Google không trả mã xác nhận.'));
+            return;
+          }
+          clearTimeout(timer);
           server.close();
-          if (err) reject(new Error(`Google từ chối đăng nhập: ${err}`));
-          else if (gotState !== state) reject(new Error('Mã xác minh (state) không khớp — có thể có yêu cầu lạ chen vào. Thử nối lại.'));
-          else if (!code) reject(new Error('Google không trả mã xác nhận.'));
-          else resolve({ code, verifier, redirectUri });
-        } catch (e: any) {
-          server.close();
-          reject(e);
+          resolve({ code, verifier, redirectUri });
+        } catch {
+          fail(new Error('Không đọc được xác nhận đăng nhập Google.'));
         }
       });
       let redirectUri = '';
-      server.on('error', reject);
+      const fail = (error: Error) => {
+        clearTimeout(timer);
+        server.close();
+        reject(error);
+      };
+      const timer = setTimeout(() => fail(new Error('Hết thời gian chờ anh cấp quyền Google. Hãy thử lại.')), 5 * 60 * 1000);
+      timer.unref?.();
+      server.on('error', () => fail(new Error('Không mở được cổng nhận xác nhận Google trên máy này.')));
       server.listen(0, '127.0.0.1', () => {
         const port = (server.address() as { port?: number } | null)?.port;
         redirectUri = `http://127.0.0.1:${port}/callback`;
@@ -296,16 +308,10 @@ export class GoogleDriveModule implements AppModule {
         auth.searchParams.set('access_type', 'offline');
         auth.searchParams.set('prompt', 'consent');
         auth.searchParams.set('state', state);
-        void shell.openExternal(auth.toString());
+        void openBrowserLogin(auth.toString()).then((result) => {
+          if (!result.ok) fail(new Error(result.error || 'Không mở được trình duyệt để cấp quyền Google.'));
+        });
       });
-      setTimeout(() => {
-        try {
-          server.close();
-        } catch {
-          /* ignore */
-        }
-        reject(new Error('Hết thời gian chờ đăng nhập Google (5 phút). Bấm "Nối Google Drive" để thử lại.'));
-      }, 5 * 60 * 1000);
     });
   }
 

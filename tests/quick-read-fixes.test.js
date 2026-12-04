@@ -239,7 +239,11 @@ test('Kho link Drive: module đã đăng ký, preload đủ kênh, tab ghi link 
   const mergeSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/modules/workflow/Step4MergeExportTab.tsx'), 'utf8');
   assert.ok(!quickSrc.includes('driveMarkDone'), 'xếp hàng chưa được tính là xuất video');
   assert.match(mergeSrc, /if \(!exportRes\?\.ok\) throw[\s\S]*api\.driveMarkDone/, 'chỉ đánh dấu sau khi ghi MP4 thành công');
-  assert.ok(quickSrc.includes('Nối Google Drive'), 'tab có nút nối Drive');
-  assert.ok(quickSrc.includes('google.clientId'), 'Client ID lưu qua SecretStore');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/App.tsx'), 'utf8');
+  const driveModalSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/components/DriveLinkModal.tsx'), 'utf8');
+  assert.match(appSrc, /label: 'Kho link Google Drive'.*run: onOpenDrive/, 'Công cụ mở Kho link');
+  assert.ok(driveModalSrc.includes('Đăng nhập Google'), 'có đường đăng nhập web');
+  assert.ok(driveModalSrc.includes("api.secret.set('google.clientId'"), 'Client ID lưu qua SecretStore');
+  assert.ok(!quickSrc.includes('google.clientId'), 'Làm nhanh không còn ô cấu hình Drive');
   assert.ok(!driveSrc.includes('apps.googleusercontent.com'), 'không hardcode Client ID lạ trong code');
 });
