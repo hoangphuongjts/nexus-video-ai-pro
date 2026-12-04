@@ -4480,6 +4480,49 @@ test('41. Lập kịch bản trong tab qua đường việc chữ đã nối —
       assert.equal(res.via, 'openai', 'Muse trả nội dung không phải JSON thì OpenAI phải phục vụ thay');
     }
 
+    // Bản Làm nhanh dừng đúng request, bỏ qua phản hồi về muộn, rồi có thể gửi lại.
+    {
+      let resolveLate;
+      let resolveIndependent;
+      let attempts = 0;
+      const { hub, events } = mkHub({
+        pref: 'muse',
+        agentBehavior: () => {
+          attempts++;
+          if (attempts === 1) return new Promise((resolve) => { resolveLate = resolve; });
+          if (attempts === 2) return new Promise((resolve) => { resolveIndependent = resolve; });
+          return Promise.resolve({ ok: true, text: SCRIPT_JSON });
+        }
+      });
+      const props = { prompt: PROMPT, projectId: 'proj-quick', previewInStudio: true, quickDraft: true };
+      const stale = hub.generateScript({ ...props, requestId: 'req-stale' });
+      const independent = hub.generateScript({ ...props, requestId: 'req-independent' });
+      assert.equal(hub.cancelTask('req-stale').ok, true);
+      assert.match((await stale).error, /Đã hủy/);
+      resolveLate({ ok: true, text: SCRIPT_JSON });
+      resolveIndependent({ ok: true, text: SCRIPT_JSON });
+      assert.equal((await independent).ok, true);
+      assert.equal((await hub.generateScript({ ...props, requestId: 'req-retry' })).ok, true);
+      assert.deepEqual(events.filter((event) => event.payload.channel === 'ai:action')
+        .map((event) => event.payload.payload.requestId), ['req-independent', 'req-retry']);
+    }
+
+    // Muse im lặng hết thời gian chờ thì chuyển sang OpenAI ở chế độ Tự động.
+    {
+      const originalTimeout = AbortSignal.timeout;
+      const triggerTimeout = new AbortController();
+      try {
+        AbortSignal.timeout = (ms) => ms === 65_000 ? triggerTimeout.signal : originalTimeout(ms);
+        global.fetch = async () => ({ ok: true, json: async () => ({ output: [{ content: [{ type: 'output_text', text: SCRIPT_JSON }] }] }) });
+        const { hub } = mkHub({ hasOpenAiKey: true, agentBehavior: () => new Promise(() => {}) });
+        const result = hub.generateScript({ prompt: PROMPT, quickDraft: true });
+        triggerTimeout.abort();
+        assert.equal((await result).via, 'openai');
+      } finally {
+        AbortSignal.timeout = originalTimeout;
+      }
+    }
+
     // 4. Ưu tiên 'muse' + Muse lỗi -> KHÔNG chuyển sang OpenAI, không bịa kết quả.
     {
       let fetchCalls = 0;

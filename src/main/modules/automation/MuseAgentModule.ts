@@ -460,7 +460,9 @@ export class MuseAgentModule implements AppModule {
 
   // --- Gửi câu hỏi chữ và chờ câu trả lời ---
 
-  async chat(prompt: string, opts?: { timeoutMs?: number }): Promise<AgentMuseChatResult> {
+  async chat(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<AgentMuseChatResult> {
+    const signal = opts?.signal;
+    signal?.throwIfAborted();
     const text = String(prompt || '');
     if (!text.trim()) return { ok: false, error: 'Chưa nhập nội dung.' };
     if (this.pending) {
@@ -482,6 +484,7 @@ export class MuseAgentModule implements AppModule {
       };
     }
     const ensured = await this.ensure();
+    signal?.throwIfAborted();
     if (!ensured.ok || !this.win || this.win.isDestroyed()) {
       return { ok: false, error: ensured.error || 'Không mở được cửa sổ Muse cho agent.' };
     }
@@ -504,6 +507,7 @@ export class MuseAgentModule implements AppModule {
     // nhập ngay và ghi trạng thái need_login để dialog hiện đúng; không
     // thấy ô soạn thì báo rõ, không gửi prompt vào trang trống.
     const probe = await this.probeAgentSession();
+    signal?.throwIfAborted();
     if (probe.login) {
       this.markAccountNeedsLogin('Tài khoản Muse cho agent chưa đăng nhập — mở cửa sổ agent và đăng nhập rồi giao lại việc.');
       return { ok: false, needLogin: true, error: `Tài khoản Muse cho agent (${account.name}) chưa đăng nhập — mở cửa sổ agent và đăng nhập rồi giao lại việc. Cửa sổ sẽ tự ẩn khi đăng nhập xong.` };
@@ -537,12 +541,16 @@ export class MuseAgentModule implements AppModule {
         }
       }, 12_000);
       ackTimer.unref?.();
+      const abort = () => {
+        if (this.pending?.requestId === requestId) this.pending.resolve({ ok: false, error: 'Đã dừng chờ Muse agent.' });
+      };
       this.pending = {
         requestId,
         acknowledged: false,
         resolve: (r) => {
           clearTimeout(timer);
           clearTimeout(ackTimer);
+          signal?.removeEventListener('abort', abort);
           this.pending = null;
           if (!r.ok && this.win && !this.win.isDestroyed()) {
             try { this.win.webContents.send('muse-agent:cancel-watch', requestId); } catch { /* cửa sổ đã đóng */ }
@@ -551,6 +559,7 @@ export class MuseAgentModule implements AppModule {
           this.emitToRenderer('muse-agent:changed', this.getState());
         }
       };
+      signal?.addEventListener('abort', abort, { once: true });
       try {
         this.win!.webContents.send('muse-agent:command', { requestId, prompt: text });
       } catch {

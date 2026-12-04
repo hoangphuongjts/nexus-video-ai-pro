@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { abortable } from '../../../shared/abortable';
 import { BrowserWindow, session, dialog, type IpcMain } from 'electron';
 import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
@@ -86,6 +87,8 @@ export class AiHubModule implements AppModule {
   private lastTaskByWebContents = new Map<number, { projectId?: string; jobId?: string; requestId?: string; provider?: AiProviderId }>();
   private requestsById = new Map<string, { requestId: string; projectId?: string; jobId?: string; provider: AiProviderId; webContentsId?: number; createdAt: number; canceled?: boolean }>();
 
+  private scriptControllers = new Map<string, AbortController>();
+
   init(container: Container): void {
     this.container = container;
     this.store = container.resolve<ConfigStore>('store');
@@ -128,7 +131,7 @@ export class AiHubModule implements AppModule {
     // "1 tab = 1 chỗ làm việc" 2/12/2026): chạy qua đường việc chữ đã nối
     // (tài khoản Muse cho agent trước, OpenAI dự phòng), đọc JSON trả về
     // và phát 'ai:action' như luồng cửa sổ AI vẫn làm.
-    ipcMain.handle('ai:generateScript', (_e, opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean }) =>
+    ipcMain.handle('ai:generateScript', (_e, opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean; quickDraft?: boolean }) =>
       this.generateScript(opts)
     );
     ipcMain.handle('ai:cancelTask', (_e, requestId: string) => this.cancelTask(requestId));
@@ -190,7 +193,7 @@ export class AiHubModule implements AppModule {
     });
   }
 
-  private async agentRequest(route: 'responses' | 'audio/transcriptions', body: string | FormData) {
+  private async agentRequest(route: 'responses' | 'audio/transcriptions', body: string | FormData, signal?: AbortSignal) {
     const apiKey = this.secrets?.getSecret('ai.openai.apiKey') || process.env.OPENAI_API_KEY;
     if (!apiKey) return { ok: false, error: 'Hãy cấu hình khóa OpenAI trong tab AI Agent.' } as const;
     try {
@@ -200,7 +203,7 @@ export class AiHubModule implements AppModule {
           Authorization: 'Bearer ' + apiKey,
           ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {})
         },
-        signal: AbortSignal.timeout(90_000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000),
         body
       });
       if (!response.ok) {
@@ -215,7 +218,7 @@ export class AiHubModule implements AppModule {
     }
   }
 
-  async agentChat(request: AgentChatRequest): Promise<{ ok: boolean; text?: string; error?: string }> {
+  async agentChat(request: AgentChatRequest, signal?: AbortSignal): Promise<{ ok: boolean; text?: string; error?: string }> {
     const model = String(request?.model || 'gpt-4.1-mini').trim();
     if (!/^[\w.-]{1,100}$/.test(model) || !Array.isArray(request?.messages)) {
       return { ok: false, error: 'Mô hình hoặc hội thoại không hợp lệ.' };
@@ -235,7 +238,7 @@ export class AiHubModule implements AppModule {
     const result = await this.agentRequest('responses', JSON.stringify({
       model, input, instructions: [role, skills].filter(Boolean).join('\n'), store: false,
       ...(script ? { text: { format: { type: 'json_object' } } } : {})
-    }));
+    }), signal);
     if (!result.ok) return result;
     const output = result.data.output as Array<{ content?: Array<{ type?: string; text?: string }> }> | undefined;
     const text = output?.flatMap((item) => item.content || [])
@@ -332,7 +335,9 @@ export class AiHubModule implements AppModule {
   cancelTask(requestId: string): { ok: boolean } {
     const req = this.requestsById.get(requestId);
     if (req) req.canceled = true;
-    return { ok: Boolean(req) };
+    const script = this.scriptControllers.get(requestId);
+    script?.abort(new Error('Đã hủy lập kịch bản.'));
+    return { ok: Boolean(req || script) };
   }
 
   async sendTask(opts: { provider: AiProviderId; prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string }) {
@@ -386,7 +391,7 @@ export class AiHubModule implements AppModule {
   /** Client chat chữ của tài khoản Muse cho agent (module riêng, tách khỏi
    * lane video). Trả undefined khi module chưa đăng ký — đường Muse coi
    * như chưa sẵn sàng, không tự bịa. */
-  private agentMuseClient(): { chat(prompt: string, opts?: { timeoutMs?: number }): Promise<{ ok: boolean; text?: string; error?: string; needLogin?: boolean; busy?: boolean; timeout?: boolean }> } | undefined {
+  private agentMuseClient(): { chat(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<{ ok: boolean; text?: string; error?: string; needLogin?: boolean; busy?: boolean; timeout?: boolean }> } | undefined {
     try {
       const mod = this.container?.resolve<any>('museAgentModule');
       return mod && typeof mod.chat === 'function' ? mod : undefined;
@@ -483,8 +488,21 @@ export class AiHubModule implements AppModule {
    * được; ưu tiên 'muse' thì không chuyển sang OpenAI, ưu tiên 'openai'
    * thì đi thẳng OpenAI. Trả về JSON kịch bản để hiện ngay trong ô
    * Kịch bản; đồng thời phát 'ai:action' để mở khung xem trước. */
-  async generateScript(opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean }) {
+  async generateScript(opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean; quickDraft?: boolean }) {
     const requestId = opts.requestId || `aireq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    if (this.scriptControllers.has(requestId)) return { ok: false, error: 'Yêu cầu lập kịch bản đang chạy.', requestId };
+    const controller = new AbortController();
+    this.scriptControllers.set(requestId, controller);
+    try {
+      return await this.generateScriptForRequest(opts, requestId, controller.signal);
+    } catch {
+      return { ok: false, error: controller.signal.aborted ? 'Đã hủy lập kịch bản.' : 'Không lập được kịch bản AI. Hãy thử lại.', requestId };
+    } finally {
+      this.scriptControllers.delete(requestId);
+    }
+  }
+
+  private async generateScriptForRequest(opts: Parameters<AiHubModule['generateScript']>[0], requestId: string, signal: AbortSignal) {
     const startedAt = Date.now();
     const pref = this.store.get<string>('agent:providerPreference') || 'auto';
     const finalPrompt = this.buildFinalPrompt(opts.prompt || '', opts.includeSkills, requestId);
@@ -493,7 +511,14 @@ export class AiHubModule implements AppModule {
     if (pref !== 'openai') {
       const agent = this.agentMuseClient();
       if (agent) {
-        const res = await agent.chat(finalPrompt);
+        const museSignal = opts.quickDraft ? AbortSignal.any([signal, AbortSignal.timeout(65_000)]) : signal;
+        const res = await abortable(() => agent.chat(finalPrompt, {
+          signal: museSignal, ...(opts.quickDraft ? { timeoutMs: 60_000 } : {})
+        }), museSignal).catch(() => ({
+          ok: false, text: undefined,
+          error: museSignal.aborted ? 'Hết thời gian chờ Muse agent.' : 'Không liên lạc được với Muse agent.'
+        }));
+        signal.throwIfAborted();
         if (res.ok && res.text) {
           const parsed = this.tryScriptResult(res.text, requestId, opts, startedAt);
           if (parsed.ok) {
@@ -514,7 +539,14 @@ export class AiHubModule implements AppModule {
     // Dự phòng OpenAI: agentChat tự ghép skill + ép JSON (role 'script'),
     // nên gửi prompt gốc (chưa ghép skill) để khỏi trùng.
     const model = this.store.get<string>('agent:model') || 'gpt-4.1-mini';
-    const ai = await this.agentChat({ model, role: 'script', messages: [{ role: 'user', text: opts.prompt || '' }] });
+    const openAiSignal = opts.quickDraft ? AbortSignal.any([signal, AbortSignal.timeout(45_000)]) : signal;
+    const ai = await abortable(() => this.agentChat({
+      model, role: 'script', messages: [{ role: 'user', text: opts.prompt || '' }]
+    }, openAiSignal), openAiSignal).catch(() => ({
+      ok: false, text: undefined,
+      error: openAiSignal.aborted ? 'Hết thời gian chờ OpenAI.' : 'Không liên lạc được với OpenAI.'
+    }));
+    signal.throwIfAborted();
     if (!ai.ok || !ai.text) {
       const why = ai.error || 'OpenAI chưa trả nội dung.';
       return {
@@ -534,6 +566,7 @@ export class AiHubModule implements AppModule {
   }
 
   dispose(): void {
+    for (const controller of this.scriptControllers.values()) controller.abort();
     for (const w of this.windows.values()) {
       if (!w.isDestroyed()) w.destroy();
     }

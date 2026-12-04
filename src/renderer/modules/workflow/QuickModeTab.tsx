@@ -10,6 +10,7 @@ import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { hasSceneVideo, markUnacknowledgedQuickJobs, validateCreateScenesPayload } from '../../../shared/projectState';
 import { generateQuickScriptScenes, parseQuickSceneCount } from './quickScriptScenes';
 import { loadShopProductImages } from './shopProductImages';
+import { abortable } from '../../../shared/abortable';
 import { isShopInterfaceImage } from '../../../shared/shopScrape';
 import { parseProductLine, pickProductTitle } from '../../../shared/quickProductLine';
 import { DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, isOfflinePresetName, resolvePresetForVoiceName } from '../../../shared/voiceNameMap';
@@ -90,6 +91,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
 
   const [linksText, setLinksText] = useState('');
   const [draftingProjectId, setDraftingProjectId] = useState('');
+  const draftController = useRef<AbortController>();
+  const [draftProgress, setDraftProgress] = useState('');
+  useEffect(() => () => draftController.current?.abort(new Error('Đã dừng lập kịch bản.')), []);
   const [sceneCountDraft, setSceneCountDraft] = useState<{ projectId: string; text: string }>();
   const sceneCountText = sceneCountDraft?.projectId === activeProject.id ? sceneCountDraft.text : String(scriptCfg.sceneCount);
   const requestedSceneCount = parseQuickSceneCount(sceneCountText);
@@ -548,9 +552,12 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   };
 
   const handleDraftBatch = async () => {
-    if (!requestedSceneCount || draftingProjectId || !validProducts.length || quickDraft || autoRun?.status === 'running') return;
+    if (!requestedSceneCount || draftController.current || !validProducts.length || quickDraft || autoRun?.status === 'running') return;
     const projectId = activeProject.id;
+    const controller = new AbortController();
+    draftController.current = controller;
     setDraftingProjectId(projectId);
+    setDraftProgress('Đang chuẩn bị sản phẩm…');
     setDraftError(undefined);
     try {
       const sceneCount = requestedSceneCount;
@@ -565,6 +572,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             scriptCfg.hasDialogue ? `Viết lời thoại bằng ${scriptCfg.language}, vùng ${scriptCfg.region}, vừa với thời lượng từng cảnh.` : 'Không có lời thoại; dialogue để trống.',
             scriptCfg.generalIdea, castAnchor
           ];
+          let part = 0;
           const generated = await generateQuickScriptScenes({
             count: sceneCount,
             productTitle: `${product.title}, biến thể ${variant}`,
@@ -572,20 +580,38 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             aspectRatio: scriptCfg.aspectRatio,
             hasDialogue: scriptCfg.hasDialogue,
             validCharacterIds: cast.map((character) => character.id),
-            generate: (prompt) => api.ai.generateScript({ prompt, projectId, includeSkills: true, previewInStudio: true })
+            generate: async (prompt) => {
+              const requestId = crypto.randomUUID();
+              const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+              part++;
+              setDraftProgress(product.title + ' · Bản ' + variant + '/' + variantCount + ' · Lượt ' + part);
+              try {
+                return await abortable(() => api.ai.generateScript({
+                  prompt, projectId, requestId, includeSkills: true, previewInStudio: true, quickDraft: true
+                }), signal);
+              } catch (error) {
+                if (!signal.aborted) throw error;
+                void api.ai.cancelTask(requestId).catch(() => {});
+                if (controller.signal.aborted) throw controller.signal.reason;
+                throw new Error('AI chưa phản hồi cho sản phẩm ' + product.title + '. Anh có thể bấm lập kịch bản lại.');
+              }
+            }
           });
           scenes.push(...generated.map((scene) => ({
             ...scene, id: crypto.randomUUID(), quickProductId: product.id, quickProductTitle: product.title, quickVariantIndex: variant
           })));
         }
       }
+      controller.signal.throwIfAborted();
       updateProjectById(projectId, (project) => ({
         ...project, quickScriptDraft: { scenes, sceneCount, aspectRatio: scriptCfg.aspectRatio, hasDialogue: scriptCfg.hasDialogue }
       }));
     } catch (error) {
       setDraftError({ projectId, message: error instanceof Error ? error.message : 'Không lập được kịch bản.' });
     } finally {
+      draftController.current = undefined;
       setDraftingProjectId('');
+      setDraftProgress('');
     }
   };
 
@@ -962,6 +988,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           style={{ width: '100%', marginBottom: 8 }} onClick={handleDraftBatch}>
           <Sparkles size={14} /> {draftingProjectId === activeProject.id ? 'Đang lập kịch bản…' : 'Lập kịch bản bằng AI'}
         </button>
+        {draftingProjectId === activeProject.id && (
+          <div className="row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
+            <span role="status">{draftProgress}</span>
+            <button className="btn" type="button"
+              onClick={() => draftController.current?.abort(new Error('Đã dừng lập kịch bản.'))}>Dừng lập kịch bản</button>
+          </div>
+        )}
+        {draftError?.projectId === activeProject.id && <p role="alert">{draftError.message}</p>}
         <label className="label" htmlFor="quick-script-json">KỊCH BẢN</label>
         <textarea id="quick-script-json" className="textarea" style={{ minHeight: 76, marginBottom: 6 }}
           value={manualScriptText} onChange={(event) => {
@@ -1072,7 +1106,6 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             else setDraftError({ projectId: activeProject.id, message: result.reason || 'Chưa mở được bước Ghép phim.' });
           }}>4. Ghép phim</button>
         </div>
-        {draftError?.projectId === activeProject.id && <p role="alert">{draftError.message}</p>}
       </div>
 
       {/* Cột phải Làm nhanh */}
