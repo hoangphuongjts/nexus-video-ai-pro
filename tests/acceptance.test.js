@@ -5681,6 +5681,12 @@ test('Quick thumbnails exclude almost-transparent sale frames and preserve dark 
     const frame = new Uint8ClampedArray(100 * 4);
     frame.set([15, 0, 0, 255, 130, 30, 0, 255], 0);
     assert.equal(hasUsefulPhotoPixels(frame), false);
+    assert.equal(isShopInterfaceImage(base + 'vn-11134258-81ztc-mvyqcyp9337q4c@resize_w256_nl.webp'), true);
+    const opaqueFrame = new Uint8ClampedArray(16 * 16 * 4).fill(255);
+    for (let x = 0; x < 9; x++) opaqueFrame.set([225, 40, 20, 255], (15 * 16 + x) * 4);
+    assert.equal(hasUsefulPhotoPixels(opaqueFrame, 16), false);
+    opaqueFrame.set([35, 30, 26, 255], (7 * 16 + 7) * 4);
+    assert.equal(hasUsefulPhotoPixels(opaqueFrame, 16), true);
     const darkProduct = new Uint8ClampedArray(100 * 4);
     for (let i = 0; i < 100; i++) darkProduct.set([i % 2 ? 24 : 10, 12, 18, 255], i * 4);
     assert.equal(hasUsefulPhotoPixels(darkProduct), true);

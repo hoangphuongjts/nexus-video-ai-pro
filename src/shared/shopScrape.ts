@@ -96,7 +96,8 @@ const SHOPEE_IMAGE_HOST = /(?:^|[.])img[.]susercontent[.]com$/i;
 const KNOWN_SHOPEE_INTERFACE_ASSETS = new Set([
   'vn-11134004-81ztc-mvd45h1848hvf3', // Logo Modolivio
   'vn-11134258-81ztc-mvyr74gkwlc3e3', // Khung ưu đãi 12.12
-  'vn-11134258-81ztc-mvyr4e8lce8781'
+  'vn-11134258-81ztc-mvyr4e8lce8781',
+  'vn-11134258-81ztc-mvyqcyp9337q4c'
 ]);
 
 function shopeeImageAsset(url: URL): string | undefined {

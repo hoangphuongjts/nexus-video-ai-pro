@@ -3,7 +3,7 @@ import { rankImageUrls } from '../../../shared/shopScrape';
 type FetchImage = (url: string) => Promise<{ ok: boolean; dataUrl?: string }>;
 type InspectImage = (url: string, compact?: boolean) => Promise<string | undefined>;
 
-export function hasUsefulPhotoPixels(pixels: Uint8ClampedArray): boolean {
+export function hasUsefulPhotoPixels(pixels: Uint8ClampedArray, sampleWidth?: number): boolean {
   let reference = -1;
   let visible = 0;
   let varied = false;
@@ -14,7 +14,25 @@ export function hasUsefulPhotoPixels(pixels: Uint8ClampedArray): boolean {
     else if ([0, 1, 2].some((channel) => Math.abs(pixels[i + channel] - pixels[reference + channel]) > 4)) varied = true;
   }
   // Ảnh chiếm rất ít diện tích thường là khung ưu đãi phủ lên ảnh thật.
-  return varied && visible >= (pixels.length / 4) * 0.2;
+  if (!varied || visible < (pixels.length / 4) * 0.2) return false;
+  if (!sampleWidth) return true;
+
+  // Khung khuyến mãi nền trắng có thể hoàn toàn đục. Bỏ mẫu có nền gần như
+  // đồng nhất, chỉ còn vài pixel khác màu ở viền; ảnh nền trắng có vật thể ở giữa vẫn giữ.
+  const height = pixels.length / 4 / sampleWidth;
+  const center = (Math.floor(height / 2) * sampleWidth + Math.floor(sampleWidth / 2)) * 4;
+  if (pixels[center + 3] < 240) return true;
+  let detail = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const differs = pixels[i + 3] < 240 ||
+      [0, 1, 2].some((channel) => Math.abs(pixels[i + channel] - pixels[center + channel]) > 12);
+    if (!differs) continue;
+    const x = (i / 4) % sampleWidth;
+    const y = Math.floor(i / 4 / sampleWidth);
+    if (x >= sampleWidth / 8 && x < sampleWidth * 7 / 8 && y >= height / 8 && y < height * 7 / 8) return true;
+    detail++;
+  }
+  return detail >= pixels.length / 4 * 0.15;
 }
 
 function inspectImage(url: string, compact = false): Promise<string | undefined> {
@@ -36,7 +54,7 @@ function inspectImage(url: string, compact = false): Promise<string | undefined>
         if (context) {
           context.drawImage(image, 0, 0, 16, 16);
           const pixels = context.getImageData(0, 0, 16, 16).data;
-          if (!hasUsefulPhotoPixels(pixels)) return done();
+          if (!hasUsefulPhotoPixels(pixels, sample.width)) return done();
         }
       } catch { /* CDN không cho đọc pixel nhưng ảnh đã tải và giải mã được. */ }
       if (!compact) return done(url);
