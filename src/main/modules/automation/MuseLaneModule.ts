@@ -99,6 +99,9 @@ interface PendingMuseClip {
   reason: string;
   mediaId?: string;
   mediaUrl?: string;
+  sourceJobId?: string;
+  sourceRunId?: string;
+  hash?: string;
 }
 
 interface PendingMuseImage {
@@ -467,7 +470,8 @@ export class MuseLaneModule implements AppModule {
     if (!clip) return { ok: false, error: 'Không tìm thấy clip chờ gán.' };
     const task = this.activeTaskByLane.get(clip.laneId);
     if (!task?.projectId || task.kind !== 'video' || task.jobId !== jobId || task.runId !== runId ||
-        this.activeRunIdByJobId.get(jobId) !== runId) {
+        this.activeRunIdByJobId.get(jobId) !== runId ||
+        (clip.sourceJobId && clip.sourceJobId !== jobId) || (clip.sourceRunId && clip.sourceRunId !== runId)) {
       return { ok: false, error: 'Tác vụ đã đổi hoặc không thuộc cửa sổ Muse của clip.' };
     }
     try {
@@ -527,7 +531,12 @@ export class MuseLaneModule implements AppModule {
       this.activeRunIdByJobId.get(task.jobId) !== task.runId;
 
     if (isStaleOrInvalid) {
-      // Unassigned or stale clip: move to "Chờ gán", keep current active job & lane intact!
+      if (!data.base64) return { ok: false, error: 'Kết quả Muse không có dữ liệu clip.' };
+      const hash = createHash('sha256').update(data.base64).digest('hex');
+      if (Array.from(this.unassignedClips.values()).some((clip) => clip.laneId === sourceLane && clip.hash === hash &&
+          clip.sourceJobId === data.jobId && clip.sourceRunId === data.runId)) {
+        return { ok: true, duplicateIgnored: true, unassigned: true };
+      }
       const workName = `unassigned-${sourceLane}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.mp4`;
       try {
         const durable = typeof this.store?.set === 'function' && typeof this.mediaStore?.saveMedia === 'function'
@@ -539,6 +548,9 @@ export class MuseLaneModule implements AppModule {
           mediaUrl: durable?.mediaUrl,
           laneId: sourceLane,
           workName,
+          hash,
+          sourceJobId: data.jobId,
+          sourceRunId: data.runId,
           name: `${sourceLane} (${data.width}x${data.height})`,
           width: data.width,
           height: data.height,

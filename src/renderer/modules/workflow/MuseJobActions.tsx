@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { MuseJobClipReview } from './UnassignedClipTray';
 import { useApp, type QuickJob } from '../../core/AppContext';
 
 export default function MuseJobActions({ job, imageMediaId }: { job: QuickJob; imageMediaId?: string }) {
@@ -53,6 +54,7 @@ export default function MuseJobActions({ job, imageMediaId }: { job: QuickJob; i
         if (!result.ok) throw new Error(result.error || 'Không hủy được việc.');
       })
     }>Hủy việc</button>}
+    <MuseJobClipReview key={job.runId} job={job} />
     {error && <span role="alert">{error}</span>}
   </div>;
 }

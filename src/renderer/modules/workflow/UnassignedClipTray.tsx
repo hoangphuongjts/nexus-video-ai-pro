@@ -1,9 +1,9 @@
 import React, { useRef, useState } from 'react';
-import { useApp, type UnassignedClip } from '../../core/AppContext';
+import { useApp, type QuickJob, type UnassignedClip } from '../../core/AppContext';
 
-function ClipRow({ clip }: { clip: UnassignedClip }) {
+function ClipRow({ clip, job }: { clip: UnassignedClip; job?: QuickJob }) {
   const { activeProject, assignUnassignedClip, assignUnassignedClipToJob, dismissUnassignedClip } = useApp();
-  const [runId, setRunId] = useState('');
+  const [runId, setRunId] = useState(job?.runId || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -24,7 +24,8 @@ function ClipRow({ clip }: { clip: UnassignedClip }) {
     }
   };
   const candidates = (activeProject.quickJobs || []).filter((job) =>
-    job.status === 'running' && job.kind !== 'image' && job.laneId === clip.laneId && job.runId);
+    job.status === 'running' && job.kind !== 'image' && job.laneId === clip.laneId && job.runId &&
+    (!clip.sourceJobId || clip.sourceJobId === job.id) && (!clip.sourceRunId || clip.sourceRunId === job.runId));
   const selected = candidates.find((job) => job.runId === runId);
 
   const assign = async () => {
@@ -47,7 +48,9 @@ function ClipRow({ clip }: { clip: UnassignedClip }) {
         aria-label={`Xem clip chờ từ ${clip.laneId}`} style={{ width: 136, maxHeight: 136 }} />
       <div style={{ flex: 1, minWidth: 240 }}>
         <div style={{ fontSize: 12 }}>{clip.name}{clip.reason ? ` · ${clip.reason}` : ''}</div>
-        {candidates.length > 0 ? (
+        {job && selected ? (
+          <button className="btn btn-yellow" disabled={busy} onClick={() => void assign()}>Gán vào tác vụ này</button>
+        ) : candidates.length > 0 ? (
           <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
             <select className="input" aria-label="Chọn tác vụ video nhận clip" value={selected?.runId || ''} disabled={busy}
               onChange={(event) => { setRunId(event.target.value); setError(''); }}>
@@ -63,7 +66,7 @@ function ClipRow({ clip }: { clip: UnassignedClip }) {
             setPreviewOpen(true);
           }}>Xem lớn</button>
           <button className="btn" disabled={busy} onClick={() => assignUnassignedClip(clip.id, activeProject.id)}>
-            Thêm làm clip bổ sung
+            Thêm vào dự án hiện tại
           </button>
           <button className="btn" disabled={busy} onClick={() => void dismiss()}>Bỏ khỏi khay</button>
         </div>
@@ -86,19 +89,41 @@ function ClipRow({ clip }: { clip: UnassignedClip }) {
   );
 }
 
-export default function UnassignedClipTray() {
+export function MuseJobClipReview({ job }: { job: QuickJob }) {
   const { unassignedClips } = useApp();
-  const [expanded, setExpanded] = useState(true);
-  if (unassignedClips.length === 0) return null;
+  const [open, setOpen] = useState(false);
+  if (job.status !== 'running' || job.kind === 'image' || !job.laneId || !job.runId) return null;
+  const matches = unassignedClips.filter((clip) =>
+    clip.laneId === job.laneId && clip.sourceJobId === job.id &&
+    (!clip.sourceRunId || clip.sourceRunId === job.runId));
+  if (!matches.length) return null;
   return (
-    <section className="card" style={{ width: '100%', borderColor: 'var(--warning)' }}>
-      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-        <div className="card-title">Clip chờ gán ({unassignedClips.length})</div>
-        <button className="btn" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
-          {expanded ? 'Thu gọn' : 'Mở khay clip'}
-        </button>
-      </div>
-      {expanded && unassignedClips.map((clip) => <ClipRow key={clip.id} clip={clip} />)}
-    </section>
+    <>
+      <button className="btn" onClick={() => setOpen(true)}>Kiểm tra kết quả</button>
+      {open && (
+        <div className="modal-backdrop" onClick={() => setOpen(false)}>
+          <div className="modal-card" role="dialog" aria-modal="true" aria-label="Kiểm tra kết quả Muse"
+            onClick={(event) => event.stopPropagation()}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+              <strong>{job.title}</strong>
+              <button className="btn" onClick={() => setOpen(false)}>Đóng</button>
+            </div>
+            {matches.map((clip) => <ClipRow key={clip.id} clip={clip} job={job} />)}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+export default function UnassignedClipTray() {
+  const { unassignedClips, activeProject } = useApp();
+  if (!unassignedClips.length) return null;
+  return (
+    <details className="card" style={{ marginBottom: 12 }}>
+      <summary>Clip Muse cần kiểm tra ({unassignedClips.length})</summary>
+      <p>Đang thao tác trên dự án {activeProject.name}.</p>
+      {unassignedClips.map((clip) => <ClipRow key={activeProject.id + ':' + clip.id} clip={clip} />)}
+    </details>
   );
 }

@@ -24,7 +24,6 @@ import { queueMuseScenes } from './museSceneJobs';
 import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
 import MuseJobActions from './MuseJobActions';
-import UnassignedClipTray from './UnassignedClipTray';
 import { dialogueReviewInstruction, hasSceneVideo, reviewSceneImage, reviewSceneVideo, stageSceneImage, stageSceneVideo, sceneProposalRevision, validateCreateScenesPayload } from '../../../shared/projectState';
 import {
   DEFAULT_VOICE_ID,
@@ -153,7 +152,6 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     setPendingAiAction,
     confirmAiAction,
     museQueueWaitByJobId,
-    unassignedClips,
     unassignedImages,
     assignUnassignedImage,
     discardUnassignedImage,
@@ -2586,7 +2584,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
         </div>
 
         {/* Khay tác vụ */}
-        {((activeProject.quickJobs || []).length > 0 || (unassignedClips || []).length > 0 || (unassignedImages || []).length > 0) && (
+        {((activeProject.quickJobs || []).length > 0 || (unassignedImages || []).length > 0) && (
           <div className="card" style={{ marginBottom: 0, padding: 10 }}>
             <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
               <span style={{ fontSize: 12, fontWeight: 700, color: '#facc15' }}>
@@ -2611,7 +2609,6 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                   <MuseJobActions job={job} imageMediaId={job.kind === 'video' ? scenes.find((scene) => scene.id === job.sceneId)?.imageMediaId : undefined} />
                 </div>
               ))}
-              <UnassignedClipTray key={activeProject.id} />
               {(unassignedImages || []).length > 0 && (
                 <div style={{ width: '100%' }}>
                   <div style={{ fontSize: 12, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>

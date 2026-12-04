@@ -35,12 +35,15 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 
 async function tryCaptureVideo(video: HTMLVideoElement) {
   const src = video.currentSrc || video.src;
-  if (!src || seenVideos.has(src)) return;
+  if (!src || seenVideos.has(src) || isUiOrComposerMedia(video)) return;
   if (video.readyState < 2 && video.videoWidth === 0) return;
 
   seenVideos.add(src);
   try {
     const res = await fetch(src);
+    const contentType = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    if (!res.ok) { seenVideos.delete(src); return; }
+    if (contentType && (contentType.startsWith('text/') || contentType === 'application/json')) return;
     const buf = await res.arrayBuffer();
     if (buf.byteLength < 10000) {
       seenVideos.delete(src);
@@ -50,7 +53,7 @@ async function tryCaptureVideo(video: HTMLVideoElement) {
     // Đối chiếu video theo dấu vân tay prompt tương tự ảnh: chỉ gắn jobId/runId
     // khi khớp DUY NHẤT 1 lần chạy; mơ hồ hoặc không khớp thì để trống để main
     // đưa vào khay "Clip chờ gán", không gán mò.
-    const matched = matchRunForImage(video, promptRuns);
+    const matched = (video.currentSrc || video.src) === src ? matchRunForImage(video, promptRuns) : null;
     ipcRenderer.send('muse:capturedVideo', {
       src,
       base64,
@@ -72,16 +75,16 @@ function detectImageMimeType(src: string, contentType: string): string {
   return 'image/png';
 }
 
-function isUiOrComposerImage(img: HTMLImageElement): boolean {
+function isUiOrComposerMedia(media: HTMLElement): boolean {
   return Boolean(
-    img.closest('form, [contenteditable="true"], textarea, nav, header, footer, aside, [role="navigation"], [role="banner"], [role="complementary"]')
+    media.closest('form, [contenteditable="true"], textarea, nav, header, footer, aside, [role="navigation"], [role="banner"], [role="complementary"]')
   );
 }
 
 async function tryCaptureImage(img: HTMLImageElement) {
   const src = img.currentSrc || img.src;
   if (!src || seenImages.has(src) || inFlightImages.has(src)) return;
-  if (isUiOrComposerImage(img)) {
+  if (isUiOrComposerMedia(img)) {
     seenImages.add(src);
     return;
   }

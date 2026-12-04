@@ -1,6 +1,7 @@
 import React from 'react';
 import { Download, Trash2 } from 'lucide-react';
 import { useApp } from '../../core/AppContext';
+import UnassignedClipTray from '../workflow/UnassignedClipTray';
 
 export default function LogsTab() {
   const { logs, setLogs, addLog } = useApp();
@@ -27,6 +28,7 @@ export default function LogsTab() {
           <button className="btn btn-danger" onClick={() => setLogs([])}><Trash2 size={15} /> Xóa log</button>
         </div>
       </div>
+      <UnassignedClipTray />
       <div className="card">
         <div className="log-box">
           {logs.length === 0 ? (

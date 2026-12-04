@@ -206,6 +206,8 @@ export interface UnassignedClip {
   reason?: string;
   mediaId?: string;
   mediaUrl?: string;
+  sourceJobId?: string;
+  sourceRunId?: string;
 }
 
 export interface UnassignedImage {

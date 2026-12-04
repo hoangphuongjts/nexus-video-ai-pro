@@ -1045,6 +1045,12 @@ test('12. Late clip missing jobId after cancel A -> C on same lane goes to Chờ
     const lateNoId = mod.handleCapturedVideo('lane-1', { base64: 'AAAA', width: 1080, height: 1920, src: 'blob:old-A' });
     assert.equal(lateNoId.unassigned, true, 'Missing jobId/runId must go to Chờ gán');
     assert.ok(events.some((e) => e.ch === 'muse:unassignedClip'));
+    const duplicate = mod.handleCapturedVideo('lane-1', { base64: 'AAAA', width: 1080, height: 1920, src: 'blob:duplicate-A' });
+    assert.equal(duplicate.duplicateIgnored, true);
+    assert.equal(events.filter((e) => e.ch === 'muse:unassignedClip').length, 1);
+    const lateWithId = mod.handleCapturedVideo('lane-1', { base64: 'AAAA', width: 1080, height: 1920, jobId: 'job-A', runId: 'run-A1' });
+    assert.equal(lateWithId.unassigned, true);
+    assert.equal(mod.assignUnassignedClip(lateWithId.workName, 'job-C', 'run-C1').ok, false);
     // C must STILL be occupying lane-1 (not cleared, not completed)
     assert.equal(mod.activeTaskByLane.get('lane-1').jobId, 'job-C');
     assert.equal(events.some((e) => e.ch === 'muse:videoCaptured' && e.p.jobId === 'job-C'), false);

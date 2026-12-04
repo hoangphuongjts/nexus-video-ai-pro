@@ -3,8 +3,8 @@ import { Plus, Trash2, Search, Square, Play, Eye, RotateCw, Sparkles, Zap } from
 import { useApp, type QuickProduct, type QuickJob, type SceneItem } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import ShopLoginButtons from '../../components/ShopLoginButtons';
-import UnassignedClipTray from './UnassignedClipTray';
 import MuseJobActions from './MuseJobActions';
+import { MuseJobClipReview } from './UnassignedClipTray';
 import { queueMuseScenes } from './museSceneJobs';
 import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { hasSceneVideo, markUnacknowledgedQuickJobs, validateCreateScenesPayload } from '../../../shared/projectState';
@@ -1244,8 +1244,6 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           </button>
         </div>
 
-        <UnassignedClipTray key={activeProject.id} />
-
         {jobs.length > 0 && (
           <div className="card">
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
@@ -1305,6 +1303,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                         <button className="btn btn-warning" disabled={submitting} onClick={() => handleRetryJob(j)}><RotateCw size={13} /> Thử lại</button>
                       )}
                       {(j.status === 'interrupted' || j.status === 'queued') && <MuseJobActions job={j} />}
+                      {j.status === 'running' && <MuseJobClipReview job={j} />}
                       {j.status === 'running' && (
                         <button className="btn" onClick={() => api.museCancelJob(j.id)}>Hủy</button>
                       )}
