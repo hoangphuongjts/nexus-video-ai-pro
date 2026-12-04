@@ -902,8 +902,8 @@ test('5.2 DetailStudioView contracts: Detail shop read, Rà kịch bản & tho�
   assert.ok(studioSrc.includes('Viết kịch bản theo mẫu (AI)'), 'Clone mode must expose AI script rewrite button');
   const rewriteBody = fnBody(studioSrc, 'const handleCloneRewriteScript', 'const handleUploadProduct');
   assert.ok(rewriteBody.includes('api?.ai?.generateScript?.('), 'Clone AI rewrite must call api.ai.generateScript');
-  assert.ok(rewriteBody.includes('previewInStudio: true'), 'Clone AI rewrite must pass previewInStudio: true for AiHubModule JSON validation');
-  assert.ok(rewriteBody.includes('scriptText: nextScriptText'), 'Clone AI rewrite must save formatted scriptText to cloneProducts entry');
+  assert.ok(rewriteBody.includes('returnOnly: true'), 'Clone AI rewrite must keep the response scoped to the product');
+  assert.ok(rewriteBody.includes('validateCreateScenesPayload(') && rewriteBody.includes('{ ...entry, scriptScenes }'), 'Clone AI rewrite must validate and save structured scenes');
   assert.ok(studioSrc.includes('sel.imageUrl || `nexus-media://media/${encodeURIComponent(sel.imageMediaId'), 'Right inspector preview must fallback to nexus-media://media');
 });
 

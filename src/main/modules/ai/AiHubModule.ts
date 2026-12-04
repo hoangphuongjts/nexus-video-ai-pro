@@ -131,7 +131,7 @@ export class AiHubModule implements AppModule {
     // "1 tab = 1 chỗ làm việc" 2/12/2026): chạy qua đường việc chữ đã nối
     // (tài khoản Muse cho agent trước, OpenAI dự phòng), đọc JSON trả về
     // và phát 'ai:action' như luồng cửa sổ AI vẫn làm.
-    ipcMain.handle('ai:generateScript', (_e, opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean; quickDraft?: boolean }) =>
+    ipcMain.handle('ai:generateScript', (_e, opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean; quickDraft?: boolean; returnOnly?: boolean }) =>
       this.generateScript(opts)
     );
     ipcMain.handle('ai:cancelTask', (_e, requestId: string) => this.cancelTask(requestId));
@@ -439,7 +439,7 @@ export class AiHubModule implements AppModule {
   private tryScriptResult(
     text: string,
     requestId: string,
-    opts: { projectId?: string; jobId?: string; previewInStudio?: boolean },
+    opts: { projectId?: string; jobId?: string; previewInStudio?: boolean; returnOnly?: boolean },
     startedAt: number
   ): { ok: boolean; text?: string; error?: string } {
     // Lưu ý: repo để strict:false nên narrowing trên union phân biệt
@@ -452,6 +452,9 @@ export class AiHubModule implements AppModule {
     const normalized = this.normalizeCreateScenes(parsed);
     if (!normalized) {
       return { ok: false, error: 'AI trả về JSON không đúng dạng kịch bản (cần action create_scenes với 1–20 cảnh) — bấm lại "Lập kịch bản bằng AI" hoặc dán JSON thủ công vào ô Kịch bản.' };
+    }
+    if (opts.returnOnly) {
+      return { ok: true, text: JSON.stringify({ action: 'create_scenes', ...normalized }) };
     }
     this.requestsById.set(requestId, {
       requestId,
@@ -488,7 +491,7 @@ export class AiHubModule implements AppModule {
    * được; ưu tiên 'muse' thì không chuyển sang OpenAI, ưu tiên 'openai'
    * thì đi thẳng OpenAI. Trả về JSON kịch bản để hiện ngay trong ô
    * Kịch bản; đồng thời phát 'ai:action' để mở khung xem trước. */
-  async generateScript(opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean; quickDraft?: boolean }) {
+  async generateScript(opts: { prompt: string; includeSkills?: boolean; projectId?: string; jobId?: string; requestId?: string; previewInStudio?: boolean; quickDraft?: boolean; returnOnly?: boolean }) {
     const requestId = opts.requestId || `aireq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     if (this.scriptControllers.has(requestId)) return { ok: false, error: 'Yêu cầu lập kịch bản đang chạy.', requestId };
     const controller = new AbortController();

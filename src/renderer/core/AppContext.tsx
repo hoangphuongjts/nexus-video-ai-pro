@@ -228,6 +228,7 @@ export interface CloneProduct {
   images: string[];
   selectedImages: string[];
   scriptText: string;
+  scriptScenes?: Pick<SceneItem, 'visualPrompt' | 'durationSec' | 'dialogue' | 'dialogueLines' | 'hasProduct'>[];
 }
 
 export interface ProjectData {
