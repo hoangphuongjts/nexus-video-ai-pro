@@ -64,7 +64,7 @@ test('1. Tab Làm nhanh không còn mồ côi: dự án quick mở QuickModeTab 
 test('2. QuickModeTab có UI dán link: nút Đọc link gọi api.shopRead trong handleReadLinks', () => {
   assert.ok(quickSrc.includes('Đọc link'), 'QuickModeTab phải có nút "Đọc link"');
   assert.ok(
-    quickSrc.includes('onClick={handleReadLinks}'),
+    quickSrc.includes('onClick={() => void handleReadLinks()}'),
     'nút "Đọc link" phải gọi handleReadLinks'
   );
   const body = fnBody(quickSrc, 'const handleReadLinks', 'const handleAddManual');
@@ -96,7 +96,7 @@ test('4. Thẻ sản phẩm có Đọc lại, Xem và ô Mô tả đọc đượ
     'nút "Xem" phải mở link sản phẩm qua api.shopShow'
   );
   const rereadBody = fnBody(quickSrc, 'const handleRereadProduct', 'const handleUploadBg');
-  assert.ok(rereadBody.includes('api.shopRead(prod.url)'), '"Đọc lại" phải đọc lại đúng link của sản phẩm');
+  assert.ok(rereadBody.includes('api.shopRead(prod.sourceUrl || prod.url)'), '"Đọc lại" phải đọc lại đúng link của sản phẩm');
   assert.ok(quickSrc.includes('Mô tả đọc được'), 'thẻ sản phẩm phải có ô "Mô tả đọc được"');
   assert.ok(quickSrc.includes('maxLength={1500}'), 'ô mô tả giới hạn 1500 ký tự như Vanzo');
 });

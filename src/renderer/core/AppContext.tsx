@@ -156,6 +156,7 @@ export interface QuickProduct {
   priceValue?: number;
   description: string;
   images: string[];
+  uploadedImages?: string[];
   selectedImages: string[];
   note: string;
   /** Hoa hồng affiliate tách từ dòng dán, VD "12% = 22.680đ" — chỉ hiển thị, không gửi cho Muse. */

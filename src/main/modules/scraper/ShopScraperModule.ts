@@ -354,16 +354,18 @@ export class ShopScraperModule implements AppModule {
           if (t && t.length < 20) originalPriceCandidates.push(t);
         });
         // Ảnh: chấm điểm theo kích thước + vùng gallery, bỏ ảnh nhỏ/icon.
-        const junk = /avatar|icon|logo|badge|banner|promo|suggest|recommend|placeholder|sprite|pixel|tracking|advert/i;
+        const junk = /avatar|icon|logo|badge|banner|promo|suggest|recommend|placeholder|sprite|pixel|tracking|advert|qrcode|qr-code|download-app/i;
         const scored = [];
         document.querySelectorAll('img').forEach((img) => {
-          const src = img.currentSrc || img.src || img.getAttribute('data-src') || '';
+          const lazySrc = img.getAttribute('data-src') || img.getAttribute('data-original') || '';
+          const src = img.complete && !img.naturalWidth ? lazySrc : img.currentSrc || img.src || lazySrc;
           if (!src || !/^https?:\\/\\//i.test(src) || junk.test(src)) return;
           const w = img.naturalWidth || img.getBoundingClientRect().width || 0;
           const h = img.naturalHeight || img.getBoundingClientRect().height || 0;
-          if (w > 0 && w < 40 && h > 0 && h < 40) return;
+          if ((w > 0 && w < 80) || (h > 0 && h < 80)) return;
           let inGallery = false;
           let node = img.parentElement;
+          if (img.closest('header, nav, footer, aside, [class*="qrcode" i], [class*="qr-code" i], [class*="recommend" i]')) return;
           for (let i = 0; i < 3 && node; i++, node = node.parentElement) {
             const cls = ((node.className || '') + ' ' + (node.id || '')).toLowerCase();
             if (/gallery|product-image|product-brief|image-preview|carousel/.test(cls)) { inGallery = true; break; }
@@ -374,7 +376,8 @@ export class ShopScraperModule implements AppModule {
           scored.push({ src, score, w });
         });
         scored.sort((a, b) => (b.score - a.score) || (b.w - a.w));
-        const images = scored.map((s) => s.src);
+        const gallery = scored.filter(({ score }) => score >= 3);
+        const images = (gallery.length ? gallery : scored).map((s) => s.src);
         const ogImg = document.querySelector('meta[property="og:image"]')?.content;
         if (ogImg) images.unshift(ogImg);
         return { url: href, verifyKind, isErrorPage, title, description, priceCandidates, originalPriceCandidates, images };
@@ -428,16 +431,25 @@ export class ShopScraperModule implements AppModule {
     const win = await this._ensureWindow(false);
 
     try {
-      await this.loadWithTimeout(win, url, 20000);
-      if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
-      await this.waitForProductReady(win, 10000);
-      if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
-      let result = await this.extractProduct(win);
-      // Trang chưa render xong dữ liệu (SPA nặng, mạng chậm): tải lại 1 lần.
-      if (this.isEmptyExtract(result) && !this.aborted) {
+      const readPage = async () => {
         await this.loadWithTimeout(win, url, 20000);
+        if (this.aborted) return;
         await this.waitForProductReady(win, 10000);
-        if (!this.aborted) result = await this.extractProduct(win);
+        if (!this.aborted) return this.extractProduct(win);
+      };
+      let result;
+      let retried = false;
+      try {
+        result = await readPage();
+      } catch (error) {
+        if (this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
+        retried = true;
+        result = await readPage();
+      }
+      if (!result || this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
+      if (!retried && !result.verifyKind && !result.isErrorPage && this.isEmptyExtract(result)) {
+        result = await readPage();
+        if (!result || this.aborted) return { ok: false, error: 'Đã dừng đọc sản phẩm' };
       }
       // Captcha / đăng nhập / chặn: mở cửa sổ cho người dùng xác minh tay rồi
       // tự đọc lại link đang dở, thay vì bắt bấm "Đọc lại" tay từng sản phẩm.
@@ -449,8 +461,8 @@ export class ShopScraperModule implements AppModule {
         win.focus();
         const verified = await this.waitForManualVerify(win);
         if (verified && !this.aborted) {
-          await this.waitForProductReady(win, 10000);
-          if (!this.aborted) result = await this.extractProduct(win);
+          const verifiedResult = await readPage();
+          if (verifiedResult) result = verifiedResult;
           if (!this.aborted && autoOpened && !result.verifyKind && !this.isEmptyExtract(result) &&
               this.windowViewRevision === revision && !win.isDestroyed()) win.hide();
         }
@@ -483,6 +495,9 @@ export class ShopScraperModule implements AppModule {
         return { ok: false, errorKind: 'empty', error: 'Không đọc được thông tin sản phẩm từ link này (trang chưa hiện tên/giá/ảnh — có thể cần đăng nhập Shopee trước). Thông tin đã dán sẽ được giữ lại.' };
       }
 
+      if (!isProductPageUrl(result.url)) {
+        return { ok: false, errorKind: 'not-product', error: 'Link đã chuyển hướng tới trang không phải sản phẩm.' };
+      }
       const picked = pickPriceFromCandidates(result.priceCandidates);
       const original = pickPriceFromCandidates(result.originalPriceCandidates);
       const images = rankImageUrls(result.images).slice(0, 12);
@@ -622,26 +637,51 @@ export class ShopScraperModule implements AppModule {
     }
   }
 
-  async fetchImage(imageUrl: string) {
-    if (!imageUrl) return { ok: false, error: 'Thiếu URL ảnh' };
+  async fetchImage(imageUrl: string): Promise<{ ok: boolean; dataUrl?: string; error?: string }> {
+    let url: URL;
+    try {
+      url = new URL(imageUrl);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
+    } catch {
+      return { ok: false, error: 'URL ảnh không hợp lệ.' };
+    }
     const ses = session.fromPartition(SHOP_PARTITION);
     return new Promise((resolve) => {
       try {
-        const req = net.request({ method: 'GET', url: imageUrl, session: ses });
+        const req = net.request({ method: 'GET', url: url.href, session: ses });
+        const finish = (result: { ok: boolean; dataUrl?: string; error?: string }) => {
+          clearTimeout(timer);
+          resolve(result);
+        };
+        const abort = () => {
+          finish({ ok: false, error: 'Không tải được ảnh sản phẩm.' });
+          req.abort();
+        };
+        const timer = setTimeout(abort, 6000);
         req.on('response', (res) => {
+          const mediaType = res.headers['content-type'];
+          const mime = (Array.isArray(mediaType) ? mediaType[0] : mediaType || '').split(';')[0].toLowerCase();
+          if (res.statusCode < 200 || res.statusCode >= 300 || !/^image\/(jpeg|png|webp|gif|avif)$/.test(mime)) {
+            abort();
+            return;
+          }
           const chunks: Buffer[] = [];
-          const contentType = res.headers['content-type'] || 'image/jpeg';
-          res.on('data', (c) => chunks.push(c));
-          res.on('end', () => {
-            const buf = Buffer.concat(chunks);
-            const mime = Array.isArray(contentType) ? contentType[0] : contentType;
-            resolve({ ok: true, dataUrl: `data:${mime};base64,${buf.toString('base64')}`, size: buf.length });
+          let size = 0;
+          res.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > 8 * 1024 * 1024) abort();
+            else chunks.push(chunk);
           });
+          res.on('end', () => {
+            if (!size) return finish({ ok: false, error: 'Ảnh sản phẩm trống.' });
+            finish({ ok: true, dataUrl: 'data:' + mime + ';base64,' + Buffer.concat(chunks).toString('base64') });
+          });
+          res.on('error', abort);
         });
-        req.on('error', (err) => resolve({ ok: false, error: err.message }));
+        req.on('error', () => finish({ ok: false, error: 'Không tải được ảnh sản phẩm.' }));
         req.end();
-      } catch (err: any) {
-        resolve({ ok: false, error: err.message });
+      } catch {
+        resolve({ ok: false, error: 'Không tải được ảnh sản phẩm.' });
       }
     });
   }

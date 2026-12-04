@@ -5515,3 +5515,60 @@ test('Drive auth stops promptly with a useful message when the system browser ca
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Shop product retries a transient read once and skips retrying a known missing product', async () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/scraper/ShopScraperModule.ts', 'shopProductRetry');
+  Module._load = function (request, ...args) {
+    return request === 'electron' ? {} : originalLoad.call(this, request, ...args);
+  };
+  try {
+    const { ShopScraperModule } = require(outFile);
+    const shop = new ShopScraperModule();
+    const url = 'https://shopee.vn/product/123/456';
+    let loads = 0;
+    let missing = false;
+    shop._ensureWindow = async () => ({});
+    shop.waitForProductReady = async () => {};
+    shop.loadWithTimeout = async () => {
+      if (++loads === 1 && !missing) throw new Error('temporary connection error');
+    };
+    shop.extractProduct = async () => ({
+      url, verifyKind: null, isErrorPage: missing, title: missing ? '' : 'Áo len',
+      description: 'Mô tả', priceCandidates: ['99000'], originalPriceCandidates: [],
+      images: ['https://cdn.example.org/shirt.jpg', 'https://cdn.example.org/qr-code.jpg']
+    });
+    const answer = await shop.readProduct(url);
+    assert.equal(loads, 2);
+    assert.equal(answer.product.title, 'Áo len');
+    assert.deepEqual(answer.product.images, ['https://cdn.example.org/shirt.jpg']);
+    missing = true;
+    loads = 0;
+    assert.equal((await shop.readProduct(url)).errorKind, 'error-page');
+    assert.equal(loads, 1);
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Quick product thumbnails keep usable photos only and retry protected CDN images in the shop session', async () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/shopProductImages.ts', 'shopThumbnailFilter');
+  try {
+    const { loadShopProductImages } = require(outFile);
+    const valid = 'https://cdn.example.org/front.jpg';
+    const broken = 'https://cdn.example.org/empty.jpg';
+    const protectedUrl = 'https://cdn.example.org/back.jpg';
+    const recovered = 'data:image/webp;base64,good';
+    const fetched = [];
+    const output = await loadShopProductImages([valid, broken, 'https://cdn.example.org/qrcode.jpg', protectedUrl, valid], async (url) => {
+      fetched.push(url);
+      return { ok: true, dataUrl: url === protectedUrl ? recovered : 'data:image/png;base64,broken' };
+    }, () => false, async (url) => [valid, recovered].includes(url) ? url : undefined);
+    assert.deepEqual(output, [valid, recovered]);
+    assert.deepEqual(fetched, [broken, protectedUrl]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

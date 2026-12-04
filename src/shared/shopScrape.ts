@@ -70,7 +70,7 @@ export function isProductPageUrl(raw: string): boolean {
   return false;
 }
 
-const IMAGE_JUNK_RE = /avatar|icon|logo|badge|banner|promo|suggest|recommend|placeholder|sprite|pixel|tracking|advert/i;
+const IMAGE_JUNK_RE = /avatar|icon|logo|badge|banner|promo|suggest|recommend|placeholder|sprite|pixel|tracking|advert|qrcode|qr-code|download-app/i;
 
 /**
  * Lọc ảnh rác theo URL (avatar/icon/logo/badge/banner/ảnh gợi ý...), khử trùng,

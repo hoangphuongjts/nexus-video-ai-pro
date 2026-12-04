@@ -9,6 +9,7 @@ import { queueMuseScenes } from './museSceneJobs';
 import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { hasSceneVideo, markUnacknowledgedQuickJobs, validateCreateScenesPayload } from '../../../shared/projectState';
 import { generateQuickScriptScenes, parseQuickSceneCount } from './quickScriptScenes';
+import { loadShopProductImages } from './shopProductImages';
 import { parseProductLine, pickProductTitle } from '../../../shared/quickProductLine';
 import { DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, isOfflinePresetName, resolvePresetForVoiceName } from '../../../shared/voiceNameMap';
 import { KOKORO_VOICES, kokoroVoiceByVoiceName, kokoroVoiceLabel } from '../../../shared/kokoroVoices';
@@ -158,12 +159,29 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     ? ` Nhân vật: ${cast.map((c) => `${c.name} (${c.appearance}${c.faceLocked ? `, FACE-LOCK seed:${c.seed}` : ''})`).join(' + ')}.`
     : '';
 
-  const handleReadLinks = async () => {
+  const applyShopPictureSet = (existing: QuickProduct | undefined, fetched: string[]) => {
+    const uploads = existing?.uploadedImages ?? existing?.images.filter((image) => image.startsWith('data:image/')) ?? [];
+    const images = Array.from(new Set([...uploads, ...fetched]));
+    const kept = existing?.selectedImages.filter((image) => images.includes(image)) || [];
+    return { images, uploadedImages: uploads, selectedImages: kept.length ? kept.slice(0, 5) : images.slice(0, 5) };
+  };
+
+  const removeBrokenPicture = (productId: string, url: string) => {
+    setProducts((previous) => previous.map((item) => item.id !== productId || !item.images.includes(url) ? item : {
+      ...item,
+      images: item.images.filter((image) => image !== url),
+      uploadedImages: item.uploadedImages?.filter((image) => image !== url),
+      selectedImages: item.selectedImages.filter((image) => image !== url)
+    }));
+  };
+
+  const handleReadLinks = async (text = linksText, retryUrl?: string) => {
+    if (reading || rereadingId) return;
     // Không giới hạn số link (quyết định 02/12/2026): Vanzo khóa tối đa 10 link,
     // Nexus đọc lần lượt bao nhiêu link cũng được, lỗi từng link báo từng link.
     // Mỗi dòng có thể chứa cả tên/giá/hoa hồng + link (dạng affiliate) — tách URL
     // ra khỏi dòng, giữ tên/giá làm dữ liệu dự phòng khi đọc link thất bại.
-    const lines = linksText
+    const lines = text
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
@@ -196,7 +214,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
 
     // Mở lượt đọc mới: reset cờ dừng ở main (shop:beginRead) rồi vòng lặp
     // kiểm tra cờ sau mỗi link — bấm "Dừng đọc link" dừng thật cả lượt (P0-2).
-    setReadErrors([]);
+    setReadErrors((errors) => retryUrl ? errors.filter((error) => error.url !== retryUrl) : []);
     stopRequestedRef.current = false;
     setReading(true);
     try {
@@ -235,27 +253,33 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         };
         if (res?.ok && res.product) {
           const p = res.product;
+          const photos = await loadShopProductImages(p.images || [], api.shopImage, () => stopRequestedRef.current);
+          if (stopRequestedRef.current) break;
+          if (!photos.length && p.images?.length) {
+            setReadErrors((prev) => [...prev, { url: entry.url, title: p.title, error: 'Đã bỏ qua ảnh trống hoặc không tải được.', kind: 'warning' }]);
+          }
           if (Array.isArray(p.warnings)) {
             for (const w of p.warnings) {
               setReadErrors((prev) => [...prev, { url: p.url || entry.url, title: p.title || entry.title, error: String(w), kind: 'warning' }]);
             }
           }
-          setProducts((prev) => [
-            ...prev,
-            {
-              id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-              url: p.url,
+          setProducts((prev) => {
+            const saved = prev.find((item) => item.sourceUrl === entry.url ||
+              (item.url && item.url === (p.url || entry.url)));
+            const next = {
+              id: saved?.id || crypto.randomUUID(),
+              url: p.url || entry.url,
               sourceUrl: entry.url,
-              title: pickProductTitle(p.title, entry.title),
-              price: p.price || entry.price,
-              priceValue: p.priceValue,
-              description: p.description || '',
-              images: p.images || [],
-              selectedImages: (p.images || []).slice(0, 5),
-              note: '',
-              commission: entry.commission
-            }
-          ]);
+              title: pickProductTitle(p.title, entry.title || saved?.title),
+              price: p.price || entry.price || saved?.price || '',
+              priceValue: p.priceValue ?? saved?.priceValue,
+              description: p.description || saved?.description || '',
+              ...applyShopPictureSet(saved, photos),
+              note: saved?.note || '',
+              commission: entry.commission || saved?.commission
+            };
+            return saved ? prev.map((item) => item.id === saved.id ? next : item) : [...prev, next];
+          });
           recordLink(p.url || entry.url, pickProductTitle(p.title, entry.title), p.price || entry.price, p.priceValue ?? null);
         } else {
           const errorKind = res?.errorKind;
@@ -265,14 +289,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           // Trang lỗi (404) hoặc link không phải trang sản phẩm: KHÔNG tạo sản
           // phẩm (P1-6) — chỉ giữ lại tên/giá khi đọc thất bại vì trang chưa
           // render/captcha, để anh thêm ảnh tay rồi vẫn tạo video được.
-          if (errorKind === 'error-page' || errorKind === 'not-product') {
+          if (errorKind === 'error-page' || errorKind === 'not-product' || (!entry.title && !entry.price)) {
             recordLink(entry.url, entry.title || 'Sản phẩm', entry.price, null);
             continue;
           }
-          setProducts((prev) => [
+          setProducts((prev) => prev.some((item) => item.sourceUrl === entry.url || item.url === entry.url) ? prev : [
             ...prev,
             {
-              id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              id: crypto.randomUUID(),
               url: entry.url,
               sourceUrl: entry.url,
               title: entry.title || 'Sản phẩm',
@@ -312,14 +336,17 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   // Đọc lại 1 sản phẩm đã có link (như Vanzo): cập nhật tên/giá/mô tả/ảnh mới nhất,
   // giữ nguyên ghi chú của người dùng; ảnh đã chọn tay giữ lại nếu vẫn còn trong danh sách mới.
   const handleRereadProduct = async (prod: QuickProduct) => {
-    if (!prod.url || rereadingId) return;
+    if (!prod.url || rereadingId || reading) return;
     setRereadingId(prod.id);
     addLog(`[Làm nhanh] Đang đọc lại link: ${prod.url}`);
     try {
-      const res = await api.shopRead(prod.url);
+      const res = await api.shopRead(prod.sourceUrl || prod.url);
       if (res?.ok && res.product) {
         const p = res.product;
-        const images: string[] = p.images || [];
+        const pictures = await loadShopProductImages(p.images || [], api.shopImage);
+        if (!pictures.length && p.images?.length) {
+          setReadErrors((prev) => [...prev, { url: prod.url, title: prod.title, error: 'Đã bỏ qua ảnh trống hoặc không tải được.', kind: 'warning' }]);
+        }
         if (Array.isArray(p.warnings)) {
           for (const w of p.warnings) {
             setReadErrors((prev) => [...prev, { url: p.url || prod.url, title: p.title || prod.title, error: String(w), kind: 'warning' }]);
@@ -335,8 +362,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                   price: p.price || x.price,
                   priceValue: p.priceValue ?? x.priceValue,
                   description: p.description || x.description,
-                  images,
-                  selectedImages: x.selectedImages.filter((img) => images.includes(img)).slice(0, 5)
+                  ...applyShopPictureSet(x, pictures)
                 }
               : x
           )
@@ -346,6 +372,8 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         setReadErrors((prev) => [...prev, { url: prod.url, title: prod.title, error: res?.error || 'Không đọc lại được link.', kind: 'error' }]);
         addLog(`[Làm nhanh] Lỗi đọc lại link ${prod.url}: ${res?.error}`, 'error');
       }
+    } catch {
+      setReadErrors((prev) => [...prev, { url: prod.url, title: prod.title, error: 'Không đọc lại được link.', kind: 'error' }]);
     } finally {
       setRereadingId(null);
     }
@@ -393,6 +421,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               ? {
                   ...p,
                   images: [...p.images, url],
+                  uploadedImages: [...(p.uploadedImages ?? p.images.filter((image) => image.startsWith('data:image/'))), url],
                   selectedImages: p.selectedImages.length < 5 ? [...p.selectedImages, url] : p.selectedImages
                 }
               : p
@@ -1059,8 +1088,8 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           />
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <div className="row">
-              <button className="btn btn-yellow" disabled={reading} onClick={handleReadLinks}><Search size={14} /> Đọc link</button>
-              {reading && <button className="btn btn-danger" onClick={() => { stopRequestedRef.current = true; api.shopStop(); setReading(false); }}><Square size={14} /> Dừng đọc link</button>}
+              <button className="btn btn-yellow" disabled={reading || Boolean(rereadingId)} onClick={() => void handleReadLinks()}><Search size={14} /> Đọc link</button>
+              {reading && <button className="btn btn-danger" onClick={() => { stopRequestedRef.current = true; void api.shopStop(); }}><Square size={14} /> Dừng đọc link</button>}
               <button className="btn" onClick={handleAddManual}><Plus size={14} /> Nhập tay 1 sản phẩm</button>
               <button
                 className="btn"
@@ -1078,6 +1107,11 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               {readErrors.map((e, i) => (
                 <div key={i} style={{ fontSize: 12, color: e.kind === 'error' ? '#fca5a5' : '#facc15', marginBottom: 4 }}>
                   {e.kind === 'error' ? '✕ ' : '⚠ '}{e.title ? `${e.title} — ` : ''}{e.url ? `${e.url}: ` : ''}{e.error}
+                  {e.kind === 'error' && e.url && <button type="button" className="btn" style={{ marginLeft: 6 }}
+                    disabled={reading || Boolean(rereadingId)} onClick={() => {
+                      const original = linksText.split(/\r?\n/).find((line) => parseProductLine(line).url === e.url);
+                      void handleReadLinks(original || e.url, e.url);
+                    }}>Đọc lại link</button>}
                 </div>
               ))}
               <button className="btn" style={{ fontSize: 11, marginTop: 4 }} onClick={() => setReadErrors([])}>Ẩn thông báo</button>
@@ -1115,7 +1149,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                 <input className="input" style={{ width: 130 }} placeholder="Giá" value={prod.price} onChange={(e) => setProducts((p) => p.map((x) => x.id === prod.id ? { ...x, price: e.target.value } : x))} />
                 {prod.url ? (
                   <>
-                    <button className="btn" title="Đọc lại link để cập nhật tên/giá/mô tả/ảnh mới nhất" disabled={rereadingId === prod.id} onClick={() => void handleRereadProduct(prod)}>
+                    <button className="btn" title="Đọc lại link để cập nhật tên/giá/mô tả/ảnh mới nhất" disabled={reading || Boolean(rereadingId)} onClick={() => void handleRereadProduct(prod)}>
                       <RotateCw size={13} /> {rereadingId === prod.id ? 'Đang đọc…' : 'Đọc lại'}
                     </button>
                     <button className="btn" title="Mở link sản phẩm trên cửa sổ trang sản" onClick={() => api.shopShow(true, prod.url)}>
@@ -1149,7 +1183,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                         opacity: selected ? 1 : 0.45
                       }}
                     >
-                      <img src={img} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      <img src={img} alt="" onError={() => removeBrokenPicture(prod.id, img)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                       {selected && (
                         <span style={{ position: 'absolute', top: 4, right: 4, background: '#eab308', color: '#000', borderRadius: 999, width: 18, height: 18, fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                           {selIdx + 1}
