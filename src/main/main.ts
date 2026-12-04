@@ -32,6 +32,25 @@ const container = new Container();
 const bus = new EventBus();
 const registry = new ModuleRegistry();
 
+if (process.platform === 'win32') {
+  const appId = app.isPackaged ? 'vn.nexus.videoaipro' : 'vn.nexus.videoaipro.dev';
+  app.setAppUserModelId(appId);
+
+  if (!app.isPackaged) {
+    const appPath = app.getAppPath();
+    const iconPath = path.join(appPath, 'resources', 'icon.ico');
+    app.on('browser-window-created', (_event, window) => {
+      window.setIcon(iconPath);
+      window.setAppDetails({
+        appId,
+        appIconPath: iconPath,
+        relaunchCommand: `"${process.execPath}" "${appPath}"`,
+        relaunchDisplayName: app.getName()
+      });
+    });
+  }
+}
+
 if (!app.isPackaged && process.env.NEXUS_CDP_PORT) {
   app.commandLine.appendSwitch('remote-debugging-port', process.env.NEXUS_CDP_PORT);
 }
@@ -40,15 +59,6 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'nexus-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
 ]);
 
-function resolveAppIcon(): string {
-  const candidates = [
-    path.join(__dirname, '..', 'resources', 'icon.png'),
-    path.join(process.resourcesPath || '', 'resources', 'icon.png'),
-    path.join(__dirname, '..', 'resources', 'icon128.png')
-  ];
-  return candidates.find((p) => p && fs.existsSync(p)) || candidates[0];
-}
-
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1380,
@@ -56,7 +66,8 @@ function createMainWindow() {
     minWidth: 1100,
     minHeight: 720,
     title: 'Nexus Video AI Pro — Studio Sản xuất & Xuất bản Video AI',
-    icon: resolveAppIcon(),
+    // On Windows, the installed app uses the executable's icon.
+    icon: process.platform === 'linux' ? path.join(app.getAppPath(), 'resources', 'icon.png') : undefined,
     backgroundColor: '#05070e',
     webPreferences: {
       preload: path.join(__dirname, 'preload', 'preload-app.js'),
