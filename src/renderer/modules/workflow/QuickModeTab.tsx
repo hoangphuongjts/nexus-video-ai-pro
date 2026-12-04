@@ -81,6 +81,7 @@ const QUICK_VOICES_BY_REGION: Record<string, string[]> = {
 export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => void }) {
   const {
     activeProject,
+    setProduct,
     updateProjectById,
     characters,
     castCharacterIds,
@@ -117,7 +118,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     })));
   }, [activeProject.id, products]);
 
-  const [linksText, setLinksText] = useState('');
+  const linksText = activeProject.product.quickLinks ?? '';
+  const setLinksText = (quickLinks: string) =>
+    setProduct((product) => ({ ...product, quickLinks }));
   const [draftingProjectId, setDraftingProjectId] = useState('');
   const draftController = useRef<AbortController>();
   const [draftProgress, setDraftProgress] = useState('');
