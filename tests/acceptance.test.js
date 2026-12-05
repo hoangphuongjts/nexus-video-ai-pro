@@ -71,6 +71,10 @@ test('1. FFmpeg real multi-clip render (9:16 & 16:9) preserves video length when
     { startSec: 2.1, endSec: 3.9, text: 'Cảnh 2 chốt đơn ngay' }
   ]);
   fs.writeFileSync(path.join(workDir, 'subs.srt'), srt, 'utf8');
+  fs.writeFileSync(path.join(workDir, 'identity.cube'), [
+    'LUT_3D_SIZE 2', '0 0 0', '1 0 0', '0 1 0', '1 1 0',
+    '0 0 1', '1 0 1', '0 1 1', '1 1 1'
+  ].join('\n') + '\n');
 
   const fontPath = path.join(ROOT, 'resources', 'fonts', 'BeVietnamPro-Bold.ttf');
   const hasFont = fs.existsSync(fontPath);
@@ -80,7 +84,7 @@ test('1. FFmpeg real multi-clip render (9:16 & 16:9) preserves video length when
     const { args, expectedDurationSec } = buildMergeFfmpegArgs({
       clips: [
         { workName: 'clip1.mp4', durationSec: 2, hasAudio: false, muteOnMerge: false },
-        { workName: 'clip2.mp4', durationSec: 2, hasAudio: true, muteOnMerge: true }
+        { workName: 'clip2.mp4', durationSec: 2, hasAudio: true, muteOnMerge: aspectRatio === '9:16' }
       ],
       aspectRatio,
       playbackSpeed: 1,
@@ -94,6 +98,10 @@ test('1. FFmpeg real multi-clip render (9:16 & 16:9) preserves video length when
       srtFileName: 'subs.srt',
       subStyle: 'TikTok',
       subColor: 'Vàng',
+      subSize: aspectRatio === '16:9' ? 'large' : undefined,
+      subPosition: aspectRatio === '16:9' ? 'top' : undefined,
+      originalAudioVolume: aspectRatio === '16:9' ? 0.25 : undefined,
+      lutFileName: aspectRatio === '16:9' ? 'identity.cube' : undefined,
       endCardText: 'Mua ngay hom nay!',
       fontPath: hasFont ? fontPath : undefined,
       outputWorkName: outName
@@ -102,6 +110,10 @@ test('1. FFmpeg real multi-clip render (9:16 & 16:9) preserves video length when
     if (aspectRatio === '16:9') {
       for (const asset of [voiceInputPath, bgmInputPath, logoInputPath]) assert.ok(args.includes(asset));
     }
+    const subtitleFilter = args.find((arg) => arg.includes('force_style='));
+    assert.match(subtitleFilter, aspectRatio === '16:9' ? /FontSize=23,.*Alignment=8/ : /FontSize=18,.*Alignment=2/);
+    if (aspectRatio === '16:9') assert.match(subtitleFilter, /\[1:a\].*?volume=0\.250/);
+    if (aspectRatio === '16:9') assert.match(subtitleFilter, /lut3d=file=identity\.cube/);
     const mappedArgs = args.map((a) => (a.startsWith('@work/') ? path.join(workDir, a.slice(6)) : a));
     const runRes = runFfmpeg(mappedArgs, workDir);
     assert.equal(runRes.code, 0, `FFmpeg failed for ${aspectRatio}: ${runRes.stderr.slice(-500)}`);
@@ -767,6 +779,12 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
       assert.equal(mod.getAccountsState().accounts[0].activeJobCount, 0);
       assert.equal(mod.getAccountsState().activeRunningCount, 1);
       assert.equal(mod.getAccountsState().queuedCount, 0);
+      const heldEvent = events.findLast(({ ch, p }) => ch === 'muse:jobStatus' && p.runId === held.runId);
+      assert.equal(heldEvent.p.awaitingReconcile, true);
+      const retryView = applyQuickJobStatusToProjects([{ id: held.projectId, quickJobs: [
+        { id: held.jobId, runId: held.runId, status: 'running' }, { id: other.jobId, runId: other.runId, status: 'running' }
+      ] }], heldEvent.p);
+      assert.deepEqual(retryView[0].quickJobs.filter((job) => job.awaitingReconcile).map((job) => job.id), [held.jobId]);
       assert.ok(events.some(({ ch, p }) => ch === 'muse:jobStatus' && p.runId === held.runId && p.stepText.startsWith('Chờ đối soát')));
 
       const late = mod.handleCapturedImage('lane-1', { base64: 'AA==', jobId: held.jobId, runId: held.runId });
@@ -777,6 +795,29 @@ test('11. MuseLaneModule 2-lane queue dispatches 2 running / 2 queued, advances 
       mod.cancelJob(other.jobId);
       mod.updateAccount('lane-1', { status: 'ready' });
     }
+
+    assert.equal(mod.setGlobalConcurrency(2).ok, true);
+    const retryInputs = ['lane-1', 'lane-2'].map((laneId) => ({
+      jobId: 'retry-' + laneId, preferredAccountId: laneId, projectId: 'proj-Q', kind: 'image', prompt: 'Retry image'
+    }));
+    await mod.enqueueBatch(retryInputs);
+    const priorRuns = retryInputs.map(({ preferredAccountId }) => mod.activeTaskByLane.get(preferredAccountId));
+    assert.equal(mod.cancelJob(priorRuns[0].jobId, priorRuns[0].runId).ok, false);
+    for (const laneId of ['lane-1', 'lane-2']) mod.holdWorkerTask(laneId, 'Muse offline');
+    assert.equal(mod.cancelJob(priorRuns[0].jobId, 'old-run').ok, false);
+    for (const { jobId, runId } of priorRuns) assert.equal(mod.cancelJob(jobId, runId).ok, true);
+    const retried = await mod.enqueueBatch(retryInputs.map((input) => ({ ...input, jobId: input.jobId + '-second' })));
+    assert.equal(retried.queuedCount, 2);
+    for (const [index, { preferredAccountId: laneId }] of retryInputs.entries()) {
+      const fresh = mod.activeTaskByLane.get(laneId);
+      const old = priorRuns[index];
+      assert.equal(fresh.jobId, old.jobId + '-second');
+      assert.notEqual(fresh.runId, old.runId);
+      mod.handleCapturedImage(laneId, { base64: 'AA==', jobId: old.jobId, runId: old.runId });
+      assert.equal(mod.activeTaskByLane.get(laneId)?.runId, fresh.runId);
+      mod.cancelJob(fresh.jobId);
+    }
+    assert.equal(mod.setGlobalConcurrency(1).ok, true);
 
     // Recheck evaluates the page and releases an exhausted account only after confirmation.
     const webContents = mod.lanes.get('lane-1').win.webContents;
@@ -1958,6 +1999,7 @@ test('15b. Ảnh không đối chiếu được vào khay "Ảnh chờ gán": tr
     assert.equal(typeof lateA.workName, 'string');
     assert.equal(trayEvents().length, 1);
     assert.equal(trayEvents()[0].p.workName, lateA.workName);
+    assert.equal(trayEvents()[0].p.projectId, 'proj-A');
     assert.match(trayEvents()[0].p.reason, /đến muộn/);
     assert.equal(mod.activeTaskByLane.get('lane-1').jobId, 'job-B');
     assert.equal(mod.unassignedImages.size, 1);
@@ -1969,13 +2011,17 @@ test('15b. Ảnh không đối chiếu được vào khay "Ảnh chờ gán": tr
     assert.equal(trayEvents().length, 1, 'Ảnh trùng không tạo thêm mục chờ');
     assert.equal(mod.unassignedImages.size, 1);
 
-    // 3. Gán tay ảnh chờ cho job B đang chạy -> về đúng cảnh B, khay trống, lane giải phóng
+    // 3. Ảnh có nguồn A không thể gán sang B. Ảnh chưa rõ nguồn vẫn có thể phục hồi thủ công.
     assert.equal(mod.assignUnassignedImage(lateA.workName, 'job-B', 'stale-B').ok, false);
-    const assigned = await mod.assignUnassignedImage(lateA.workName, 'job-B', 'run-B1');
+    assert.match(mod.assignUnassignedImage(lateA.workName, 'job-B', 'run-B1').error, /thuộc dự án khác/);
+    const unscoped = mod.handleCapturedImage('lane-1', { base64: 'BBBB', mimeType: 'image/png', width: 1080, height: 1920 });
+    assert.equal(trayEvents().at(-1).p.projectId, undefined);
+    const assigned = await mod.assignUnassignedImage(unscoped.workName, 'job-B', 'run-B1');
     assert.equal(assigned.ok, true);
     assert.equal(assigned.sceneId, 'scene-B1');
     assert.equal(imgEvents().length, 1);
     assert.equal(imgEvents()[0].p.sceneId, 'scene-B1');
+    assert.equal(mod.discardUnassignedImage(lateA.workName).ok, true);
     assert.equal(mod.unassignedImages.size, 0);
     assert.equal(mod.activeTaskByLane.has('lane-1'), false);
 
@@ -2116,7 +2162,7 @@ test('16. CloneIdea queueCloneProducts: Tạo 2 video hiện 2 job riêng, lane 
   const { outFile: sceneOut, tmpDir: sceneTmp } = compileTsToTemp('src/renderer/modules/workflow/museSceneJobs.ts', 'museSceneJobsTest');
   const { outFile: mlFile, tmpDir: mlTmp } = compileTsToTemp('src/main/modules/automation/MuseLaneModule.ts', 'MuseCloneQueue');
   try {
-    const { queueCloneProducts, canQueueCloneProduct } = require(cloneOut);
+    const { queueCloneProducts, canQueueCloneProduct, getCloneVideoCount } = require(cloneOut);
     const { queueMuseScenes } = require(sceneOut);
 
     // --- Cầu nối CloneIdea ---
@@ -2170,6 +2216,29 @@ test('16. CloneIdea queueCloneProducts: Tạo 2 video hiện 2 job riêng, lane 
     const update2 = (_id, fn) => { project2 = fn(project2); };
     await assert.rejects(() => queueCloneProducts(apiFail, project2, project2.cloneProducts, update2));
     assert.equal(project2.quickJobs[0].status, 'failed');
+
+    let matrix = {
+      ...project, id: 'matrix', quickJobs: [],
+      cloneBackgrounds: [
+        { id: 'desk', description: 'Bàn làm việc', mediaId: 'matrix/desk.png' },
+        { id: 'garden', description: 'Vườn' }
+      ]
+    };
+    const updateMatrix = (_id, fn) => { matrix = fn(matrix); };
+    const matrixStart = captured.length;
+    assert.equal(getCloneVideoCount(matrix, matrix.cloneProducts), 4);
+    assert.equal(await queueCloneProducts(api, matrix, matrix.cloneProducts, updateMatrix), 4);
+    const firstBatch = captured.slice(matrixStart);
+    assert.equal(new Set(firstBatch.map(({ slotId }) => slotId)).size, 4);
+    assert.deepEqual(firstBatch.map(({ backgroundRef }) => backgroundRef?.mediaId),
+      ['matrix/desk.png', undefined, 'matrix/desk.png', undefined]);
+    assert.match(firstBatch[1].prompt, /Vườn/);
+    assert.equal(await queueCloneProducts(api, matrix, matrix.cloneProducts, updateMatrix), 0);
+    const failedPair = { ...matrix.quickJobs[0], status: 'failed' };
+    matrix = { ...matrix, cloneBackgrounds: [], quickJobs: [failedPair, ...matrix.quickJobs.slice(1)] };
+    assert.equal(await queueCloneProducts(api, matrix, matrix.cloneProducts, updateMatrix, failedPair), 1);
+    assert.equal(captured.at(-1).jobId, failedPair.id);
+    assert.equal(captured.at(-1).backgroundRef.mediaId, 'matrix/desk.png');
 
     // Clip dùng ảnh đã duyệt: prompt nhắc Muse dùng ảnh đính kèm; job ảnh không có dòng này
     const scenes = [{ id: 'sc-1', index: 1, visualPrompt: 'Cận cảnh áo khoác', imageApproved: true, imageUrl: 'nexus-media://media/m1.png', imageMediaId: 'm1', characterIds: [], hasProduct: false }];
@@ -3315,6 +3384,38 @@ test('29. Tự động tạo Studio: chờ duyệt, nối bước theo từng d�
     scene.imageMediaId = 'a-media';
     assert.equal(nextStudioAutoStep(projectA, run).type, 'approve');
     assert.match(studioAutoStatus(projectA, run), /Chờ duyệt/);
+    const sixScenes = Array.from({ length: 6 }, (_, i) => ({ id: 'quick-' + i, index: i + 1, imageApproved: false }));
+    const quick = { scenes: [...sixScenes, scene], quickJobs: [] };
+    const quickRun = { ...run, sceneIds: sixScenes.map(({ id }) => id), autoApproveImages: true };
+    assert.deepEqual(nextStudioAutoStep(quick, quickRun), { type: 'queue', kind: 'image', scenes: sixScenes });
+    sixScenes.forEach((item) => { item.imageMediaId = item.id + '.png'; });
+    assert.deepEqual(nextStudioAutoStep(quick, quickRun), { type: 'approve-images', scenes: sixScenes });
+    sixScenes.forEach((item) => { item.imageApproved = true; });
+    assert.deepEqual(nextStudioAutoStep(quick, quickRun), { type: 'queue', kind: 'video', scenes: sixScenes });
+
+    const first = sixScenes.map((item) => ({ ...item, quickProductId: 'A', quickProductTitle: 'Sản phẩm A', quickVariantIndex: 1 }));
+    const second = sixScenes.map((item, index) => ({
+      id: 'second-' + index, index: index + 7, imageApproved: false,
+      quickProductId: 'B', quickProductTitle: 'Sản phẩm B', quickVariantIndex: 1
+    }));
+    const groupedProject = { scenes: [...first, ...second, scene], quickJobs: [] };
+    const groupedRun = { ...quickRun, sceneIds: [...first, ...second].map(({ id }) => id) };
+    assert.deepEqual(nextStudioAutoStep(groupedProject, groupedRun), { type: 'queue', kind: 'video', scenes: first });
+    groupedProject.quickJobs.push({ id: 'failed-a', kind: 'video', sceneId: first[0].id, status: 'failed' });
+    assert.deepEqual(nextStudioAutoStep(groupedProject, groupedRun), { type: 'queue', kind: 'image', scenes: second });
+    second.forEach((item) => { item.imageMediaId = item.id + '.png'; });
+    assert.deepEqual(nextStudioAutoStep(groupedProject, groupedRun), { type: 'approve-images', scenes: second });
+    second.forEach((item) => { item.imageApproved = true; });
+    assert.deepEqual(nextStudioAutoStep(groupedProject, groupedRun), { type: 'queue', kind: 'video', scenes: second });
+    second.forEach((item) => { item.videoMediaId = item.id + '.mp4'; });
+    assert.equal(nextStudioAutoStep(groupedProject, groupedRun).type, 'pause');
+    first.forEach((item) => { item.videoMediaId = item.id + '.mp4'; });
+    assert.equal(nextStudioAutoStep(groupedProject, groupedRun).type, 'ready');
+    const partialBatch = { ...groupedProject, scenes: groupedProject.scenes.filter(({ id }) => id !== second[0].id) };
+    const partialStep = nextStudioAutoStep(partialBatch, groupedRun);
+    assert.equal(partialStep.type, 'pause');
+    assert.match(partialStep.reason, /thiếu cảnh/);
+    assert.equal(nextStudioAutoStep(groupedProject, groupedRun).type, 'ready');
     scene.imageApproved = true;
     assert.deepEqual(nextStudioAutoStep(projectA, run), { type: 'queue', kind: 'video', scenes: [scene] });
     const clip = { id: 'a-video', sceneId: 'a', kind: 'video', status: 'interrupted' };
@@ -3338,10 +3439,84 @@ test('29. Tự động tạo Studio: chờ duyệt, nối bước theo từng d�
   }
 });
 
+test('Adapter VieNeu chọn hợp đồng cục bộ theo địa chỉ API và giữ hợp đồng cũ', async () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/main/modules/tts/providers/HttpTtsProviders.ts', 'httpTtsV3');
+  const originalFetch = global.fetch;
+  try {
+    const { VieNeuProvider } = require(outFile);
+    const calls = [];
+    global.fetch = async (_url, options) => {
+      calls.push(JSON.parse(options.body));
+      return new Response(Buffer.from('fixture'), { headers: { 'Content-Type': 'audio/wav' } });
+    };
+    const provider = new VieNeuProvider();
+    const request = { text: 'Xin chào', voiceId: 'Mai Anh', speed: 1, fileName: 'vie' };
+    assert.equal((await provider.synthesize(request, tmpDir)).ok, true);
+    assert.equal((await provider.synthesize({ ...request, endpoint: 'http://127.0.0.1:8000/v1/audio/speech' }, tmpDir)).ok, true);
+    assert.equal(calls[0].text, request.text);
+    assert.equal(calls[0].voice_id, request.voiceId);
+    assert.deepEqual(calls[1], { model: 'vieneu-v3-turbo', input: request.text, voice: request.voiceId, speed: 1, response_format: 'wav' });
+  } finally {
+    global.fetch = originalFetch;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Kiểm tra trước xuất giữ nguồn tiếng dự án cũ và phân biệt lỗi chặn với tệp phụ', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/videoExportChecks.ts', 'videoExportChecks');
+  try {
+    const { getVideoExportChecks, canUseAutomaticVoice } = require(outFile);
+    const clips = [{ label: 'Cảnh 1', dialogue: 'Xin chào' }, { label: 'Cảnh 2' }];
+    assert.equal(getVideoExportChecks({}, clips, 0, true, true).source, 'tts');
+    assert.equal(getVideoExportChecks({}, clips, 0, false, true).source, 'clip');
+    assert.equal(getVideoExportChecks({ manualVoiceMediaId: 'voice.wav' }, clips, 0, true, true).source, 'file');
+    assert.equal(getVideoExportChecks({ voiceSource: 'file' }, clips, 0, false, true).errors.length, 1);
+    assert.equal(getVideoExportChecks({ voiceSource: 'tts' }, [clips[1]], 0, true, true).errors.length, 1);
+    assert.equal(getVideoExportChecks({}, clips, 1, false, true).errors.length, 1);
+    assert.equal(getVideoExportChecks({}, clips, 1, false, false).errors.length, 0);
+    assert.equal(getVideoExportChecks({}, clips, 0, false, true).warnings.length, 2);
+    assert.equal(canUseAutomaticVoice('cit', 'http://127.0.0.1:8001/api/tts/generate'), true);
+    assert.equal(canUseAutomaticVoice('vieneu', 'http://localhost:8000/v1/audio/speech'), true);
+    assert.equal(canUseAutomaticVoice('elevenlabs', 'http://localhost:8000/tts'), false);
+    assert.equal(canUseAutomaticVoice('cit', 'https://remote.example/tts'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Mẫu kịch bản truyền nhịp riêng và vẫn bao phủ cảnh kết trong video ngắn', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/scriptTemplates.ts', 'scriptTemplates');
+  try {
+    const { SCRIPT_TEMPLATES, scriptTemplateInstruction, scriptTemplateScene } = require(outFile);
+    assert.equal(SCRIPT_TEMPLATES.length, 10);
+    assert.equal(new Set(SCRIPT_TEMPLATES.map(scriptTemplateInstruction)).size, 10);
+    assert.match(scriptTemplateScene('Review sản phẩm (có TVC)', 1, 2), /quảng cáo riêng/);
+    assert.match(scriptTemplateScene('Nấu ăn (công thức)', 0, 1), /sơ chế.*Bày món/);
+    assert.match(scriptTemplateScene('Drama gia đình', 2, 3), /Giải quyết mâu thuẫn/);
+    assert.equal(scriptTemplateInstruction('Mẫu cũ chưa có quy tắc'), '');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Video mẫu: nhịp tham chiếu bỏ mốc lỗi và giữ thứ tự thời gian', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/cloneSampleRhythm.ts', 'cloneSampleRhythm');
+  try {
+    const { getCloneSampleBounds } = require(outFile);
+    assert.deepEqual(getCloneSampleBounds({ cutsSec: [8, 3, 3, 0, 12, -1, NaN], scannedSec: 12 }), [0, 3, 8, 12]);
+    assert.deepEqual(getCloneSampleBounds({ cutsSec: [], scannedSec: NaN }), []);
+    assert.deepEqual(getCloneSampleBounds(undefined, 7), [0, 7]);
+    const cutsSec = Array.from({ length: 24 }, (_, index) => 24 - index);
+    assert.deepEqual(getCloneSampleBounds({ cutsSec, scannedSec: 25 }), [0, ...cutsSec.slice(5).reverse(), 25]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('30. Ghép phim chỉ lấy clip đúng cảnh và clip bổ sung đã chọn', () => {
   const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/mergeClipSelection.ts', 'mergeClipSelection');
   try {
-    const { getMergeClipSelection, getQuickMergeVariants } = require(outFile);
+    const { getMergeClipSelection, getQuickMergeVariants, getQuickRunExportVariants } = require(outFile);
     const firstScene = { id: 'a', index: 2, videoWorkName: 'current.mp4', dialogue: 'Lời thoại', muteOnMerge: true };
     const scenes = [firstScene, { id: 'b', index: 1, videoWorkName: 'next.mp4' }, { id: 'c', index: 3 }];
     const captured = [
@@ -3392,6 +3567,9 @@ test('30. Ghép phim chỉ lấy clip đúng cảnh và clip bổ sung đã ch�
     const secondVariant = getMergeClipSelection(variants, captured, groups[1].sceneIds);
     assert.deepEqual(secondVariant.clips.map((clip) => [clip.workName, clip.dialogue]), [['next.mp4', 'Thoại B']]);
     assert.deepEqual(secondVariant.missingScenes.map((scene) => scene.id), ['c']);
+    assert.deepEqual(getQuickRunExportVariants(variants, ['a', 'd']).map(({ sceneIds }) => sceneIds), [['a'], ['d']]);
+    assert.deepEqual(getQuickRunExportVariants(variants, ['a', 'deleted']), []);
+    assert.deepEqual(getQuickRunExportVariants([...variants, { ...scenes[0], id: 'ungrouped' }], ['a', 'ungrouped']), []);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -4504,7 +4682,7 @@ test('41. Lập kịch bản trong tab qua đường việc chữ đã nối —
       assert.equal((await independent).ok, true);
       assert.equal((await hub.generateScript({ ...props, requestId: 'req-retry' })).ok, true);
       assert.deepEqual(events.filter((event) => event.payload.channel === 'ai:action')
-        .map((event) => event.payload.payload.requestId), ['req-independent', 'req-retry']);
+        .map((event) => event.payload.payload.requestId), [], 'Làm nhanh nhận kịch bản trực tiếp và không tạo đề xuất trùng trong Studio');
     }
 
     // Muse im lặng hết thời gian chờ thì chuyển sang OpenAI ở chế độ Tự động.
@@ -5075,7 +5253,7 @@ test('Muse video preload sends one prompt and captures a delayed image with its 
   class TextArea {
     isConnected = true;
     value = '';
-    closest() { return form; }
+    closest(selector) { return selector === 'form' ? form : null; }
     getClientRects() { return [{}]; }
     dispatchEvent() {}
   }
@@ -5107,10 +5285,11 @@ test('Muse video preload sends one prompt and captures a delayed image with its 
     vm.runInNewContext(fs.readFileSync(outFile, 'utf8'), {
       require: (name) => name === 'electron' ? { ipcRenderer } : require(name),
       window: { addEventListener: (name, fn) => { init[name] = fn; } },
-      document: { body, querySelector: () => input, querySelectorAll: (selector) => selector === 'img' ? images : [] },
+      document: { body, querySelector: () => input, querySelectorAll: (selector) => selector === 'img' ? images
+        : selector.startsWith('textarea') ? [{ getClientRects: () => [] }, input] : [] },
       Date: { now: () => now },
       location: { hostname: 'muse.ai' },
-      HTMLTextAreaElement: TextArea, Event, InputEvent: Event,
+      HTMLTextAreaElement: TextArea, HTMLInputElement: class {}, Event, InputEvent: Event,
       setTimeout: (fn, ms) => { now += ms; queueMicrotask(fn); },
       MutationObserver: class { constructor(fn) { scan = fn; } observe() {} },
       crypto: { randomUUID: () => String(++markerNumber).padStart(32, '0') },
@@ -5118,6 +5297,9 @@ test('Muse video preload sends one prompt and captures a delayed image with its 
       btoa: (text) => Buffer.from(text, 'binary').toString('base64')
     });
     init.DOMContentLoaded();
+    addImage('Existing Muse history', 'https://example.test/history.png');
+    await settle();
+    assert.equal(events.some(({ channel }) => channel === 'muse:capturedImage'), false);
     command('job-a', 'run-a');
     await settle();
     command('job-a', 'run-a');
@@ -5141,6 +5323,14 @@ test('Muse video preload sends one prompt and captures a delayed image with its 
     await settle();
     assert.equal(input.value, 'Prompt người dùng đang viết');
     assert.equal(events.at(-1).payload.type, 'manual_required');
+    input.value = '';
+    input.tagName = 'INPUT';
+    allowClaim = true;
+    command('job-e', 'run-e');
+    await settle();
+    assert.equal(clicked, 3);
+    assert.match(messageHistory.at(-1), /chạy\. Mã theo dõi nội bộ: nexus-/);
+    assert.equal(events.at(-1).payload.type, 'prompt_submitted');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -5159,7 +5349,14 @@ test('Muse submission claim is scoped to its lane and can only be granted once',
     muse.lanes.set('lane-1', { win: { isDestroyed: () => false, webContents: { id: 1 } } });
     muse.lanes.set('lane-2', { win: { isDestroyed: () => false, webContents: { id: 2 } } });
     let claim;
-    muse.registerIpc({ handle: (channel, fn) => { if (channel === 'muse:claimSubmission') claim = fn; }, on() {} });
+    let report;
+    const statuses = [];
+    muse.emitToRenderer = (_channel, payload) => statuses.push(payload);
+    muse._dispatchAvailableLanes = async () => {};
+    muse.registerIpc({
+      handle: (channel, fn) => { if (channel === 'muse:claimSubmission') claim = fn; },
+      on: (channel, fn) => { if (channel === 'muse:webviewEvent') report = fn; }
+    });
     const task = { jobId: 'job', runId: 'run', projectId: 'A', autoSubmitAllowed: true };
     muse.activeTaskByLane.set('lane-1', task);
     muse.activeRunIdByJobId.set('job', 'run');
@@ -5171,8 +5368,18 @@ test('Muse submission claim is scoped to its lane and can only be granted once',
     task.autoSubmitAllowed = true;
     assert.equal(call(1), true);
     assert.equal(call(1), false);
-    muse.activeTaskByLane.delete('lane-1');
+    report({ sender: { id: 1 } }, { jobId: 'job', runId: 'run', type: 'submit_unconfirmed' });
+    assert.equal(statuses.at(-1).status, 'interrupted');
+    assert.equal(muse.interruptedRuns.get('run'), task);
+    assert.equal(muse.activeTaskByLane.has('lane-1'), false);
     assert.equal(call(1), false);
+    const unsent = { ...task, runId: 'unsent', submitRequested: false, kind: 'image' };
+    muse.activeTaskByLane.set('lane-1', unsent);
+    muse.runsByRunId.set('unsent', unsent);
+    report({ sender: { id: 1 } }, { jobId: 'job', runId: 'unsent', type: 'manual_required' });
+    assert.equal(statuses.at(-1).status, 'failed');
+    assert.equal(statuses.at(-1).progress, 0);
+    assert.equal(muse.activeTaskByLane.has('lane-1'), false);
   } finally {
     Module._load = originalLoad;
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -5392,6 +5599,12 @@ test('Chat Telex turns raw keystrokes into Vietnamese and preserves text after t
     assert.equal(type('Tieengs Vieetj'), 'Tiếng Việt');
     assert.equal(type('nguwowif'), 'người');
     assert.equal(type('Ddaaj'), 'Đậ');
+    assert.equal(type('chuaw'), 'chưa');
+    assert.equal(type('sawxn sanfg chuaw'), 'sẵn sàng chưa');
+    assert.equal(type('qua'), 'qua');
+    assert.equal(type('quawngj'), 'quặng');
+    assert.equal(type('duowngf'), 'dường');
+    assert.equal(type('Tieengsz'), 'Tieng');
     assert.deepEqual(applyTelexKey('batw | tiếp tục'.replace('batw', 'băt'), 3, 's'), { value: 'bắt | tiếp tục', caret: 3 });
     assert.equal(type('ass'), 'as');
   } finally {
@@ -5407,7 +5620,17 @@ test('Muse chat checks submission before reporting sent and accepts a short real
   const timers = new Map();
   let nextId = 0;
   let sent = false;
-  const messages = ['Muse'];
+  const messages = ['Muse', 'Được.'];
+  let sidebar = '';
+  let streaming = false;
+  const stop = { title: 'Stop generating', getAttribute: () => null, getClientRects: () => streaming ? [{}] : [] };
+  const unrelated = { title: 'Hủy', getAttribute: () => null, getClientRects: () => [{}] };
+  let hideLongPrompt = false;
+  const assistantNodes = [{ innerText: 'Phản hồi cũ' }];
+  const log = {
+    get innerText() { return messages.join('\n'); },
+    querySelectorAll: (selector) => selector === 'button' ? [stop] : assistantNodes
+  };
   class TextArea {
     value = '';
     getClientRects() { return [{}]; }
@@ -5418,10 +5641,11 @@ test('Muse chat checks submission before reporting sent and accepts a short real
   const textarea = new TextArea();
   const form = { querySelectorAll: () => [button] };
   const button = {
-    textContent: 'Gửi', title: '', form, getAttribute: () => null, getClientRects: () => [{}],
+    textContent: '', title: '', form, getAttribute: () => null, getClientRects: () => [{}],
+    querySelector: (selector) => selector.includes('svg.lucide-arrow-up') ? {} : null,
     click() {
       if (!sent) return;
-      messages.push(textarea.value);
+      if (!hideLongPrompt) messages.push(textarea.value.replace(/\s+/g, ' '));
       textarea.value = '';
     }
   };
@@ -5432,8 +5656,12 @@ test('Muse chat checks submission before reporting sent and accepts a short real
         send: (_channel, payload) => events.push(payload)
       } }),
       document: {
-        body: { get innerText() { return messages.join('\n'); } },
-        querySelectorAll: (selector) => selector.startsWith('textarea') ? [textarea] : []
+        body: { get innerText() { return sidebar + log.innerText; } },
+        querySelectorAll(selector) {
+          if (selector.startsWith('textarea')) return [textarea];
+          if (selector.startsWith('#hatch-chat-scroll')) return [log];
+          return selector === 'button' ? [unrelated] : [];
+        }
       },
       HTMLTextAreaElement: TextArea, Event: class {},
       setTimeout: (callback) => callback(),
@@ -5441,16 +5669,23 @@ test('Muse chat checks submission before reporting sent and accepts a short real
       clearInterval: (id) => timers.delete(id)
     });
     const ask = (id, prompt) => calls.get('muse-agent:command')(null, { requestId: id, prompt });
-    ask('one', 'Bắt đầu');
+    ask('one', 'Bắt đầu (lượt mới)?\n\nHãy trả lời ngắn.');
     await new Promise(setImmediate);
     assert.equal(events.at(-1).type, 'manual_required');
-    assert.equal(textarea.value, 'Bắt đầu');
+    assert.equal(textarea.value, 'Bắt đầu (lượt mới)?\n\nHãy trả lời ngắn.');
     const watch = timers.get(nextId);
     for (let i = 0; i < 5; i++) watch();
     assert.equal(events.some(({ type }) => type === 'reply'), false);
     sent = true;
     button.click();
+    sidebar = 'Đã đổi danh sách hội thoại';
+    for (let i = 0; i < 5; i++) watch();
+    assert.equal(events.at(-1).type, 'prompt_sent');
+    streaming = true;
     messages.push('Được.');
+    for (let i = 0; i < 5; i++) watch();
+    assert.equal(events.at(-1).type, 'prompt_sent');
+    streaming = false;
     for (let i = 0; i < 5; i++) watch();
     assert.equal(events.at(-1).type, 'reply');
     assert.equal(events.at(-1).requestId, 'one');
@@ -5459,6 +5694,19 @@ test('Muse chat checks submission before reporting sent and accepts a short real
     await new Promise(setImmediate);
     assert.equal(events.at(-1).type, 'prompt_sent');
     assert.equal(events.at(-1).requestId, 'two');
+
+    hideLongPrompt = true;
+    ask('three', 'Câu hỏi dài bị thu gọn trên giao diện Muse.');
+    await new Promise(setImmediate);
+    assert.equal(events.at(-1).type, 'prompt_sent');
+    const collapsedWatch = timers.get(nextId);
+    for (let i = 0; i < 6; i++) collapsedWatch();
+    assert.equal(events.at(-1).type, 'prompt_sent');
+    assistantNodes.push({ innerText: 'Phản hồi mới.' });
+    for (let i = 0; i < 5; i++) collapsedWatch();
+    assert.equal(events.at(-1).type, 'reply');
+    assert.equal(events.at(-1).requestId, 'three');
+    assert.equal(events.at(-1).text, 'Phản hồi mới.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -5512,7 +5760,7 @@ test('Dismissing an unassigned clip removes its saved entry without touching med
 test('Quick script honors a custom count above 20 by requesting exact sequential parts', async () => {
   const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/quickScriptScenes.ts', 'quickScriptScenes');
   try {
-    const { generateQuickScriptScenes, parseQuickSceneCount } = require(outFile);
+    const { generateQuickScriptScenes, parseQuickSceneCount, prepareQuickVideoScenes } = require(outFile);
     for (const invalid of ['', '0', '2.5', '-3', '1e4', '9007199254740992']) assert.equal(parseQuickSceneCount(invalid), undefined);
     const desired = parseQuickSceneCount('25');
     assert.equal(desired, 25);
@@ -5538,6 +5786,24 @@ test('Quick script honors a custom count above 20 by requesting exact sequential
     await assert.rejects(generateQuickScriptScenes({
       ...options, generate: async () => answer(20, 'Thiếu'),
     }), /cảnh 21–25.*cần đúng 5 cảnh/);
+    const controller = new AbortController();
+    const local = {
+      template: 'Review sản phẩm', cameraMode: 'POV', visualStyle: 'Vlog thực tế',
+      mood: 'Tự nhiên', language: 'Tiếng Việt', variant: 1
+    };
+    const unavailable = { ...options, count: 6, hasDialogue: true, generate: async () => ({ ok: false, error: 'Muse unavailable' }) };
+    const fallbacks = [];
+    const fallbackScenes = await prepareQuickVideoScenes(unavailable, local, controller.signal, (error) => fallbacks.push(error));
+    assert.equal(fallbacks.length, 1);
+    assert.equal(fallbackScenes.length, 6);
+    assert.ok(fallbackScenes.every((scene) => scene.hasProduct && scene.dialogue && !scene.imageApproved));
+    assert.match(fallbackScenes[0].visualPrompt, /không lộ người dẫn/);
+    assert.notEqual(fallbackScenes[0].dialogue, fallbackScenes[5].dialogue);
+    const silentScenes = await prepareQuickVideoScenes({ ...unavailable, hasDialogue: false }, local, controller.signal, () => {});
+    assert.ok(silentScenes.every((scene) => !scene.dialogue));
+    await assert.rejects(prepareQuickVideoScenes({
+      ...unavailable, generate: async () => { controller.abort(); return { ok: false }; }
+    }, local, controller.signal, () => assert.fail('Không tạo cảnh sau khi người dùng dừng')), { name: 'AbortError' });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -5683,7 +5949,8 @@ test('Shop scraper keeps photos and descriptions tied to the requested product',
     shop.waitForProductReady = async () => {};
     shop.loadWithTimeout = async () => {};
     const first = await shop.readProduct(productUrl);
-    assert.deepEqual(first.product.images, [front]);
+    assert.deepEqual(first.product.images, [front, back]);
+    assert.deepEqual(first.product.selectedImages, [front, back]);
     assert.equal(first.product.description, ownDescription);
     assert.equal(first.product.priceValue, 159000);
     records = [otherRecord];

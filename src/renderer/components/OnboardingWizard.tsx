@@ -278,6 +278,65 @@ function StepVoice({
   checking: boolean;
   onRecheck: () => void;
 }) {
+  const api = (window as any).api;
+  const [elMasked, setElMasked] = React.useState('');
+  const [elKeyInput, setElKeyInput] = React.useState('');
+  const [elSaving, setElSaving] = React.useState(false);
+  const [elNotice, setElNotice] = React.useState<{ ok: boolean; text: string } | null>(null);
+
+  const refreshElKey = React.useCallback(async () => {
+    try {
+      const masked = await api?.secret?.getMasked?.('tts.elevenlabs.apiKey');
+      setElMasked(typeof masked === 'string' ? masked : '');
+    } catch {
+      setElMasked('');
+    }
+  }, [api]);
+
+  React.useEffect(() => {
+    void refreshElKey();
+  }, [refreshElKey]);
+
+  const handleSaveElKey = async () => {
+    const trimmed = elKeyInput.trim();
+    if (!trimmed) {
+      setElNotice({ ok: false, text: 'Vui lòng dán ElevenLabs API key trước khi lưu.' });
+      return;
+    }
+    setElSaving(true);
+    setElNotice(null);
+    try {
+      const res = await api?.secret?.set?.('tts.elevenlabs.apiKey', trimmed);
+      if (res?.ok) {
+        setElKeyInput('');
+        await refreshElKey();
+        setElNotice({ ok: true, text: 'Đã lưu ElevenLabs API key an toàn.' });
+      } else {
+        setElNotice({ ok: false, text: res?.error || 'Không lưu được ElevenLabs API key.' });
+      }
+    } catch (err: any) {
+      setElNotice({ ok: false, text: err?.message || 'Lỗi lưu ElevenLabs API key.' });
+    } finally {
+      setElSaving(false);
+    }
+  };
+
+  const handleClearElKey = async () => {
+    setElSaving(true);
+    setElNotice(null);
+    try {
+      const res = await api?.secret?.set?.('tts.elevenlabs.apiKey', '');
+      if (res?.ok) {
+        await refreshElKey();
+        setElNotice({ ok: true, text: 'Đã xóa ElevenLabs API key.' });
+      } else {
+        setElNotice({ ok: false, text: res?.error || 'Không xóa được ElevenLabs API key.' });
+      }
+    } finally {
+      setElSaving(false);
+    }
+  };
+
   return (
     <div style={{ fontSize: 13, lineHeight: 1.6 }}>
       <p style={{ color: 'var(--muted)' }}>
@@ -294,13 +353,71 @@ function StepVoice({
             </div>
             <div style={{ fontSize: 12, color: 'var(--muted)' }}>{s.detail}</div>
           </div>
-          <span className={`badge ${s.running ? 'badge-green' : 'badge-red'}`}>
-            {s.running ? 'Đang chạy' : 'Chưa mở'}
-          </span>
+          <div className="row" style={{ gap: 6 }}>
+            {s.id === 'cit' && !s.running && (
+              <button
+                type="button"
+                className="btn"
+                style={{ fontSize: 11.5, padding: '2px 8px' }}
+                onClick={() => {
+                  void api?.voiceServers?.ensureCit?.().then(() => {
+                    setTimeout(() => onRecheck(), 2500);
+                  });
+                }}
+              >
+                Tự mở CIT
+              </button>
+            )}
+            <span className={`badge ${s.running ? 'badge-green' : 'badge-red'}`}>
+              {s.running ? 'Đang chạy' : 'Chưa mở'}
+            </span>
+          </div>
         </div>
       ))}
+      <div style={{ padding: '10px 0', borderBottom: '1px solid var(--border)' }}>
+        <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ flex: 1 }}>
+            <div>
+              <strong>ElevenLabs (dịch vụ cloud)</strong>{' '}
+              <span style={{ color: 'var(--muted)', fontSize: 12 }}>https://api.elevenlabs.io</span>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+              {elMasked
+                ? `Đã lưu API key (${elMasked}) — chạy qua Internet, không cần mở cổng máy.`
+                : 'Chưa có API key — dán khóa ElevenLabs bên dưới nếu muốn dùng giọng ElevenLabs.'}
+            </div>
+          </div>
+          <span className={`badge ${elMasked ? 'badge-green' : 'badge-red'}`}>
+            {elMasked ? 'Đã có key' : 'Chưa có key'}
+          </span>
+        </div>
+        <div className="row" style={{ gap: 6, marginTop: 8 }}>
+          <input
+            type="password"
+            className="input"
+            style={{ flex: 1, fontSize: 12 }}
+            value={elKeyInput}
+            onChange={(e) => setElKeyInput(e.target.value)}
+            placeholder={elMasked ? `Đã lưu (${elMasked}) — nhập key mới để thay` : 'Dán ElevenLabs API key (sk_...)'}
+            disabled={elSaving}
+          />
+          <button className="btn" disabled={elSaving} onClick={() => void handleSaveElKey()}>
+            {elSaving ? 'Đang lưu…' : 'Lưu key'}
+          </button>
+          {elMasked ? (
+            <button className="btn" disabled={elSaving} onClick={() => void handleClearElKey()}>
+              Xóa
+            </button>
+          ) : null}
+        </div>
+        {elNotice ? (
+          <div style={{ fontSize: 12, marginTop: 4, color: elNotice.ok ? '#4ade80' : '#f87171' }}>
+            {elNotice.text}
+          </div>
+        ) : null}
+      </div>
       <div style={{ marginTop: 12 }}>
-        <button className="btn" disabled={checking} onClick={onRecheck}>
+        <button className="btn" disabled={checking} onClick={() => { void refreshElKey(); onRecheck(); }}>
           {checking ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
         </button>
       </div>

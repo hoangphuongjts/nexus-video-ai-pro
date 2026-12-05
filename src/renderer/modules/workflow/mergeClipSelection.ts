@@ -31,6 +31,14 @@ export function getQuickMergeVariants(scenes: ProjectSceneLike[]) {
   return [...groups.values()];
 }
 
+export function getQuickRunExportVariants(scenes: ProjectSceneLike[], sceneIds: string[]) {
+  const ids = new Set(sceneIds);
+  const scopedScenes = scenes.filter(({ id }) => ids.has(id));
+  if (!ids.size || scopedScenes.length !== ids.size) return [];
+  const variants = getQuickMergeVariants(scopedScenes);
+  return variants.reduce((count, variant) => count + variant.sceneIds.length, 0) === ids.size ? variants : [];
+}
+
 export function getMergeClipSelection(
   scenes: ProjectSceneLike[],
   capturedClips: CapturedProjectClip[],

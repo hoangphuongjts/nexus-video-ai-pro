@@ -64,7 +64,7 @@ export function generateCharacterFromIdea(ideaRaw: string, indexOffset = 1): Cha
   };
 }
 
-export default function CharacterLibraryModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function CharacterLibraryModal({ open, onClose, onUseCharacter }: { open: boolean; onClose: () => void; onUseCharacter?: (character: CharacterRef) => void }) {
   const {
     characters,
     setCharacters,
@@ -231,7 +231,8 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
     if (!draftChar) return;
     setCharacters([draftChar, ...characters]);
     setEditingId(draftChar.id);
-    addCharacterToCast(draftChar.id);
+    if (onUseCharacter) onUseCharacter(draftChar);
+    else addCharacterToCast(draftChar.id);
     setDraftChar(null);
     setIdeaInput('');
     addLog(`Đã lưu hồ sơ nhân vật "${draftChar.name}" (Seed ${draftChar.seed}) — chưa tạo ảnh chân dung.`);
@@ -557,7 +558,7 @@ export default function CharacterLibraryModal({ open, onClose }: { open: boolean
                     Gỡ khỏi dàn ({activeProject.name})
                   </button>
                 ) : (
-                  <button className="btn btn-ruby" onClick={() => addCharacterToCast(shown.id)}>
+                  <button className="btn btn-ruby" onClick={() => onUseCharacter ? onUseCharacter(characters.find((item) => item.id === shown.id) ?? shown) : addCharacterToCast(shown.id)}>
                     Dùng trong dự án ({activeProject.name})
                   </button>
                 )}

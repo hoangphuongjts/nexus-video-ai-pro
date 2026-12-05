@@ -335,6 +335,9 @@ export default function ProxySettingsTab() {
               value={vieneuEndpoint}
               onChange={(e) => setVieneuEndpoint(e.target.value)}
             />
+            <button type="button" className="btn" onClick={() => setVieneuEndpoint('http://127.0.0.1:8000/v1/audio/speech')}>
+              Điền địa chỉ server VieNeu V3 cục bộ
+            </button>
           </div>
         </div>
 

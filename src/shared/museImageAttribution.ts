@@ -35,6 +35,7 @@ export interface PromptRunRecord {
 export interface TextNodeLike {
   textContent: string | null;
   parentElement: TextNodeLike | null;
+  previousElementSibling?: TextNodeLike | null;
   tagName?: string;
   querySelector?: (selector: string) => unknown;
 }
@@ -86,13 +87,16 @@ export function matchRunForImage(
     .map((run) => ({ run, print: run.correlationTag ? normalizePromptText(run.correlationTag) : promptFingerprint(run.prompt) }))
     .filter(({ run, print }) => print.length >= (run.correlationTag ? 32 : 40));
   if (prints.length === 0) return null;
+  const hasComposer = (node: TextNodeLike) =>
+    typeof node.querySelector === 'function' && Boolean(node.querySelector('form, [contenteditable="true"], textarea'));
+
   let el: TextNodeLike | null = img;
   for (let depth = 0; depth < maxDepth && el; depth++) {
     const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
     if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN') break;
     // Không leo qua phần tử cha chung bao bọc ô soạn / biểu mẫu (nơi chứa cả
     // prompt chưa gửi lẫn ảnh giao diện).
-    if (depth > 0 && typeof el.querySelector === 'function' && el.querySelector('form, [contenteditable="true"], textarea')) {
+    if (depth > 0 && hasComposer(el)) {
       break;
     }
     const text = normalizePromptText(el.textContent || '');
@@ -100,6 +104,23 @@ export function matchRunForImage(
       const matched = prints.filter((entry) => text.includes(entry.print));
       if (matched.length === 1) return matched[0].run;
       if (matched.length > 1) return null; // Mơ hồ: nhiều lần chạy khớp cùng một tầng.
+    }
+    // Trong giao diện chat của Muse, lượt trả lời (<video>/<img>) thường là phần tử
+    // anh em đứng ngay sau bong bóng tin nhắn đã gửi của người dùng. Kiểm tra tối đa
+    // 2 phần tử anh em liền trước (bỏ qua mọi phần tử chứa ô soạn) để đối chiếu.
+    if (depth > 0) {
+      let prev = el.previousElementSibling || null;
+      for (let step = 0; step < 2 && prev; step++) {
+        if (!hasComposer(prev)) {
+          const prevText = normalizePromptText(prev.textContent || '');
+          if (prevText.length > 0) {
+            const matched = prints.filter((entry) => prevText.includes(entry.print));
+            if (matched.length === 1) return matched[0].run;
+            if (matched.length > 1) return null;
+          }
+        }
+        prev = prev.previousElementSibling || null;
+      }
     }
     el = el.parentElement;
   }

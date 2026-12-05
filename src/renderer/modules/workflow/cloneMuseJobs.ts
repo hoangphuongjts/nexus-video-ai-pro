@@ -1,12 +1,17 @@
 import type { CharacterRef, CloneProduct, ProjectData, QuickJob } from '../../core/AppContext';
+import type { BatchJobInput } from '../../../main/modules/automation/MuseLaneModule';
 import { resolveCastIds } from '../../../shared/projectState';
 
 type UpdateProject = (id: string, updater: (project: ProjectData) => ProjectData) => void;
-type QueueApi = { museEnqueueBatch: (jobs: unknown[]) => Promise<{ ok: boolean; queuedCount: number }> };
+type QueueApi = { museEnqueueBatch: (jobs: BatchJobInput[]) => Promise<{ ok: boolean; queuedCount: number }> };
 const submitting = new Set<string>();
 
 export function canQueueCloneProduct(product: CloneProduct): boolean {
   return Boolean(product.title.trim() && product.scriptText.trim());
+}
+
+export function getCloneVideoCount(project: ProjectData, products: CloneProduct[]): number {
+  return products.filter(canQueueCloneProduct).length * Math.max(1, project.cloneBackgrounds?.length ?? 0);
 }
 
 export async function queueCloneProducts(
@@ -19,46 +24,57 @@ export async function queueCloneProducts(
   // để Muse giữ đúng mặt; bỏ trống = không kèm nhân vật nào.
   characters: CharacterRef[] = []
 ): Promise<number> {
-  const keyFor = (productId: string) => JSON.stringify([project.id, productId]);
-  const selected = Array.from(new Map(products.map((product) => [product.id, product])).values()).filter((product) =>
-    canQueueCloneProduct(product) && !submitting.has(keyFor(product.id)) &&
-    !project.quickJobs.some((job) => job.productId === product.id && job.kind === 'video' && ['queued', 'running'].includes(job.status)) &&
-    (!retry || (retry.productId === product.id && ['failed', 'interrupted'].includes(retry.status)))
-  );
+  if (retry && !['failed', 'interrupted'].includes(retry.status)) return 0;
+  const backgrounds = retry ? [retry.cloneBackground]
+    : project.cloneBackgrounds?.length ? project.cloneBackgrounds : [undefined];
+  const keyFor = (productId: string, backgroundId?: string) => JSON.stringify([project.id, productId, backgroundId ?? null]);
+  const selected = Array.from(new Map(products.map((product) => [product.id, product])).values())
+    .filter((product) => canQueueCloneProduct(product) && (!retry || retry.productId === product.id))
+    .flatMap((product) => backgrounds.map((background) => ({
+      product, background, key: keyFor(product.id, background?.id)
+    })))
+    .filter(({ product, background, key }) => !submitting.has(key) && !project.quickJobs.some((job) =>
+      job.productId === product.id && job.cloneBackground?.id === background?.id && job.kind === 'video' &&
+      (job.status === 'queued' || job.status === 'running')
+    ));
   if (!selected.length) return 0;
-  const jobs: QuickJob[] = selected.map((product) => ({
+  const jobs: QuickJob[] = selected.map(({ product, background }) => ({
     id: retry?.id ?? crypto.randomUUID(),
     productId: product.id,
+    cloneBackground: background,
     kind: 'video',
-    title: product.title.trim(),
+    title: background ? `${product.title.trim()} · ${background.description}` : product.title.trim(),
     prompt: product.scriptText.trim(),
     status: 'queued',
     progress: 0,
     eta: 'Đang chờ lane',
     stepText: 'Chờ tài khoản Muse'
   }));
-  const payloads = jobs.map((job, index) => ({
-    jobId: job.id,
-    projectId: project.id,
-    productId: job.productId,
-    kind: job.kind,
-    title: job.title,
-    slotId: job.productId,
-    aspectRatio: project.scriptCfg.aspectRatio,
-    preferredAccountId: project.scriptCfg.preferredAccountId || 'auto',
-    // Nhắc Muse dùng ảnh sản phẩm đã đính kèm làm tham chiếu (ảnh không tự
-    // đính kèm — người dùng vẫn đính kèm tay trong cửa sổ Muse).
-    prompt: [
-      job.prompt,
-      selected[index].selectedImages?.length ? 'Dùng ảnh sản phẩm đã đính kèm làm tham chiếu, giữ đúng sản phẩm trong ảnh.' : '',
-      project.bgMode === 'reference' ? project.bgDescription || project.bgName : ''
-    ].filter(Boolean).join('\n'),
-    backgroundRef: project.bgMode === 'reference' ? { image: project.bgImage, mediaId: project.bgMediaId } : undefined,
-    lockedCharacters: characters.filter((c) => resolveCastIds(project).includes(c.id)),
-    lockedProductImages: selected[index].selectedImages
-  }));
+  const payloads: BatchJobInput[] = jobs.map((job, index) => {
+    const { product, background } = selected[index];
+    return {
+      jobId: job.id,
+      projectId: project.id,
+      productId: job.productId,
+      kind: job.kind,
+      title: job.title,
+      slotId: background ? selected[index].key : job.productId,
+      aspectRatio: project.scriptCfg.aspectRatio,
+      preferredAccountId: project.scriptCfg.preferredAccountId || 'auto',
+      prompt: [
+        job.prompt || '',
+        product.selectedImages?.length ? 'Dùng ảnh sản phẩm đã đính kèm làm tham chiếu, giữ đúng sản phẩm trong ảnh.' : '',
+        background ? `Bối cảnh cho video này: ${background.description}. Nếu kịch bản có bối cảnh khác, ưu tiên bối cảnh này.`
+          : project.bgMode === 'reference' ? project.bgDescription || project.bgName : ''
+      ].filter(Boolean).join('\n'),
+      backgroundRef: background ? (background.mediaId ? { mediaId: background.mediaId } : undefined)
+        : project.bgMode === 'reference' ? { image: project.bgImage, mediaId: project.bgMediaId } : undefined,
+      lockedCharacters: characters.filter((c) => resolveCastIds(project).includes(c.id)),
+      lockedProductImages: product.selectedImages
+    };
+  });
   const ids = new Set(jobs.map((job) => job.id));
-  for (const item of selected) submitting.add(keyFor(item.id));
+  for (const item of selected) submitting.add(item.key);
   try {
     update(project.id, (current) => ({ ...current, quickJobs: [...jobs, ...current.quickJobs.filter((job) => !ids.has(job.id))] }));
     const result = await api.museEnqueueBatch(payloads);
@@ -73,6 +89,6 @@ export async function queueCloneProducts(
     }));
     throw error;
   } finally {
-    for (const item of selected) submitting.delete(keyFor(item.id));
+    for (const item of selected) submitting.delete(item.key);
   }
 }

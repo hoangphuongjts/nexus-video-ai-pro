@@ -16,16 +16,28 @@ async function callHttpTts(
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (req.apiKey) headers.Authorization = `Bearer ${req.apiKey}`;
+    const endpoint = new URL(url);
+    const localV3 = providerId === 'vieneu' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname) &&
+      endpoint.pathname.replace(/\/$/, '') === '/v1/audio/speech';
+    const speed = Number(req.speed) || 1.0;
 
     const res = await fetch(url, {
       method: 'POST',
       headers,
+      redirect: req.localOnly ? 'error' : 'follow',
       signal: AbortSignal.timeout(HTTP_TTS_TIMEOUT_MS),
-      body: JSON.stringify({
+      body: JSON.stringify(localV3 ? {
+        model: 'vieneu-v3-turbo',
+        input: req.text,
+        voice: req.voiceId,
+        speed,
+        response_format: 'wav'
+      } : {
         text: req.text,
         voice: req.voiceId,
         voice_id: req.voiceId,
-        speed: Number(req.speed) || 1.0,
+        speed,
         // Mã ngôn ngữ chỉ gửi cho CIT (docs CIT §3/§4.4: Kokoro bỏ qua `language`
         // nhưng mã phải có trong `languages` của GET /health; VieNeu bỏ qua tham
         // số này). Không gửi cho server VieNeu riêng để body giữ nguyên như cũ.

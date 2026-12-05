@@ -43,7 +43,7 @@ export class ShopScraperModule implements AppModule {
   }
 
   registerIpc(ipcMain: IpcMain): void {
-    ipcMain.handle('shop:read', (_e, url: string, parallel?: boolean) => this.readProduct(url, parallel === true));
+    ipcMain.handle('shop:read', (_e, url: string, parallel?: boolean, interactiveRetry?: boolean) => this.readProduct(url, parallel === true, interactiveRetry === true));
     ipcMain.handle('shop:music', (_e, url: string) => this.readMusic(url));
     ipcMain.handle('shop:stop', () => this.stop());
     ipcMain.handle('shop:beginRead', () => this.beginBatch());
@@ -283,7 +283,8 @@ export class ShopScraperModule implements AppModule {
         if (state.verifyKind || state.isErrorPage) return state;
         if (shopProductKey(state.url) && state.title && state.hasDescription && state.images.length) {
           contentReadyAt ??= Date.now();
-          if (state.priceCandidates.length || Date.now() - contentReadyAt >= 2000) return state;
+          const hasMultiplePhotos = rankImageUrls(state.images).length > 1;
+          if ((state.priceCandidates.length && hasMultiplePhotos) || Date.now() - contentReadyAt >= 2000) return state;
         }
       }
       await new Promise((r) => setTimeout(r, 500));
@@ -473,7 +474,7 @@ export class ShopScraperModule implements AppModule {
         const metadataImages = [productRecord?.image].flat()
           .map((ref) => typeof ref === 'string' ? ref : ref?.contentUrl || ref?.url)
           .filter((src) => typeof src === 'string' && /^https?:\\/\\//i.test(src) && !junk.test(src));
-        const images = metadataImages.length ? metadataImages : galleryImages;
+        const images = [...metadataImages, ...galleryImages];
         return { url: href, verifyKind, isErrorPage, title: title || productRecord?.name || '', description,
           hasDescription: Boolean(mainDescription), priceCandidates, originalPriceCandidates, images };
       })();
@@ -510,7 +511,7 @@ export class ShopScraperModule implements AppModule {
     return false;
   }
 
-  async readProduct(url: string, parallel = false) {
+  async readProduct(url: string, parallel = false, interactiveRetry = false) {
     if (!url || !/^https?:\/\//i.test(url)) {
       return { ok: false, error: 'URL sản phẩm không hợp lệ' };
     }
@@ -558,7 +559,7 @@ export class ShopScraperModule implements AppModule {
       }
       // Captcha / đăng nhập / chặn: mở cửa sổ cho người dùng xác minh tay rồi
       // tự đọc lại link đang dở, thay vì bắt bấm "Đọc lại" tay từng sản phẩm.
-      if (result.verifyKind && !parallel && !this.aborted) {
+      if (result.verifyKind && (!parallel || interactiveRetry) && !this.aborted) {
         this.emitToRenderer('shop:captcha', { url: result.url, kind: result.verifyKind });
         const autoOpened = !win.isVisible();
         const revision = this.windowViewRevision;
@@ -579,7 +580,7 @@ export class ShopScraperModule implements AppModule {
           ok: false,
           captcha: true,
           errorKind: 'verify',
-          error: parallel ? 'Sàn yêu cầu xác minh. Bấm Đọc lại ở link này để mở phiên xác minh.' : result.verifyKind === 'login'
+          error: parallel && !interactiveRetry ? 'Sàn yêu cầu xác minh. Bấm Đọc lại ở link này để mở phiên xác minh.' : result.verifyKind === 'login'
             ? 'Trang yêu cầu đăng nhập Shopee/TikTok để xem giá. Hãy đăng nhập trên cửa sổ trình duyệt vừa mở rồi bấm "Đọc lại".'
             : result.verifyKind === 'blocked'
               ? 'Trang chặn xem giá (nghi ngờ truy cập tự động). Hãy xác minh trên cửa sổ trình duyệt vừa mở rồi bấm "Đọc lại".'

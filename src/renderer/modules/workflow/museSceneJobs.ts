@@ -24,7 +24,8 @@ export async function queueMuseScenes(
     // nhân vật của dự án (không giới hạn số lượng, thứ tự cố định theo danh
     // sách). Cảnh không chọn ai thì cũng không có nhân vật (POV).
     const castIds = scene.characterIds?.length ? scene.characterIds : resolveCastIds(project);
-    const cast = characters.filter((character) => castIds.includes(character.id));
+    const cast = scene.quickProductId && project.scriptCfg.cameraMode === 'POV'
+      ? [] : characters.filter((character) => castIds.includes(character.id));
     const anchors = cast.map((character) => [character.name, character.appearance, character.faceLocked ? character.faceDescription : ''].filter(Boolean).join(' — '));
     // Job ảnh: viết thành lệnh tạo ảnh trực tiếp (chỉ trả về ảnh, không mô tả
     // bằng chữ), dùng lại cơ chế khóa nhân vật đã có (faceLocked + seed) và
@@ -37,6 +38,7 @@ export async function queueMuseScenes(
     const quickProduct = scene.quickProductId
       ? project.quickProducts?.find((item) => item.id === scene.quickProductId)
       : project.quickProducts?.find((item) => item.title.trim() === scene.quickProductTitle);
+    const scriptedClip = Boolean(quickProduct || project.cloneProduction);
     const lockedProductImages = !scene.hasProduct ? []
       : quickProduct ? quickProduct.selectedImages
       : !scene.quickProductTitle || scene.quickProductTitle === project.product.title?.trim() ? project.product.lockedImages || [] : [];
@@ -56,9 +58,17 @@ export async function queueMuseScenes(
       preferredAccountId: project.scriptCfg.preferredAccountId || 'auto',
       aspectRatio: project.scriptCfg.aspectRatio,
       prompt: [
-        imageDirective, commonStyle, scene.visualPrompt, ...anchors, ...faceLockLines, imageRefReminder,
+        imageDirective,
+        kind === 'video' && scriptedClip ? 'TẠO NGAY một clip video chuyển động theo cảnh bên dưới. Trả về tệp video.' : '',
+        commonStyle, scene.visualPrompt, ...anchors, ...faceLockLines, imageRefReminder,
         kind === 'video' && scene.durationSec && Number.isFinite(scene.durationSec) && scene.durationSec > 0
           ? `Thời lượng mục tiêu của cảnh: ${scene.durationSec} giây.` : '',
+        kind === 'video' && scriptedClip && !project.scriptCfg.hasDialogue ? 'Không lời thoại.' : '',
+        kind === 'video' && scriptedClip && project.scriptCfg.hasDialogue
+          ? scene.dialogue || scene.dialogueLines?.length
+            ? `Lời thoại (${project.scriptCfg.language}): ${scene.dialogueLines?.length ? scene.dialogueLines.map(({ text }) => text).join(' ') : scene.dialogue}`
+            : `Dùng lời thoại ngắn bằng ${project.scriptCfg.language} từ tư liệu của cảnh, không tự thêm công dụng hoặc ưu đãi.`
+          : '',
         project.bgMode === 'reference' ? project.bgDescription || project.bgName : '',
         // Clip dùng đúng ảnh cảnh đã duyệt: nhắc Muse dùng ảnh đính kèm làm ảnh đầu cảnh.
         // (Ảnh tham chiếu không tự đính kèm — người dùng vẫn đính kèm tay trong cửa sổ Muse.)

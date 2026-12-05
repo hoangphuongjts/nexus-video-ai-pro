@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import path from 'path';
+import { spawn, type ChildProcess } from 'node:child_process';
 import type { IpcMain } from 'electron';
 import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
@@ -8,6 +10,37 @@ import type { ConfigStore } from '../../core/ConfigStore';
 import { CIT_DEFAULT_ENDPOINT, CIT_WRONG_ENDPOINT, VIENEU_DEFAULT_ENDPOINT, isOfflinePresetName } from '../../../shared/voiceNameMap';
 import { kokoroVoiceLanguage } from '../../../shared/kokoroVoices';
 import { probeVoiceServers, voiceServerDefs } from '../../../shared/onboarding';
+
+function hideStartupWindow(child: ChildProcess): void {
+  if (process.platform !== 'win32' || !child.pid) return;
+  // windowsHide suppresses the console, but a desktop app can still show its own window.
+  // CIT can show the window again when its WebView startup check times out.
+  const script = `
+    Add-Type -Name Window -Namespace NexusTts -MemberDefinition '
+      [System.Runtime.InteropServices.DllImport("user32.dll")]
+      public static extern bool ShowWindowAsync(System.IntPtr window, int command);
+    '
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    while ([DateTime]::UtcNow -lt $deadline) {
+      $voiceApp = Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue
+      if (!$voiceApp) { break }
+      $window = $voiceApp.MainWindowHandle
+      if ($window -ne [IntPtr]::Zero) {
+        [void][NexusTts.Window]::ShowWindowAsync($window, 0)
+      }
+      Start-Sleep -Milliseconds 200
+    }
+  `;
+  // Preserve the quotes in the C# declaration across Windows argument parsing.
+  const encodedScript = Buffer.from(script, 'utf16le').toString('base64');
+  const watcher = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodedScript], {
+    windowsHide: true,
+    stdio: 'ignore'
+  });
+  watcher.on('error', () => {});
+  child.once('exit', () => watcher.kill());
+  watcher.unref();
+}
 
 export interface TtsRequest {
   provider?: string;
@@ -22,6 +55,7 @@ export interface TtsRequest {
   language?: string;
   /** Preset Việt để thử lại một lần nếu giọng Kokoro lỗi 400 (app CIT chưa tải model Kokoro). */
   fallbackVoiceId?: string;
+  localOnly?: boolean;
 }
 
 export interface TtsResult {
@@ -52,6 +86,8 @@ export class TtsModule implements AppModule {
   private ffmpeg!: FfmpegModule;
   private secrets?: SecretStore;
   private store?: ConfigStore;
+  private managedCitProcess: ChildProcess | null = null;
+  private citLaunchPromise: Promise<{ ok: boolean; alreadyRunning?: boolean; ready?: boolean; started?: boolean; detail: string }> | null = null;
 
   constructor(initialProviders: TtsProvider[] = []) {
     initialProviders.forEach((p) => this.registerProvider(p));
@@ -90,6 +126,10 @@ export class TtsModule implements AppModule {
     // Chỉ probe HTTP (trả mã nào cũng tính đang chạy); SAPI xét theo hệ điều
     // hành. Xem src/shared/onboarding.ts.
     ipcMain.handle('tts:checkServers', () => this.checkVoiceServers());
+    ipcMain.handle('tts:ensureCit', () => this.ensureCitRunning(false));
+    if (process.versions?.electron && process.env.NODE_ENV !== 'test') {
+      void this.ensureCitRunning(false);
+    }
     ipcMain.handle('tts:voices', async () => {
       const win = this.providers.get('windows');
       return win?.listVoices ? win.listVoices() : [];
@@ -116,6 +156,99 @@ export class TtsModule implements AppModule {
     } catch {
       return { ...state, detail: 'Chưa kết nối được CIT Voice Studio. Mở ứng dụng CIT rồi kiểm tra lại.' };
     }
+  }
+
+  findCitExecutable(): string | null {
+    if (process.platform !== 'win32' || !process.versions?.electron || process.env.NODE_ENV === 'test') return null;
+    const configured = (this.store?.get('tts.cit.exePath') as string) || '';
+    const candidates = [
+      configured,
+      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'CIT Voice Studio', 'CIT-Voice-Studio.exe'),
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'CIT Voice Studio', 'CIT-Voice-Studio.exe'),
+      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'CIT Voice Studio', 'CIT-Voice-Studio.exe')
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate)) return candidate;
+      } catch {}
+    }
+    return null;
+  }
+
+  private isLocalEndpoint(endpoint: string): boolean {
+    try {
+      const host = new URL(endpoint).hostname.toLowerCase();
+      return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    } catch {
+      return false;
+    }
+  }
+
+  async ensureCitRunning(waitReady = false): Promise<{ ok: boolean; alreadyRunning?: boolean; ready?: boolean; started?: boolean; detail: string }> {
+    const citEndpoint = this.getCitEndpoint();
+    const initial = await this.checkCit(citEndpoint);
+    if (initial.ready) {
+      return { ok: true, alreadyRunning: true, ready: true, detail: initial.detail };
+    }
+    if (initial.detail.includes('đang nạp mô hình')) {
+      if (!waitReady) return { ok: true, alreadyRunning: true, ready: false, detail: initial.detail };
+    } else if (!this.isLocalEndpoint(citEndpoint)) {
+      return { ok: false, ready: false, detail: initial.detail };
+    } else {
+      const exePath = this.findCitExecutable();
+      if (!exePath) {
+        return { ok: false, ready: false, detail: 'Chưa tìm thấy CIT Voice Studio đã cài trên máy.' };
+      }
+      if (!this.citLaunchPromise) {
+        this.citLaunchPromise = (async () => {
+          try {
+            if (!this.managedCitProcess || this.managedCitProcess.killed) {
+              const child = spawn(exePath, [], {
+                cwd: path.dirname(exePath),
+                detached: false,
+                windowsHide: true,
+                stdio: 'ignore'
+              });
+              child.on('exit', () => {
+                if (this.managedCitProcess === child) this.managedCitProcess = null;
+              });
+              child.unref?.();
+              this.managedCitProcess = child;
+              hideStartupWindow(child);
+            }
+            return { ok: true, started: true, ready: false, detail: 'Đang tự mở ngầm CIT Voice Studio…' };
+          } catch (err: any) {
+            return { ok: false, ready: false, detail: err?.message || 'Không tự mở được CIT Voice Studio.' };
+          } finally {
+            this.citLaunchPromise = null;
+          }
+        })();
+      }
+      const launchRes = await this.citLaunchPromise;
+      if (!launchRes.ok) return launchRes;
+      if (!waitReady) return launchRes;
+    }
+
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      const st = await this.checkCit(citEndpoint);
+      if (st.ready) return { ok: true, ready: true, detail: st.detail };
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    return { ok: false, ready: false, detail: 'CIT Voice Studio đang khởi động, thử lại sau vài giây.' };
+  }
+
+  dispose(): void {
+    const proc = this.managedCitProcess;
+    this.managedCitProcess = null;
+    if (!proc || proc.killed || !proc.pid) return;
+    try {
+      if (process.platform === 'win32') {
+        spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).unref?.();
+      } else {
+        proc.kill();
+      }
+    } catch {}
   }
 
   async checkVoiceServers() {
@@ -177,6 +310,10 @@ export class TtsModule implements AppModule {
     if (providerId === 'cit') {
       if (!apiKey) apiKey = this.secrets?.getSecret('tts.cit.apiKey') || '';
       endpoint = this.getCitEndpoint(endpoint);
+      if (this.isLocalEndpoint(endpoint) && this.findCitExecutable()) {
+        const pre = await this.checkCit(endpoint);
+        if (!pre.ready) await this.ensureCitRunning(true);
+      }
     }
     if (providerId === 'vieneu' && !endpoint) {
       endpoint = (this.store?.get('tts.vieneu.endpoint') as string) || '';
@@ -187,7 +324,11 @@ export class TtsModule implements AppModule {
         (!endpoint || endpoint === VIENEU_DEFAULT_ENDPOINT) &&
         (!req.language || req.language === 'vi') && isOfflinePresetName(req.voiceId || '') &&
         this.getCitEndpoint() === CIT_DEFAULT_ENDPOINT && this.providers.has('cit')) {
-      const citStatus = await this.checkCit(CIT_DEFAULT_ENDPOINT);
+      let citStatus = await this.checkCit(CIT_DEFAULT_ENDPOINT);
+      if (!citStatus.ready && this.findCitExecutable()) {
+        await this.ensureCitRunning(true);
+        citStatus = await this.checkCit(CIT_DEFAULT_ENDPOINT);
+      }
       if (citStatus.ready) {
         const fallback = await this.synthesize({ ...req, provider: 'cit', apiKey: undefined, endpoint: CIT_DEFAULT_ENDPOINT, language: 'vi' });
         if (fallback.ok) {

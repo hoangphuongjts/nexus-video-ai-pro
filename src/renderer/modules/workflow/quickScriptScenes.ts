@@ -1,3 +1,4 @@
+import { scriptTemplateScene } from './scriptTemplates';
 import { validateCreateScenesPayload } from '../../../shared/projectState';
 
 const SCENES_PER_REQUEST = 20;
@@ -48,4 +49,65 @@ export async function generateQuickScriptScenes(options: QuickScriptOptions) {
     scenes.push(...checked.normalizedScenes.map((scene, index) => ({ ...scene, index: start + index })));
   }
   return scenes;
+}
+
+type LocalQuickVideoOptions = {
+  template: string;
+  cameraMode: string;
+  visualStyle: string;
+  mood: string;
+  hookType?: string;
+  language: string;
+  idea?: string;
+  description?: string;
+  note?: string;
+  price?: string;
+  variant: number;
+};
+
+export async function prepareQuickVideoScenes(
+  options: QuickScriptOptions,
+  local: LocalQuickVideoOptions,
+  signal: AbortSignal,
+  onFallback: (error: unknown) => void
+) {
+  signal.throwIfAborted();
+  try {
+    return await generateQuickScriptScenes(options);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!Number.isSafeInteger(options.count) || options.count < 1) throw error;
+    onFallback(error);
+    const { count, hasDialogue, productTitle, validCharacterIds } = options;
+    const dialogue = local.language === 'English'
+      ? ['Let’s take a closer look.', 'Here are the details up close.', 'See if this fits what you need.']
+      : ['Cùng xem kỹ mẫu này nhé.', 'Đây là các chi tiết khi nhìn gần.', 'Bạn xem mẫu này có hợp nhu cầu của mình không nhé.'];
+    const localSpeech = hasDialogue && ['English', 'Tiếng Việt', 'Tự nhận theo ý tưởng'].includes(local.language);
+    const frames = ['cận chi tiết', 'trung cảnh', 'góc nghiêng', 'toàn cảnh'];
+    return Array.from({ length: count }, (_, index) => {
+      const beat = index === 0 ? 0 : index === count - 1 ? 2 : 1;
+      const frame = frames[(index + local.variant - 1) % frames.length];
+      return {
+        index: index + 1,
+        durationSec: 10,
+        visualPrompt: [
+          `Cảnh ${index + 1}/${count}, ${options.aspectRatio}. ${scriptTemplateScene(local.template, index, count)}.`,
+          `Góc máy: ${frame}. ${local.cameraMode === 'POV' ? 'Góc nhìn ngôi thứ nhất, chỉ thấy tay nếu cần, không lộ người dẫn.' : 'Dùng nhân vật đã chọn nếu có.'}`,
+          `Giữ đúng sản phẩm theo ảnh tham chiếu. Phong cách: ${local.visualStyle}. Biểu cảm: ${local.mood}.`,
+          index === 0 && local.hookType ? `Kiểu mở đầu: ${local.hookType}.` : '',
+          local.idea ? `Ý tưởng: ${local.idea}.` : '',
+          local.note ? `Lưu ý: ${local.note}.` : '',
+          `Sản phẩm: ${productTitle}. ${local.description?.slice(0, 450) || ''}`,
+          local.price ? `Giá đã đọc: ${local.price}.` : 'Không nhắc giá.',
+          'Chỉ dùng chi tiết có trong tư liệu. Không tự thêm công dụng, chất liệu hoặc ưu đãi.'
+        ].filter(Boolean).join(' '),
+        dialogue: localSpeech ? dialogue[beat] : '',
+        characterIds: local.cameraMode === 'POV' ? undefined : validCharacterIds,
+        hasProduct: true,
+        muteOnMerge: false,
+        imageApproved: false,
+        status: 'pending' as const
+      };
+    });
+  }
 }

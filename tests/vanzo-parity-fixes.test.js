@@ -820,7 +820,7 @@ test('4.3 preload-muse.ts contract: tryCaptureVideo attribution, >=10KB seenImag
   assert.ok(findBody.includes('pickEnabledFileInput(form)') && findBody.includes('pickEnabledFileInput(composerScope(composer))'), 'findFileInput must use pickEnabledFileInput');
 });
 
-test('4.4 MuseAgentModule showForManualSend avoids loginWatch=true and preload-muse-agent.ts has extractFallbackTail', async () => {
+test('4.4 MuseAgentModule showForManualSend avoids loginWatch=true', async () => {
   const { outFile, tmpDir } = compileTsToTemp('src/main/modules/automation/MuseAgentModule.ts', 'MuseAgentModule');
   const electronStub = { BrowserWindow: class {}, session: {} };
 
@@ -854,12 +854,6 @@ test('4.4 MuseAgentModule showForManualSend avoids loginWatch=true and preload-m
     });
 
     const preloadAgentSrc = readSrc('src/preload/preload-muse-agent.ts');
-    const fallbackBody = fnBody(preloadAgentSrc, 'function extractFallbackTail', 'function stopWatch');
-    assert.ok(fallbackBody.includes('current.lastIndexOf(promptHead)'), 'extractFallbackTail must locate prompt tail');
-    assert.ok(fallbackBody.includes('[data-message-author-role="assistant"]'), 'extractFallbackTail must query assistant containers');
-    const watchBody = fnBody(preloadAgentSrc, 'function startWatch', 'async function handleAgentCommand');
-    assert.ok(watchBody.includes('extractFallbackTail(current, watch.prompt)'), 'startWatch must use extractFallbackTail on large DOM shift');
-    assert.ok(watchBody.includes('overflowPolls'), 'startWatch must bound overflowPolls');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -918,7 +912,7 @@ test('5.3 Step4MergeExportTab contracts: voiceLibrary, mediaUrl, speed, temp fil
 
   const renderMergeBody = fnBody(step4Src, 'const renderMerge', 'const runMerge');
   assert.ok(renderMergeBody.includes("api.store.get('voiceLibrary')"), 'renderMerge must load voiceLibrary');
-  assert.ok(renderMergeBody.includes('speed: resolveTtsSpeed(scriptCfg.speed)'), 'renderMerge must pass speed to ttsSynthesize');
+  assert.ok(renderMergeBody.includes('speed: resolveTtsSpeed(exportScript.speed)'), 'renderMerge must pass the export configuration speed to ttsSynthesize');
   assert.ok(renderMergeBody.includes('getStudioSceneDialogue('), 'renderMerge must resolve dialogueLines with dialogue fallback');
   assert.ok(renderMergeBody.includes('preparedFiles.map((file) => api.ffmpeg.remove(file))'), 'renderMerge must clean up preparedFiles in finally');
   assert.ok(step4Src.includes('api?.ffmpeg?.remove?.(testVoiceFileRef.current)'), 'Step4 must clean up testVoiceFileRef temp file');
@@ -954,4 +948,48 @@ test('5.5 CharacterLibraryModal, ProxySettingsTab & App TopBar contracts: isAnim
   assert.ok(appSrc.includes('HelpCircle'), 'App.tsx must import HelpCircle icon');
   assert.ok(appSrc.includes('onOpenQuickHelp') && appSrc.includes('<HelpCircle size={14} />'), 'TopBar must render HelpCircle quick guide button');
   assert.ok(appSrc.includes('QuickHelpModal') && appSrc.includes('TRỢ GIÚP NHANH — QUY TRÌNH NEXUS VIDEO AI PRO'), 'App.tsx must render QuickHelpModal');
+});
+
+test('clone production scopes stages and retries to each product and background', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/renderer/modules/workflow/cloneProductions.ts', 'clone-productions');
+  const coordinator = compileTsToTemp('src/renderer/modules/workflow/studioAutoCreate.ts', 'clone-coordinator');
+  try {
+    const { buildCloneProductions } = require(outFile);
+    const { nextStudioAutoStep, startStudioAutoRun } = require(coordinator.outFile);
+    const source = {
+      id: 'parent', scriptCfg: { cameraMode: 'POV', hasDialogue: true },
+      castCharacterIds: ['char-1'], mergeCfg: {}, cloneBackgrounds: [
+        { id: 'one', description: 'Studio' }, { id: 'two', description: 'Kitchen', mediaId: 'background' }
+      ],
+      cloneProducts: [{
+        id: 'cup', title: 'Cup', price: '', images: ['cup-photo'], selectedImages: ['cup-photo'],
+        scriptText: 'Cảnh 1 (hình): Show cup\nCảnh 1: "Look here"\nCảnh 2 (hình): Pour water'
+      }]
+    };
+    const create = (id, name, mode) => ({ id, name, mode, product: {}, quickJobs: [] });
+    const [first, second] = buildCloneProductions(source, create);
+    assert.equal(first.scenes.length, 2);
+    assert.equal(first.scenes[0].dialogue, 'Look here');
+    assert.deepEqual(first.castCharacterIds, []);
+    assert.deepEqual(first.product.lockedImages, ['cup-photo']);
+    assert.equal(second.bgMediaId, 'background');
+    assert.notEqual(first.scenes[0].id, second.scenes[0].id);
+    const run = first.studioAutoRun;
+    assert.equal(nextStudioAutoStep(first, run).kind, 'image');
+    first.scenes[0].videoMediaId = 'saved-video';
+    first.scenes[1].imageMediaId = 'scene-image';
+    assert.equal(nextStudioAutoStep(first, run).type, 'approve-images');
+    first.scenes[1].imageApproved = true;
+    first.quickJobs = [{ id: 'failed', sceneId: first.scenes[1].id, kind: 'video', status: 'failed' }];
+    assert.equal(nextStudioAutoStep(first, run).type, 'pause');
+    const retry = { ...run, ...startStudioAutoRun('retry', first.quickJobs) };
+    const step = nextStudioAutoStep(first, retry);
+    assert.equal(step.kind, 'video');
+    assert.deepEqual(step.scenes.map(({ id }) => id), [first.scenes[1].id]);
+    first.scenes.pop();
+    assert.equal(nextStudioAutoStep(first, retry).type, 'pause');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(coordinator.tmpDir, { recursive: true, force: true });
+  }
 });

@@ -94,6 +94,7 @@ export interface AgentMuseState {
 }
 
 interface PendingChat {
+  backgroundOnly?: boolean;
   requestId: string;
   acknowledged: boolean;
   resolve: (r: AgentMuseChatResult) => void;
@@ -460,7 +461,7 @@ export class MuseAgentModule implements AppModule {
 
   // --- Gửi câu hỏi chữ và chờ câu trả lời ---
 
-  async chat(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<AgentMuseChatResult> {
+  async chat(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal; backgroundOnly?: boolean }): Promise<AgentMuseChatResult> {
     const signal = opts?.signal;
     signal?.throwIfAborted();
     const text = String(prompt || '');
@@ -498,6 +499,9 @@ export class MuseAgentModule implements AppModule {
     if (LOGIN_URL_RE.test(url)) {
       // Mở cửa sổ cho mục đích đăng nhập: canh để tự ẩn khi đăng nhập xong.
       this.loginWatch = true;
+      if (opts?.backgroundOnly) {
+        return { ok: false, needLogin: true, error: 'Tài khoản Muse cho agent cần đăng nhập lại trong mục Muse.' };
+      }
       this.win.show();
       this.win.focus();
       return { ok: false, needLogin: true, error: 'Tài khoản Muse cho agent chưa đăng nhập — cửa sổ agent đã mở, anh đăng nhập rồi giao lại việc. Cửa sổ sẽ tự ẩn khi đăng nhập xong.' };
@@ -547,6 +551,7 @@ export class MuseAgentModule implements AppModule {
       this.pending = {
         requestId,
         acknowledged: false,
+        backgroundOnly: opts?.backgroundOnly,
         resolve: (r) => {
           clearTimeout(timer);
           clearTimeout(ackTimer);
@@ -628,12 +633,16 @@ export class MuseAgentModule implements AppModule {
     } else if (ev.type === 'error') {
       pending.resolve({ ok: false, error: String(ev.error || 'Muse agent báo lỗi — việc sẽ chuyển sang OpenAI hoặc thử lại sau.') });
     } else if (ev.type === 'manual_required') {
+      if (pending.backgroundOnly) {
+        pending.resolve({ ok: false, error: 'Muse chưa xác nhận gửi kịch bản. Kiểm tra mục Muse trước khi chạy lại.' });
+        return;
+      }
       // Không tự bấm Gửi được: mở cửa sổ để người dùng bấm Gửi tay (KHÔNG bật
       // loginWatch để tránh cửa sổ tự ẩn khi đang thao tác), vẫn chờ câu trả lời.
       void this.showForManualSend();
       this.emitToRenderer('muse-agent:manual', { requestId: ev.requestId });
     }
-    // 'prompt_sent': chỉ báo đã gửi, tiếp tục chờ câu trả lời.
+    if (ev.type === 'prompt_sent') this.emitToRenderer('muse-agent:sent', { requestId: ev.requestId });
   }
 
   private emitToRenderer(channel: string, payload: unknown): void {

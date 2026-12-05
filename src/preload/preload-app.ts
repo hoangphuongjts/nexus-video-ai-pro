@@ -51,7 +51,7 @@ contextBridge.exposeInMainWorld('api', {
     deactivate: () => ipcRenderer.invoke('license:deactivate')
   },
 
-  shopRead: (url: string, parallel = false) => ipcRenderer.invoke('shop:read', url, parallel),
+  shopRead: (url: string, parallel = false, interactiveRetry = false) => ipcRenderer.invoke('shop:read', url, parallel, interactiveRetry),
   shopMusic: (url: string) => ipcRenderer.invoke('shop:music', url),
   shopStop: () => ipcRenderer.invoke('shop:stop'),
   shopBeginRead: () => ipcRenderer.invoke('shop:beginRead'),
@@ -76,6 +76,8 @@ contextBridge.exposeInMainWorld('api', {
   museEnsure: (laneId: string) => ipcRenderer.invoke('muse:ensure', laneId),
   musePrepare: (laneId: string) => ipcRenderer.invoke('muse:prepare', laneId),
   museShow: (laneId: string, visible: boolean, hideAfterLogin = false) => ipcRenderer.invoke('muse:show', laneId, visible, hideAfterLogin),
+  museSetDockBounds: (bounds: { x: number; y: number; width: number; height: number } | null) =>
+    ipcRenderer.invoke('muse:setDockBounds', bounds),
   museSend: (laneId: string, payload: unknown) => ipcRenderer.send('muse:send', laneId, payload),
   museCloseSlot: (laneId: string, slotId: string, hard?: boolean) =>
     ipcRenderer.invoke('muse:closeSlot', laneId, slotId, Boolean(hard)),
@@ -89,7 +91,7 @@ contextBridge.exposeInMainWorld('api', {
   museResumeRestoredQueue: () => ipcRenderer.invoke('muse:resumeRestoredQueue'),
   museEnqueueBatch: (jobs: unknown[]) => ipcRenderer.invoke('muse:enqueueBatch', jobs),
   museUnpinQueuedJob: (projectId: string, jobId: string, runId: string) => ipcRenderer.invoke('muse:unpinQueuedJob', projectId, jobId, runId),
-  museCancelJob: (jobId: string) => ipcRenderer.invoke('muse:cancelJob', jobId),
+  museCancelJob: (jobId: string, heldRunId?: string) => ipcRenderer.invoke('muse:cancelJob', jobId, heldRunId),
   museImportInterruptedResult: (projectId: string, jobId: string, runId: string) => ipcRenderer.invoke('muse:importInterruptedResult', projectId, jobId, runId),
   museImportResult: (jobId: string, runId: string) => ipcRenderer.invoke('muse:importResult', jobId, runId),
   museListUnassignedClips: () => ipcRenderer.invoke('muse:listUnassignedClips'),
@@ -133,6 +135,7 @@ contextBridge.exposeInMainWorld('api', {
     check: () => ipcRenderer.invoke('muse-agent:check'),
     onChanged: (cb: (p: any) => void) => subscribe('muse-agent:changed', cb),
     onManual: (cb: (p: any) => void) => subscribe('muse-agent:manual', cb),
+    onSent: (cb: (p: any) => void) => subscribe('muse-agent:sent', cb),
     onLoginReady: (cb: (p: any) => void) => subscribe('muse-agent:loginReady', cb),
     onOnboarding: (cb: (p: any) => void) => subscribe('muse-agent:onboarding', cb),
     onUnknown: (cb: (p: any) => void) => subscribe('muse-agent:unknown', cb)
@@ -140,7 +143,8 @@ contextBridge.exposeInMainWorld('api', {
   ttsProviders: () => ipcRenderer.invoke('tts:providers'),
   ttsStatus: () => ipcRenderer.invoke('tts:status'),
   voiceServers: {
-    check: () => ipcRenderer.invoke('tts:checkServers')
+    check: () => ipcRenderer.invoke('tts:checkServers'),
+    ensureCit: () => ipcRenderer.invoke('tts:ensureCit')
   },
   update: {
     check: () => ipcRenderer.invoke('update:check'),
@@ -153,6 +157,7 @@ contextBridge.exposeInMainWorld('api', {
   ffmpeg: {
     write: (name: string, data: any) => ipcRenderer.invoke('ffmpeg:write', name, data),
     read: (name: string) => ipcRenderer.invoke('ffmpeg:read', name),
+    stageLut: (mediaId: string, workName: string) => ipcRenderer.invoke('ffmpeg:stageLut', mediaId, workName),
     remove: (name: string) => ipcRenderer.invoke('ffmpeg:remove', name),
     run: (args: string[], jobId?: string) => ipcRenderer.invoke('ffmpeg:run', args, jobId),
     probeDuration: (target: string) => ipcRenderer.invoke('ffmpeg:probeDuration', target),

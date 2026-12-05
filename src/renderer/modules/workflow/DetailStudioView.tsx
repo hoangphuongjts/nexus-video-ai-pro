@@ -1,3 +1,4 @@
+import { MuseAccountTrigger } from '../../components/MuseAccountDrawer';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Zap,
@@ -14,7 +15,7 @@ import {
   Eye,
   Volume2
 } from 'lucide-react';
-import { useApp, type QuickJob, type SceneItem, type SceneDialogueLine } from '../../core/AppContext';
+import { useApp, type CharacterRef, type QuickJob, type SceneItem, type SceneDialogueLine } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
 import VoiceLibraryModal from '../../components/VoiceLibraryModal';
 import ShopLoginButtons from '../../components/ShopLoginButtons';
@@ -22,7 +23,10 @@ import { BackgroundLibraryModal, PresetLibraryModal } from '../../components/Bac
 import Step4MergeExportTab from './Step4MergeExportTab';
 import { queueMuseScenes } from './museSceneJobs';
 import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
-import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
+import { getCloneSampleBounds } from './cloneSampleRhythm';
+import { canQueueCloneProduct, getCloneVideoCount, queueCloneProducts } from './cloneMuseJobs';
+import CloneBackgroundPicker from './CloneBackgroundPicker';
+import { SCRIPT_TEMPLATES, scriptTemplateInstruction, scriptTemplateScene } from './scriptTemplates';
 import MuseJobActions from './MuseJobActions';
 import { dialogueReviewInstruction, hasSceneVideo, reviewSceneImage, reviewSceneVideo, stageSceneImage, stageSceneVideo, sceneProposalRevision, validateCreateScenesPayload } from '../../../shared/projectState';
 import {
@@ -40,16 +44,6 @@ import {
 } from '../../../shared/kokoroVoices';
 import { parseProductLine } from '../../../shared/quickProductLine';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
-
-const TEMPLATES = [
-  'Review sản phẩm',
-  'Review sản phẩm (có TVC)',
-  'Nấu ăn (công thức)',
-  'Kể chuyện / Đạo lý',
-  'Làm phim',
-  'Người dẫn + cảnh sản phẩm',
-  'Drama gia đình'
-];
 
 const VISUAL_STYLES = ['Vlog thực tế', 'Điện ảnh', 'Review sản phẩm', 'Livestream bán hàng', 'Hoài cổ 90s', 'Hoạt hình 3D'];
 const MOODS = ['Tự nhiên, điềm đạm', 'Vui tươi, năng động', 'Chuyên gia, điềm tĩnh'];
@@ -130,7 +124,6 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     setCastCharacterIds,
     addCharacterToCast,
     removeCharacterFromCast,
-    setShowMuseAccountDrawer,
     aiPromptStatus: externalAiPromptStatus,
     bgMode,
     setBgMode,
@@ -155,7 +148,10 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     unassignedImages,
     assignUnassignedImage,
     discardUnassignedImage,
-    createNewProject,
+    setShowNewProjectModal,
+    projects,
+    setActiveProjectId,
+    queueCloneProductions,
     addLog
   } = useApp();
 
@@ -166,6 +162,10 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const [showPresetModal, setShowPresetModal] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [imageAssignTarget, setImageAssignTarget] = useState<Record<string, string>>({});
+  const [reviewUnscopedImages, setReviewUnscopedImages] = useState(false);
+  const projectImages = unassignedImages.filter((image) => image.projectId === activeProject.id);
+  const unscopedImages = unassignedImages.filter((image) => !image.projectId);
+  const visiblePendingImages = reviewUnscopedImages ? [...projectImages, ...unscopedImages] : projectImages;
   const commonStylePrompt = activeProject.commonStylePrompt || '';
   const setCommonStylePrompt = (commonStylePrompt: string) => updateProjectById(activeProject.id, (project) => ({ ...project, commonStylePrompt }));
   const [missingMediaScenes, setMissingMediaScenes] = useState<string[]>([]);
@@ -252,6 +252,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const [sampleErrors, setSampleErrors] = useState<Record<string, string | undefined>>({});
   const sampleJob = sampleJobs[activeProject.id];
   const cloneProducts = activeProject.cloneProducts || [];
+  const [cloneExportJobId, setCloneExportJobId] = useState<string>();
   const [cloneSending, setCloneSending] = useState(false);
   const [detailReadingShop, setDetailReadingShop] = useState(false);
   const [detailShopStatus, setDetailShopStatus] = useState('');
@@ -562,13 +563,14 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
       `Sản phẩm: ${product.title || 'Chưa đặt tên'} ${product.price ? `(${product.price})` : ''}.`,
       product.description ? `Mô tả sản phẩm: ${product.description.slice(0, 400)}` : '',
       `Mẫu kịch bản: ${scriptCfg.template} | Kiểu quay: ${scriptCfg.cameraMode}${scriptCfg.animalSpeaking ? ' | Nhân vật là động vật biết nói' : ''}.`,
+      scriptTemplateInstruction(scriptCfg.template),
       `Phong cách hình ảnh: ${scriptCfg.visualStyle} | Biểu cảm: ${scriptCfg.mood}.`,
       `Thoại: ${scriptCfg.hasDialogue ? `Có thoại (${scriptCfg.language}, vùng ${scriptCfg.region}, cách nói ${scriptCfg.speechStyle}, tốc độ ${scriptCfg.speed})` : 'Không thoại (dialogue rỗng)'}.`,
       dialogueReviewInstruction(scriptCfg),
       `Hook cảnh 1: ${scriptCfg.hookType} | CTA cuối: ${scriptCfg.ctaType}.`,
       bgLine,
       castList.length > 0 ? `Dàn nhân vật:\n${castList.join('\n')}` : 'Nhân vật: tự chọn phù hợp.',
-      `Ý tưởng video:\n${scriptCfg.generalIdea || 'Review trải nghiệm thực tế sản phẩm.'}`,
+      scriptCfg.generalIdea ? `Ý tưởng video:\n${scriptCfg.generalIdea}` : '',
       'Chỉ dùng mã nhân vật từ dàn đã gửi. Nếu tự chọn nhân vật, dùng characterIds rỗng và bỏ speakerId của nhân vật đó.',
       `Trả về DUY NHẤT 1 khối mã JSON hợp lệ theo schema sau:`,
       `{"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...",${dialogueFields},"durationSec":10,"characterIds":["..."],"hasProduct":true}]}`
@@ -743,60 +745,6 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     }
   };
 
-  const handleQuickGenerateDraft = () => {
-    const items = quickTitles;
-    if (items.length === 0) {
-      addLog('Vui lòng nhập ít nhất 1 sản phẩm ở chế độ Làm nhanh.', 'warning');
-      return;
-    }
-    if (scenes.length && !window.confirm('Thay toàn bộ cảnh hiện tại bằng bản nháp Làm nhanh?')) return;
-    const variants = Math.max(1, Math.min(5, Math.floor(quickDraft.variants) || 1));
-    const list: SceneItem[] = [];
-    let idx = 1;
-    for (const line of items) {
-      // Bản nháp dùng dữ liệu thật từ quickProducts (P0-3): dòng dán có thể
-      // chứa cả tên/giá/hoa hồng + link affiliate — tách tên sạch bằng
-      // parseProductLine, rồi tra sản phẩm đã đọc được (tên/giá/mô tả/ghi chú).
-      // Lời thoại KHÔNG BAO GIỜ chứa URL (trước đây đọc nguyên văn cả dòng
-      // dán, kể cả link affiliate, thành lời thoại).
-      const parsed = parseProductLine(line);
-      const entry = (activeProject.quickProducts || []).find(
-        (item) => item.title.trim() === line.trim() || (parsed.title && item.title.trim() === parsed.title)
-      );
-      const cleanTitle = entry?.title || parsed.title || line.replace(/https?:\/\/\S+/gi, '').trim();
-      if (!cleanTitle) continue;
-      for (let v = 1; v <= variants; v++) {
-        const label = variants > 1 ? `${cleanTitle} (Biến thể ${v})` : cleanTitle;
-        const realData = [
-          entry?.price ? `giá ${entry.price}` : '',
-          entry?.description ? entry.description.slice(0, 200) : '',
-          entry?.note ? `Lưu ý: ${entry.note}` : ''
-        ].filter(Boolean).join(' — ');
-        list.push({
-          id: crypto.randomUUID(),
-          index: idx++,
-          quickProductTitle: cleanTitle,
-          quickVariantIndex: v,
-          visualPrompt: `Làm nhanh: ${label}. ${scriptCfg.visualStyle}, ${scriptCfg.aspectRatio}. ${scriptCfg.generalIdea || ''}${realData ? ` Sản phẩm: ${realData}` : ''}`,
-          dialogue: scriptCfg.hasDialogue ? `Hôm nay mình giới thiệu ${cleanTitle}.` : '',
-          hasProduct: true,
-          muteOnMerge: false,
-          imageApproved: false,
-          status: 'pending'
-        });
-      }
-    }
-    if (list.length === 0) {
-      addLog('Không tách được tên sản phẩm nào từ các dòng đã dán.', 'warning');
-      return;
-    }
-    updateProjectById(activeProject.id, (project) => ({
-      ...project, scenes: list, studioView: 'scenes', studioStep: 'step1'
-    }));
-    setSelectedSceneId(list[0].id);
-    addLog(`[Làm nhanh] Đã tạo ${list.length} cảnh (${items.length} SP × ${variants} biến thể).`);
-  };
-
   const handleQuickEnqueueAll = async () => {
     if (scenes.length === 0) return;
     if (scenes.some((scene) => !scene.imageUrl && !scene.imageMediaId)) {
@@ -887,8 +835,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const handleClonePushDraft = () => {
     const parts = cloneNotes.split(/[•\n]/).map((line) => line.trim()).filter(Boolean).slice(0, 20);
     const useSampleDialogue = scriptCfg.hasDialogue && activeProject.cloneUseTranscript && Boolean(sampleTranscript?.segments.length);
-    const bounds = sampleInspection ? [0, ...sampleInspection.cutsSec.slice(0, 19), sampleInspection.scannedSec]
-      : useSampleDialogue && sampleTranscript ? [0, sampleTranscript.scannedSec] : [];
+    const bounds = getCloneSampleBounds(sampleInspection, useSampleDialogue ? sampleTranscript?.scannedSec : undefined);
     const count = parts.length || bounds.length - 1;
     if (count <= 0 || (scenes.length && !window.confirm('Thay toàn bộ cảnh hiện tại bằng bản nháp mới?'))) return;
     const prod = cloneNewProduct.trim() || product.title.trim() || 'Sản phẩm mới';
@@ -915,18 +862,50 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
 
   const updateCfg = (patch: Partial<typeof scriptCfg>) => setScriptCfg((p) => ({ ...p, ...patch }));
 
-  const handleVoiceNameChange = (nextVoiceName: string) => {
+  const handleVoiceNameChange = (nextVoiceName: string, region = scriptCfg.region, mood = scriptCfg.mood) => {
     const kokoro = kokoroVoiceByVoiceName(nextVoiceName);
     if (kokoro) {
-      updateCfg({ voiceName: nextVoiceName, voiceId: kokoro.code, ttsProvider: 'cit' });
+      updateCfg({ region, mood, voiceName: nextVoiceName, voiceId: kokoro.code, ttsProvider: 'cit' });
       return;
     }
     const preset = resolvePresetForVoiceName(nextVoiceName, scriptCfg.ttsProvider);
     if (scriptCfg.ttsProvider === 'cit' || scriptCfg.ttsProvider === 'vieneu') {
-      updateCfg({ voiceName: nextVoiceName, voiceId: preset || DEFAULT_VOICE_ID });
+      updateCfg({ region, mood, voiceName: nextVoiceName, voiceId: preset || DEFAULT_VOICE_ID });
       return;
     }
-    updateCfg({ voiceName: nextVoiceName, voiceId: '' });
+    updateCfg({ region, mood, voiceName: nextVoiceName, voiceId: '' });
+  };
+
+  const addStudioCharacter = (character: CharacterRef) => {
+    addCharacterToCast(character.id);
+    if (activeProject.mode !== 'detail' || castCharacterIds.length > 0) return;
+
+    const mood = MOODS.includes(character.mood) ? character.mood : scriptCfg.mood;
+    if (character.voiceBinding) {
+      updateCfg({
+        region: character.region,
+        mood,
+        ttsProvider: character.voiceBinding.provider,
+        voiceName: character.voiceBinding.name,
+        voiceId: character.voiceBinding.voiceId
+      });
+    } else if (character.voice.trim()) {
+      handleVoiceNameChange(character.voice, character.region, mood);
+    } else {
+      updateCfg({ region: character.region, mood });
+    }
+  };
+
+  const handleVoiceRegionChange = (region: string) => {
+    const voices = VOICES_BY_REGION[region] || [];
+    const isRegionalVoice = (VOICES_BY_REGION[scriptCfg.region] || []).includes(scriptCfg.voiceName);
+    if (activeProject.mode !== 'detail' || !isRegionalVoice || voices.length === 0 || voices.includes(scriptCfg.voiceName)) {
+      updateCfg({ region });
+      return;
+    }
+    const gender = scriptCfg.voiceName.split(' ')[0];
+    const nextVoice = voices.find((voice) => voice.startsWith(gender + ' ')) || voices[0];
+    handleVoiceNameChange(nextVoice, region);
   };
 
   const handleProviderChange = (nextProvider: typeof scriptCfg.ttsProvider) => {
@@ -1065,19 +1044,21 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     if (cloneRewritingId) return;
     setCloneRewritingId(item.id);
     const reqId = `clone-rewrite-${crypto.randomUUID()}`;
-    const transcriptSummary = (sampleTranscript?.segments || [])
-      .map((s) => `${s.startSec.toFixed(1)}-${s.endSec.toFixed(1)}s: ${s.text}`)
-      .join('\n');
-    const inspectionSummary = sampleInspection
-      ? `Thời lượng ${sampleInspection.durationSec.toFixed(1)}s, ${sampleInspection.cutsSec.length + 1} nhịp cắt.`
-      : '';
+    const bounds = getCloneSampleBounds(sampleInspection, sampleTranscript?.scannedSec);
+    const rhythm = bounds.slice(1).map((end, index) => {
+      const start = bounds[index];
+      const hasSpeech = sampleTranscript?.segments.some((segment) => segment.startSec < end && segment.endSec > start);
+      return `Cảnh ${index + 1}: ${start.toFixed(1)}–${end.toFixed(1)} giây${hasSpeech ? ', có thoại trong mẫu' : ''}.`;
+    }).join('\n');
     const dialogueFields = scriptCfg.hasDialogue ? '"dialogue":"...","dialogueLines":[{"speakerId":"...","text":"..."}]' : '"dialogue":"","dialogueLines":[]';
     const prompt = [
-      `Viết lại kịch bản quay/dựng video review bằng tiếng Việt cho sản phẩm "${item.title}"${item.price ? ` (giá ${item.price})` : ''}, giữ đúng nhịp của video mẫu.`,
+      `Viết lại kịch bản quay/dựng theo mẫu "${scriptCfg.template}" cho sản phẩm "${item.title}"${item.price ? ` (giá ${item.price})` : ''}, tham khảo nhịp của video mẫu.`,
+      scriptTemplateInstruction(scriptCfg.template),
       item.description ? `Mô tả sản phẩm: ${item.description.slice(0, 400)}` : '',
-      inspectionSummary,
+      sampleInspection ? `Tệp mẫu hiện tại dài ${sampleInspection.durationSec.toFixed(1)} giây, ${sampleInspection.hasAudio ? 'có âm thanh' : 'không có luồng âm thanh'}. Chỉ lấy nhịp từ mốc đã đo bên dưới.` : '',
+      rhythm ? `Nhịp tham chiếu đã đo:\n${rhythm}` : '',
       cloneNotes ? `Ghi chú cảnh video mẫu:\n${cloneNotes}` : '',
-      transcriptSummary ? `Lời chép video mẫu:\n${transcriptSummary}` : '',
+      'Viết lời và hình ảnh nguyên bản cho sản phẩm mới. Dùng thời điểm chuyển cảnh và vị trí thoại làm tham chiếu nhịp.',
       dialogueReviewInstruction({ ...scriptCfg, reviewDialogueNatural: true }),
       'Trả về DUY NHẤT 1 khối mã JSON hợp lệ theo schema sau:',
       `{"action":"create_scenes","aspectRatio":"${scriptCfg.aspectRatio}","scenes":[{"visualPrompt":"...",${dialogueFields},"durationSec":10,"hasProduct":true}]}`
@@ -1096,7 +1077,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
       }
       let nextScriptText = res.text;
       try {
-        const parsed = JSON.parse(res.text);
+        const parsed = JSON.parse(res.text.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, ''));
         if (Array.isArray(parsed?.scenes) && parsed.scenes.length > 0) {
           nextScriptText = parsed.scenes.map((sc: any, i: number) =>
             `Cảnh ${i + 1} (hình): ${sc.visualPrompt || ''}${sc.dialogue ? `\nCảnh ${i + 1}: "${sc.dialogue}"` : ''}`
@@ -1105,12 +1086,17 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
       } catch {
         // Fallback giữ nguyên res.text nếu không parse được JSON.
       }
-      updateProjectById(activeProject.id, (current) => ({
-        ...current,
-        cloneProducts: current.cloneProducts.map((entry) =>
-          entry.id === item.id ? { ...entry, scriptText: nextScriptText } : entry)
-      }));
-      addLog(`[Sao chép ý tưởng] Đã viết kịch bản AI cho "${item.title}".`);
+      updateProjectById(activeProject.id, (current) => {
+        const target = current.cloneProducts.find((entry) => entry.id === item.id);
+        if (current.cloneSampleVideo?.mediaId !== sampleMediaId || (current.cloneNotes || '') !== cloneNotes ||
+          !target || target.title !== item.title || target.description !== item.description ||
+          target.price !== item.price || target.scriptText !== item.scriptText) return current;
+        return {
+          ...current,
+          cloneProducts: current.cloneProducts.map((entry) =>
+            entry.id === item.id ? { ...entry, scriptText: nextScriptText } : entry)
+        };
+      });
     } catch (err: any) {
       addLog('[Sao chép ý tưởng] ' + (err?.message || 'Lỗi viết kịch bản AI.'), 'error');
     } finally {
@@ -1160,15 +1146,9 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
       id: `scene-${Date.now()}-${i + 1}`,
       index: i + 1,
       durationSec: 10,
-      visualPrompt: `Cảnh ${i + 1}/${count}: ${charAnchor}.${bgAnchor} Trải nghiệm & cận cảnh ${product.title || 'sản phẩm'}. ${scriptCfg.generalIdea || ''}`,
-      dialogue: !scriptCfg.hasDialogue
-        ? ''
-        : i === 0
-          ? `Mọi người ơi, ${product.title || 'sản phẩm này'} đang cực hot vì chất lượng vượt mong đợi!`
-          : i === count - 1
-            ? `Bấm xem ngay ở góc trái màn hình để nhận ưu đãi nhé!`
-            : `Điểm mình thích nhất ở ${product.title || 'sản phẩm'} là trải nghiệm thực tế cực kỳ tiện lợi.`,
-      hasProduct: true,
+      visualPrompt: `Cảnh ${i + 1}/${count}: ${charAnchor}.${bgAnchor} ${scriptTemplateScene(scriptCfg.template, i, count)}. ${product.title.trim() ? `Sản phẩm tham chiếu: ${product.title.trim()}. ` : ''}${scriptCfg.generalIdea || ''}`.trim(),
+      dialogue: '',
+      hasProduct: Boolean(product.title.trim() || product.lockedImages.length),
       muteOnMerge: false,
       imageApproved: false,
       status: 'pending'
@@ -1176,11 +1156,34 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     updateProjectById(activeProject.id, (project) => project.scenes.length > 0 ? project : {
       ...project, scenes: generated, commonStylePrompt: draftStylePrompt, studioView: 'scenes', studioStep: 'step1'
     });
-    addLog(`[Tạo bản nháp] AI chưa sẵn sàng. Bản nháp cục bộ chỉ dùng khi dự án ${activeProject.name} vẫn chưa có cảnh.`);
+    addLog(`[Tạo bản nháp] AI chưa sẵn sàng. Đã chuẩn bị khung cảnh theo mẫu ${scriptCfg.template}.` +
+      (scriptCfg.hasDialogue ? ' Thêm lời thoại trước khi tạo video.' : ''));
   };
 
   const updateScene = (id: string, patch: Partial<SceneItem>) => {
     setScenes((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  };
+
+  const addManualScene = () => {
+    const id = crypto.randomUUID();
+    const hasProduct = Boolean(product.title.trim() || product.lockedImages.length);
+    updateProjectById(activeProject.id, (project) => ({
+      ...project,
+      studioView: 'scenes',
+      studioStep: 'step1',
+      scenes: [...project.scenes, {
+        id,
+        index: project.scenes.length + 1,
+        durationSec: 10,
+        visualPrompt: '',
+        dialogue: '',
+        hasProduct,
+        muteOnMerge: false,
+        imageApproved: false,
+        status: 'pending'
+      }]
+    }));
+    setSelectedSceneId(id);
   };
 
   const changeSceneMedia = (projectId: string, sceneId: string, change: (scene: SceneItem) => SceneItem) => {
@@ -1226,11 +1229,19 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
       }));
       return;
     }
+    if (activeProject.mode === 'quick') {
+      onBackToQuick?.();
+      return;
+    }
     if (!canStep2) return;
     const id = crypto.randomUUID();
     updateProjectById(projectId, (project) => ({
       ...project,
-      studioAutoRun: { ...startStudioAutoRun(id, project.quickJobs), sceneIds: project.studioAutoRun?.status === 'paused' ? project.studioAutoRun.sceneIds : undefined }
+      studioAutoRun: {
+        ...startStudioAutoRun(id, project.quickJobs),
+        sceneIds: project.cloneProduction?.sceneIds ?? (project.studioAutoRun?.status === 'paused' ? project.studioAutoRun.sceneIds : undefined),
+        autoApproveImages: project.cloneProduction ? true : undefined
+      }
     }));
     if (scenes.length === 0) {
       setInspectorTab('ai');
@@ -1247,6 +1258,10 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const doneVideos = (scenes || []).filter(hasSceneVideo).length;
   const hasAnyClip = doneVideos > 0 || (capturedClips || []).length > 0;
   const canStep2 = Boolean(product.title.trim() || product.lockedImages.length > 0 || scriptCfg.generalIdea.trim());
+  const nextDetailStep = activeProject.mode !== 'detail' ? 0
+    : scenes.length === 0 ? 1
+    : doneImages < scenes.length ? 2
+    : doneVideos < scenes.length ? 3 : 4;
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', height: '100%', overflow: 'hidden' }}>
@@ -1265,7 +1280,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
           <div style={{ textAlign: 'center', marginBottom: 10 }}>
             <div style={{ fontWeight: 800, fontSize: 16, color: '#f472b6', letterSpacing: 0.5 }}>NEXUS VIDEO AI PRO</div>
             <div className="row" style={{ justifyContent: 'center', marginTop: 6 }}>
-              <button className="btn" style={{ fontSize: 11, padding: '4px 10px' }} onClick={() => createNewProject('detail')}>
+              <button className="btn" style={{ fontSize: 11, padding: '4px 10px' }} onClick={() => setShowNewProjectModal(true)}>
                 DỰ ÁN MỚI (TAB MỚI)
               </button>
               <button className="btn" style={{ fontSize: 11, padding: '4px 10px' }} disabled={reloading}
@@ -1291,9 +1306,9 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
               <span style={{ fontSize: 12, color: museOpenCount > 0 ? '#4ade80' : '#facc15' }}>
                 {museOpenCount > 0 ? `● Muse đang mở (${museOpenCount} luồng)` : '○ Muse chưa mở'}
               </span>
-              <button className="btn" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => setShowMuseAccountDrawer(true)}>
+              <MuseAccountTrigger className="btn" style={{ padding: '3px 8px', fontSize: 11 }}>
                 <Eye size={12} /> Quản lý Muse
-              </button>
+              </MuseAccountTrigger>
             </div>
             {missingMediaScenes.length > 0 && (
               <div style={{ fontSize: 11.5, color: '#facc15', marginTop: 4 }}>
@@ -1368,8 +1383,8 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                 </div>;
               })}
               <div className="row" style={{ gap: 6 }}>
-                <button className="btn btn-yellow" style={{ flex: 1, fontSize: 11.5 }} onClick={handleQuickGenerateDraft}>
-                  Tạo bản nháp nhanh
+                <button className="btn btn-yellow" style={{ flex: 1, fontSize: 11.5 }} disabled={!onBackToQuick} onClick={onBackToQuick}>
+                  Thiết lập số cảnh và tạo video
                 </button>
                 <button className="btn btn-primary" style={{ flex: 1, fontSize: 11.5 }} disabled={scenes.length === 0} onClick={handleQuickEnqueueAll}>
                   {scenes.some((scene) => !scene.imageUrl && !scene.imageMediaId) ? 'Xếp hàng tạo ảnh' : scenes.some((scene) => !scene.imageApproved) ? 'Kiểm tra ảnh chờ duyệt' : 'Xếp hàng tạo clip'}
@@ -1568,16 +1583,29 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                     })}
                   </div>
                 )}
-                <textarea className="textarea" aria-label={'Kịch bản Muse cho ' + item.title} placeholder="Nhập kịch bản đã duyệt" value={item.scriptText}
+                <textarea className="textarea" aria-label={'Kịch bản Muse cho ' + item.title} placeholder="Cảnh 1 (hình): Mô tả hình ảnh" value={item.scriptText}
                   onChange={(event) => {
                     const scriptText = event.target.value;
                     updateProjectById(activeProject.id, (current) => ({ ...current, cloneProducts: current.cloneProducts.map((entry) =>
                       entry.id === item.id ? { ...entry, scriptText } : entry) }));
                   }} />
               </div>)}
-              <button className="btn btn-ruby" disabled={cloneSending || !cloneProducts.some(canQueueCloneProduct)} onClick={() => void enqueueCloneVideos()}>
-                Tạo {cloneProducts.filter(canQueueCloneProduct).length} video
+              <CloneBackgroundPicker key={activeProject.id} />
+              <button className="btn btn-ruby" disabled={cloneSending || !cloneProducts.some(canQueueCloneProduct)} onClick={() => {
+                try {
+                  queueCloneProductions(activeProject);
+                } catch (error) {
+                  addLog(error instanceof Error ? error.message : 'Kịch bản chưa hợp lệ.', 'warning');
+                }
+              }}>
+                Tạo {getCloneVideoCount(activeProject, cloneProducts)} video
               </button>
+              {projects.filter((item) => item.cloneProduction?.parentId === activeProject.id).map((item) => (
+                <button key={item.id} className="btn" onClick={() => setActiveProjectId(item.id)}>
+                  {item.name} · {item.cloneProduction?.sceneIds.filter((id) =>
+                    item.scenes.some((scene) => scene.id === id && hasSceneVideo(scene))).length}/{item.cloneProduction?.sceneIds.length} clip · Mở
+                </button>
+              ))}
             </div>
           )}
 
@@ -1593,7 +1621,8 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
               style={{ padding: '6px 9px', fontSize: 11.5, whiteSpace: 'nowrap' }}
               onClick={() => {
                 if (castPickerId) {
-                  addCharacterToCast(castPickerId);
+                  const character = characters.find((item) => item.id === castPickerId);
+                  if (character) addStudioCharacter(character);
                   setCastPickerId('');
                 } else {
                   setShowCharModal(true);
@@ -1747,7 +1776,8 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
           {/* KIỂU VIDEO */}
           <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>KIỂU VIDEO</div>
           <select className="select" style={{ marginBottom: 8 }} value={scriptCfg.template} onChange={(e) => updateCfg({ template: e.target.value })}>
-            {TEMPLATES.map((t) => <option key={t} value={t}>{t}</option>)}
+            {!SCRIPT_TEMPLATES.some((template) => template === scriptCfg.template) && <option value={scriptCfg.template}>{scriptCfg.template}</option>}
+            {SCRIPT_TEMPLATES.map((template) => <option key={template} value={template}>{template}</option>)}
           </select>
 
           <div className="seg-group" style={{ marginBottom: 8 }}>
@@ -1837,7 +1867,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                 <option key={lang} value={lang}>{lang}</option>
               ))}
             </select>
-            <select className="select" value={scriptCfg.region} onChange={(e) => updateCfg({ region: e.target.value })}>
+            <select className="select" value={scriptCfg.region} onChange={(e) => handleVoiceRegionChange(e.target.value)}>
               {REGIONS.map((region) => (
                 <option key={region} value={region}>{region}</option>
               ))}
@@ -1971,7 +2001,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
           <button
             className="btn btn-auto-create"
             style={{ width: '100%', justifyContent: 'center', marginBottom: 8, padding: '10px 14px' }}
-            disabled={(!canStep2 || isGeneratingScript) && autoRun?.status !== 'running'}
+            disabled={activeProject.mode !== 'quick' && (!canStep2 || isGeneratingScript) && autoRun?.status !== 'running'}
             onClick={handleAutoCreate}
           >
             <Zap size={15} /> {autoRun?.status === 'running' ? 'TẠM DỪNG TỰ ĐỘNG' : autoRun?.status === 'paused' ? 'TIẾP TỤC TỰ ĐỘNG' : 'TỰ ĐỘNG TẠO'}
@@ -1996,37 +2026,37 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
               className={`btn ${scenes.length === 0 ? 'btn-yellow' : 'btn-success'}`}
               style={{ justifyContent: 'space-between' }}
               disabled={!canStep2 || isGeneratingScript}
-              onClick={handleGenerateScript}
+              onClick={activeProject.mode === 'quick' ? onBackToQuick : handleGenerateScript}
             >
               <span>{isGeneratingScript ? '1. Đang lập kịch bản...' : '1. Tạo bản nháp'}</span>
               <span>{scenes.length > 0 ? `${scenes.length} cảnh` : 'TIẾP THEO'}</span>
             </button>
             <button
-              className={`btn ${doneImages === scenes.length && scenes.length > 0 ? 'btn-success' : ''}`}
+              className={`btn ${nextDetailStep === 2 ? 'btn-yellow' : doneImages === scenes.length && scenes.length > 0 ? 'btn-success' : ''}`}
               style={{ justifyContent: 'space-between' }}
               disabled={scenes.length === 0}
               onClick={handleGenerateAllImages}
             >
               <span>2. Tạo ảnh tất cả cảnh</span>
-              {scenes.length === 0 ? <Lock size={13} /> : <span>{doneImages}/{scenes.length}</span>}
+              {scenes.length === 0 ? <Lock size={13} /> : <span>{doneImages}/{scenes.length}{nextDetailStep === 2 && ' · Tiếp theo'}</span>}
             </button>
             <button
-              className={`btn ${doneVideos === scenes.length && scenes.length > 0 ? 'btn-success' : ''}`}
+              className={`btn ${nextDetailStep === 3 ? 'btn-yellow' : doneVideos === scenes.length && scenes.length > 0 ? 'btn-success' : ''}`}
               style={{ justifyContent: 'space-between' }}
               disabled={scenes.length === 0}
               onClick={handleGenerateAllVideos}
             >
               <span>3. Tạo video tất cả cảnh</span>
-              {scenes.length === 0 ? <Lock size={13} /> : <span>{doneVideos}/{scenes.length}</span>}
+              {scenes.length === 0 ? <Lock size={13} /> : <span>{doneVideos}/{scenes.length}{nextDetailStep === 3 && ' · Tiếp theo'}</span>}
             </button>
             <button
-              className={`btn ${studioView === 'merge' ? 'btn-yellow' : ''}`}
+              className={`btn ${studioView === 'merge' || nextDetailStep === 4 ? 'btn-yellow' : ''}`}
               style={{ justifyContent: 'space-between' }}
               disabled={!hasAnyClip}
               onClick={() => navigateToStep('step4', activeProject.id)}
             >
               <span>4. Ghép phim</span>
-              {!hasAnyClip ? <Lock size={13} /> : <span>Mở</span>}
+              {!hasAnyClip ? <Lock size={13} /> : <span>{nextDetailStep === 4 ? 'Tiếp theo' : 'Mở'}</span>}
             </button>
           </div>
         </div>
@@ -2070,6 +2100,11 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
             })}
           </div>
           <div className="row" style={{ gap: 6 }}>
+            {activeProject.mode === 'detail' && studioView !== 'merge' && scenes.length > 0 && (
+              <button type="button" className="btn" style={{ fontSize: 11.5 }} onClick={addManualScene}>
+                + Thêm cảnh
+              </button>
+            )}
             <button className={`btn ${inspectorTab === 'preview' ? 'btn-yellow' : ''}`} style={{ fontSize: 11.5 }} onClick={() => setInspectorTab('preview')}>
               Xem trước
             </button>
@@ -2079,19 +2114,27 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: isNarrow ? '1fr' : '1fr 290px', gap: 14, alignItems: 'start', flex: 1 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: isNarrow || (activeProject.mode === 'detail' && scenes.length === 0 && inspectorTab === 'preview') ? '1fr' : '1fr 290px', gap: 14, alignItems: 'start', flex: 1 }}>
           <div>
             {studioView === 'merge' ? (
-              <Step4MergeExportTab key={activeProject.id} />
+              <>
+                {cloneExportJobId && <button className="btn" type="button" onClick={() => setCloneExportJobId(undefined)}>
+                  Quay về ghép toàn dự án
+                </button>}
+                <Step4MergeExportTab key={cloneExportJobId ?? activeProject.id} cloneJobId={cloneExportJobId} />
+              </>
             ) : scenes.length === 0 ? (
           <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', color: 'var(--muted)' }}>
             <Sparkles size={42} color="#831843" style={{ marginBottom: 14 }} />
             <div style={{ fontSize: 15, fontWeight: 700, color: '#60a5fa', marginBottom: 6 }}>
-              THÊM ẢNH, NHẬP Ý TƯỞNG RỒI BẤM "1. LẬP KỊCH BẢN"
+              Thêm tư liệu và ý tưởng, rồi chọn Tạo bản nháp
             </div>
             <div style={{ fontSize: 13 }}>
               Quy trình: 1. Lập kịch bản → 2. Tạo ảnh từng cảnh (duyệt nhân vật, sản phẩm) → 3. Tạo video → 4. Ghép phim
             </div>
+            {activeProject.mode === 'detail' && <button type="button" className="btn" style={{ marginTop: 16 }} onClick={addManualScene}>
+              Tạo cảnh thủ công
+            </button>}
           </div>
         ) : (
           <div>
@@ -2489,7 +2532,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
           </div>
 
           {/* Vùng xem / Ngăn AI theo dự án */}
-          <aside className="card" style={{ marginBottom: 0, padding: 12 }}>
+          {(activeProject.mode !== 'detail' || scenes.length > 0 || inspectorTab === 'ai') && <aside className="card" style={{ marginBottom: 0, padding: 12 }}>
             {inspectorTab === 'preview' ? (
               <div>
                 <div style={{ fontSize: 12, fontWeight: 800, color: '#facc15', marginBottom: 8 }}>VÙNG XEM & THỨ TỰ GHÉP</div>
@@ -2580,11 +2623,11 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                 </button>
               </div>
             )}
-          </aside>
+          </aside>}
         </div>
 
         {/* Khay tác vụ */}
-        {((activeProject.quickJobs || []).length > 0 || (unassignedImages || []).length > 0) && (
+        {(activeProject.quickJobs.length > 0 || projectImages.length > 0 || unscopedImages.length > 0) && (
           <div className="card" style={{ marginBottom: 0, padding: 10 }}>
             <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
               <span style={{ fontSize: 12, fontWeight: 700, color: '#facc15' }}>
@@ -2597,6 +2640,13 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
               ).map((job) => (
                 <div className="row" key={job.id}>
                   <span>{job.title} — {job.status === 'queued' && !job.error ? museQueueWaitByJobId.get(job.id)?.reason || job.stepText : job.stepText}{job.error ? ' · ' + job.error : ''}</span>
+                  {activeProject.mode === 'clone' && job.status === 'done' && job.workName &&
+                    capturedClips.some((clip) => clip.workName === job.workName) && (
+                    <button className="btn" type="button" onClick={() => {
+                      setCloneExportJobId(job.id);
+                      updateProjectById(activeProject.id, (project) => ({ ...project, studioView: 'merge', studioStep: 'step4' }));
+                    }}>Ghép và xuất video này</button>
+                  )}
                   {activeProject.mode === 'clone' && job.productId && ['failed', 'interrupted'].includes(job.status) && (
                     <button className="btn" disabled={cloneSending || !cloneProducts.some((item) => item.id === job.productId && canQueueCloneProduct(item))}
                       onClick={() => void enqueueCloneVideos(job)}>Thử lại</button>
@@ -2609,12 +2659,16 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                   <MuseJobActions job={job} imageMediaId={job.kind === 'video' ? scenes.find((scene) => scene.id === job.sceneId)?.imageMediaId : undefined} />
                 </div>
               ))}
-              {(unassignedImages || []).length > 0 && (
+              {unscopedImages.length > 0 && <button type="button" className="btn" aria-expanded={reviewUnscopedImages}
+                onClick={() => setReviewUnscopedImages((open) => !open)}>
+                {reviewUnscopedImages ? 'Ẩn ảnh chưa rõ nguồn' : `Xem ảnh chưa rõ nguồn (${unscopedImages.length})`}
+              </button>}
+              {visiblePendingImages.length > 0 && (
                 <div style={{ width: '100%' }}>
                   <div style={{ fontSize: 12, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>
-                    ẢNH CHỜ GÁN ({(unassignedImages || []).length}) — ảnh Muse trả về nhưng chưa xác định đúng cảnh, chọn cảnh để gán tay
+                    ẢNH CHỜ GÁN ({visiblePendingImages.length})
                   </div>
-                  {(unassignedImages || []).map((img) => {
+                  {visiblePendingImages.map((img) => {
                     const runningImageJobs = (activeProject.quickJobs || []).filter((j) => j.kind === 'image' && j.status === 'running' && j.laneId === img.laneId && j.runId);
                     const target = runningImageJobs.find((job) => job.runId === imageAssignTarget[img.id]);
                     return (
@@ -2643,7 +2697,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
         )}
       </main>
 
-      <CharacterLibraryModal open={showCharModal} onClose={() => setShowCharModal(false)} />
+      <CharacterLibraryModal onUseCharacter={addStudioCharacter} open={showCharModal} onClose={() => setShowCharModal(false)} />
       <VoiceLibraryModal open={showVoiceModal} onClose={() => setShowVoiceModal(false)} />
       <BackgroundLibraryModal open={showBgModal} onClose={() => setShowBgModal(false)} />
       <PresetLibraryModal open={showPresetModal} onClose={() => setShowPresetModal(false)} />

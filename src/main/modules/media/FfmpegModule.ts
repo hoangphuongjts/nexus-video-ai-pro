@@ -48,6 +48,7 @@ export class FfmpegModule implements AppModule {
   registerIpc(ipcMain: IpcMain): void {
     ipcMain.handle('ffmpeg:write', (_e, name: string, data: any) => this.write(name, data));
     ipcMain.handle('ffmpeg:read', (_e, name: string) => this.read(name));
+    ipcMain.handle('ffmpeg:stageLut', (_e, mediaId: string, workName: string) => this.stageLut(mediaId, workName));
     ipcMain.handle('ffmpeg:remove', (_e, name: string) => this.remove(name));
     ipcMain.handle('ffmpeg:run', (_e, args: string[], jobId?: string) => this.run(args, jobId));
     ipcMain.handle('ffmpeg:probeDuration', (_e, target: string) => this.probeDuration(target));
@@ -84,6 +85,17 @@ export class FfmpegModule implements AppModule {
     if (!fs.existsSync(target)) throw new Error(`Không tìm thấy file: ${name}`);
     const buf = fs.readFileSync(target);
     return { ok: true, base64: buf.toString('base64'), size: buf.length, path: target };
+  }
+
+  stageLut(mediaId: string, workName: string) {
+    if (!/^[\w-]+\/lut-\d+-[\w.-]+\.cube$/i.test(mediaId) || !/^merge-[a-f\d-]+\.cube$/i.test(workName)) {
+      throw new Error('Tham chiếu tệp màu LUT không hợp lệ.');
+    }
+    const media = this.mediaStore.resolveMedia(mediaId);
+    if (!media.exists) throw new Error('Không tìm thấy tệp màu LUT.');
+    const size = fs.statSync(media.path).size;
+    if (!size || size > 4 * 1024 * 1024) throw new Error('Tệp màu LUT phải nhỏ hơn hoặc bằng 4 MB.');
+    fs.copyFileSync(media.path, this.resolveSafe(workName));
   }
 
   remove(name: string) {

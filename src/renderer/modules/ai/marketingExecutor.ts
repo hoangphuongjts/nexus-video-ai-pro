@@ -205,7 +205,7 @@ export async function runAgentTextTask(
     if (muse.ready) {
       setTaskRunning(ctx, task.id, { waitReason: 'Đang chờ tài khoản Muse cho agent trả lời…' });
       try {
-        const res = await ctx.api.museAgent.chat(prompt);
+        const res = await ctx.api.museAgent.chat(prompt, task.kind === 'manager-reply' ? { timeoutMs: 90_000 } : undefined);
         if (res?.ok) {
           const content = String(res.text || '').trim();
           if (content) return applyAgentChatText(ctx, project, task, content, 'muse-agent');

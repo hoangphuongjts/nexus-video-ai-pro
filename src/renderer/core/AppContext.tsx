@@ -17,6 +17,7 @@ import type { MarketingRoomState } from '../../shared/marketingRoom';
 import { completeTask, failTask, createEmptyRoom, mergeRooms, normalizeRoom, reconcileRoomOnRestart } from '../../shared/marketingRoom';
 import { applyMuseJobStatusToRooms } from '../modules/ai/marketingExecutor';
 import { queueMuseScenes } from '../modules/workflow/museSceneJobs';
+import { buildCloneProductions } from '../modules/workflow/cloneProductions';
 import { nextStudioAutoStep, pauseStudioAutoWithoutScript, type StudioAutoRun } from '../modules/workflow/studioAutoCreate';
 
 export type ProjectMode = 'quick' | 'detail' | 'clone';
@@ -96,12 +97,18 @@ export interface MergeConfig {
   subEnabled: boolean;
   subStyle: 'TikTok' | 'Cổ điển' | 'Nền đen';
   subColor: 'Trắng' | 'Vàng';
+  subSize?: 'small' | 'medium' | 'large';
+  subPosition?: 'top' | 'middle' | 'bottom';
   endCardText: string;
   logoWorkName: string;
   logoMediaId?: string;
   logoPos: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  logoEnabled?: boolean;
   playbackSpeed: '1' | '1.15' | '1.25';
   audioProfile: 'standard' | 'whiteboard';
+  voiceSource?: 'auto' | 'clip' | 'tts' | 'file' | 'none';
+  originalAudioVolume?: number;
+  lut?: { name: string; mediaId: string };
   bgmTitle: string;
   bgmFileName: string;
   bgmMediaId?: string;
@@ -159,6 +166,7 @@ export interface QuickProduct {
   uploadedImages?: string[];
   selectedImages: string[];
   note: string;
+  backgroundId?: string;
   /** Hoa hồng affiliate tách từ dòng dán, VD "12% = 22.680đ" — chỉ hiển thị, không gửi cho Muse. */
   commission?: string;
 }
@@ -175,6 +183,7 @@ type MuseQueueSnapshot = { waitingJobs?: MuseQueueWait[] };
 
 export interface QuickJob {
   id: string;
+  awaitingReconcile?: boolean;
   portraitCharacterId?: string;
   portraitAngle?: string;
   portraitImageUrl?: string;
@@ -184,6 +193,7 @@ export interface QuickJob {
   kind?: 'image' | 'video';
   prompt?: string;
   productId: string;
+  cloneBackground?: CloneBackground;
   variantIndex?: number;
   laneId?: string;
   accountId?: string;
@@ -212,6 +222,7 @@ export interface UnassignedClip {
 
 export interface UnassignedImage {
   id: string;
+  projectId?: string;
   laneId: string;
   name: string;
   workName: string;
@@ -228,6 +239,12 @@ export interface CloneProduct {
   images: string[];
   selectedImages: string[];
   scriptText: string;
+}
+
+export interface CloneBackground {
+  id: string;
+  description: string;
+  mediaId?: string;
 }
 
 export interface ProjectData {
@@ -250,6 +267,7 @@ export interface ProjectData {
   studioStep?: 'step1' | 'step2' | 'step3' | 'step4';
   studioView?: 'scenes' | 'merge';
   studioAutoRun?: StudioAutoRun;
+  cloneProduction?: { parentId: string; productId: string; backgroundId?: string; sceneIds: string[] };
   quickScriptInput?: string;
   quickScriptDraft?: { aspectRatio: ScriptConfig['aspectRatio']; hasDialogue: boolean; sceneCount?: number; scenes: SceneItem[] };
   pendingAiProposals?: PendingAiProposal[];
@@ -266,7 +284,9 @@ export interface ProjectData {
   quickProducts: QuickProduct[];
   quickDraft?: { productLines: string; variants: number };
   quickMergeVariantKey?: string;
-  quickMergeContent?: Record<string, Partial<Pick<MergeConfig, 'manualVoiceFile' | 'manualVoiceMediaId' | 'caption' | 'coverImageUrl' | 'endCardText'>>>;
+  quickMergeContent?: Record<string, Partial<MergeConfig>>;
+  autoExportQuick?: boolean;
+  autoExportLocalVoice?: boolean;
   quickJobs: QuickJob[];
   cloneSampleVideo: {
     name: string;
@@ -286,6 +306,7 @@ export interface ProjectData {
   cloneUseTranscript?: boolean;
   cloneDraftProduct?: string;
   cloneProducts: CloneProduct[];
+  cloneBackgrounds?: CloneBackground[];
   updatedAt: string;
 }
 
@@ -293,6 +314,8 @@ export interface CompletedVideoItem {
   id: string;
   projectId?: string;
   mergeVariantKey?: string;
+  studioRunId?: string;
+  cloneJobId?: string;
   captionPath?: string;
   coverPath?: string;
   title: string;
@@ -399,7 +422,8 @@ interface AppContextValue {
   projects: ProjectData[];
   activeProjectId: string;
   setActiveProjectId: (id: string) => void;
-  createNewProject: (mode: ProjectMode) => void;
+  queueCloneProductions: (project: ProjectData) => void;
+  createNewProject: (mode: ProjectMode, preset?: Pick<PresetTemplate, 'scriptCfgPatch' | 'mergeCfgPatch'>) => void;
   closeProject: (id: string) => void;
   showNewProjectModal: boolean;
   setShowNewProjectModal: (v: boolean) => void;
@@ -416,7 +440,8 @@ interface AppContextValue {
   addCharacterToCast: (id: string) => void;
   removeCharacterFromCast: (id: string) => void;
   showMuseAccountDrawer: boolean;
-  setShowMuseAccountDrawer: (v: boolean) => void;
+  museAccountAnchor: HTMLButtonElement | null;
+  setMuseAccountAnchor: (anchor: HTMLButtonElement | null) => void;
   aiPromptStatus: { ok: boolean; requestId?: string; projectId?: string; provider?: string; message?: string } | null;
   setAiPromptStatus: (s: { ok: boolean; requestId?: string; projectId?: string; provider?: string; message?: string } | null) => void;
 
@@ -460,6 +485,7 @@ interface AppContextValue {
   discardMarketingAiAction: (projectId: string, taskId: string) => void;
 
   completedVideos: CompletedVideoItem[];
+  completedVideosLoaded: boolean;
   addCompletedVideo: (item: CompletedVideoItem) => void;
 
   museQueueWaitByJobId: ReadonlyMap<string, MuseQueueWait>;
@@ -494,7 +520,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   projectsRef.current = projects;
   const [activeProjectId, setActiveProjectIdState] = useState('proj-1');
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
-  const [showMuseAccountDrawer, setShowMuseAccountDrawer] = useState(false);
+  const [museAccountAnchor, setMuseAccountAnchor] = useState<HTMLButtonElement | null>(null);
+  const showMuseAccountDrawer = museAccountAnchor !== null;
   const [aiPromptStatus, setAiPromptStatus] = useState<{ ok: boolean; requestId?: string; projectId?: string; provider?: string; message?: string } | null>(null);
   const [publishDraftSeed, setPublishDraftSeed] = useState<{ title: string; description: string; videoPath: string } | null>(null);
   const [backgrounds, setBackgroundsState] = useState<BackgroundRef[]>([
@@ -544,6 +571,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   ]);
   const [completedVideos, setCompletedVideos] = useState<CompletedVideoItem[]>([]);
+  const [completedVideosLoaded, setCompletedVideosLoaded] = useState(false);
   const charactersRef = useRef(characters);
   charactersRef.current = characters;
 
@@ -638,6 +666,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (step.type === 'ready') {
         updateRun({ studioAutoRun: { ...run, status: 'ready' }, studioStep: 'step4', studioView: 'merge' });
         addLog('[Tự động tạo] ' + project.name + ' đã có đủ clip để ghép và xuất.');
+      }
+      if (step.type === 'approve-images') {
+        const ids = new Set(step.scenes.map(({ id }) => id));
+        updateProjectById(project.id, (current) => current.studioAutoRun?.id === run.id && current.studioAutoRun.status === 'running'
+          ? { ...current, scenes: current.scenes.map((scene) =>
+            ids.has(scene.id) && (scene.imageUrl || scene.imageMediaId) ? { ...scene, imageApproved: true } : scene) }
+          : current);
       }
       if (step.type !== 'queue') continue;
       if (!api?.museEnqueueBatch) {
@@ -745,10 +780,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (window as any).api?.store?.set('projects:activeId', id);
   };
 
-  const createNewProject = (mode: ProjectMode) => {
-    const id = `proj-${Date.now()}`;
-    const name = `Dự án ${projects.length + 1}`;
+  const createNewProject = (mode: ProjectMode, preset?: Pick<PresetTemplate, 'scriptCfgPatch' | 'mergeCfgPatch'>) => {
+    const id = 'proj-' + crypto.randomUUID();
+    const highestNumber = Math.max(0, ...projects.map(({ name }) => Number(/^Dự án (\d+)$/.exec(name)?.[1] ?? 0)));
+    const name = `Dự án ${highestNumber + 1}`;
     const created = createEmptyProject(id, name, mode);
+    if (preset) {
+      created.scriptCfg = { ...created.scriptCfg, ...preset.scriptCfgPatch };
+      if (created.mergeCfg && preset.mergeCfgPatch) created.mergeCfg = { ...created.mergeCfg, ...preset.mergeCfgPatch };
+    }
     const next = [...projects, created];
     setProjects(next);
     setActiveProjectIdState(id);
@@ -757,9 +797,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setActiveTab('step1');
   };
 
+  const queueCloneProductions = (source: ProjectData) => {
+    const children = buildCloneProductions(source, createEmptyProject);
+    setProjects((current) => {
+      if (!current.some(({ id }) => id === source.id)) return current;
+      const additions = children.filter((child) => !current.some(({ cloneProduction }) =>
+        cloneProduction?.parentId === source.id &&
+        cloneProduction.productId === child.cloneProduction?.productId &&
+        cloneProduction.backgroundId === child.cloneProduction?.backgroundId
+      ));
+      if (!additions.length) return current;
+      const next = [...current, ...additions];
+      void persistProjects(next);
+      return next;
+    });
+  };
+
   const closeProject = (id: string) => {
-    if (projects.length <= 1) return;
-    const next = projects.filter((p) => p.id !== id);
+    const remaining = projects.filter((p) => p.id !== id);
+    if (remaining.length === projects.length) return;
+    const next = remaining.length ? remaining : [createEmptyProject('proj-' + crypto.randomUUID(), 'Dự án 1', 'detail')];
     const nextActive = id === activeProjectId ? next[0].id : activeProjectId;
     setProjects(next);
     setActiveProjectIdState(nextActive);
@@ -778,7 +835,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     api.store.get('completedVideos').then((saved: CompletedVideoItem[]) => {
       if (Array.isArray(saved)) setCompletedVideos(saved);
-    });
+      setCompletedVideosLoaded(true);
+    }).catch(() => {});
     api.store.get('backgrounds:list').then((saved: BackgroundRef[]) => {
       if (Array.isArray(saved) && saved.length) setBackgroundsState(saved);
     });
@@ -1268,6 +1326,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         activeProjectId,
         setActiveProjectId,
         createNewProject,
+        queueCloneProductions,
         closeProject,
         showNewProjectModal,
         setShowNewProjectModal,
@@ -1282,7 +1341,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         addCharacterToCast,
         removeCharacterFromCast,
         showMuseAccountDrawer,
-        setShowMuseAccountDrawer,
+        museAccountAnchor,
+        setMuseAccountAnchor,
         aiPromptStatus,
         setAiPromptStatus,
         bgMode: activeProject.bgMode,
@@ -1314,6 +1374,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         confirmAiAction,
         discardMarketingAiAction,
         completedVideos,
+        completedVideosLoaded,
         addCompletedVideo,
         museQueueWaitByJobId,
         unassignedClips,

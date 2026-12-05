@@ -1,3 +1,4 @@
+import { findMuseComposerSendButton as findComposerSendButton, museComposerSelector } from './museComposerSend';
 import { ipcRenderer } from 'electron';
 import { matchRunForImage, type PromptRunRecord } from '../shared/museImageAttribution';
 
@@ -34,16 +35,23 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 async function tryCaptureVideo(video: HTMLVideoElement) {
-  const src = video.currentSrc || video.src;
+  const rawSrc = video.currentSrc || video.src || video.querySelector('source')?.getAttribute('src') || '';
+  if (!rawSrc) return;
+  let src = rawSrc;
+  try {
+    src = new URL(rawSrc, window.location.href).href;
+  } catch {}
   if (!src || seenVideos.has(src) || isUiOrComposerMedia(video)) return;
-  if (video.readyState < 2 && video.videoWidth === 0) return;
 
   seenVideos.add(src);
   try {
     const res = await fetch(src);
     const contentType = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
     if (!res.ok) { seenVideos.delete(src); return; }
-    if (contentType && (contentType.startsWith('text/') || contentType === 'application/json')) return;
+    if (contentType && (contentType.startsWith('text/') || contentType === 'application/json' || contentType.startsWith('image/'))) {
+      seenVideos.delete(src);
+      return;
+    }
     const buf = await res.arrayBuffer();
     if (buf.byteLength < 10000) {
       seenVideos.delete(src);
@@ -82,6 +90,7 @@ function isUiOrComposerMedia(media: HTMLElement): boolean {
 }
 
 async function tryCaptureImage(img: HTMLImageElement) {
+  if (!promptRuns.length) return;
   const src = img.currentSrc || img.src;
   if (!src || seenImages.has(src) || inFlightImages.has(src)) return;
   if (isUiOrComposerMedia(img)) {
@@ -131,7 +140,9 @@ function startCaptureObserver() {
     document.querySelectorAll('video').forEach((v) => {
       if (!observedMedia.has(v)) {
         observedMedia.add(v);
-        v.addEventListener('loadeddata', () => tryCaptureVideo(v), { once: true });
+        v.addEventListener('loadedmetadata', () => void tryCaptureVideo(v), { once: true });
+        v.addEventListener('loadeddata', () => void tryCaptureVideo(v), { once: true });
+        v.addEventListener('canplay', () => void tryCaptureVideo(v), { once: true });
       }
       void tryCaptureVideo(v);
     });
@@ -193,12 +204,14 @@ function sleep(ms: number): Promise<void> {
 }
 
 function findComposer(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
-    'textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"], [contenteditable="true"]:not([aria-hidden="true"])'
+  const editors = document.querySelectorAll<HTMLElement>(museComposerSelector);
+  const visible = Array.from(editors).filter((editor) =>
+    editor.getClientRects().length > 0 && !editor.closest('[aria-hidden="true"], [inert]')
   );
+  return visible.find((editor) => editor.matches?.('[role="textbox"]')) || visible[0] || null;
 }
 
-async function waitForComposer(timeoutMs = 3000): Promise<HTMLElement | null> {
+async function waitForComposer(timeoutMs = 12000): Promise<HTMLElement | null> {
   const deadline = Date.now() + timeoutMs;
   let composer = findComposer();
   while (!composer && Date.now() < deadline) {
@@ -228,17 +241,34 @@ function composerScope(composer: HTMLElement | null): ParentNode {
   if (!composer) return document.body;
   const form = composer.closest('form');
   if (form) return form;
-  const p1 = composer.parentElement;
-  if (p1 && p1 !== document.body && !p1.querySelector('article')) {
-    const p2 = p1.parentElement;
-    if (p2 && p2 !== document.body && p2.tagName !== 'MAIN' && !p2.querySelector('article')) return p2;
-    return p1;
+  let cur: HTMLElement | null = composer.parentElement;
+  let best: HTMLElement = cur || composer;
+  for (let depth = 0; depth < 4 && cur && cur !== document.body && cur.tagName !== 'MAIN'; depth++) {
+    if (cur.querySelector('article, [data-testid*="message"]')) break;
+    best = cur;
+    if (cur.querySelector('img, button')) {
+      // Tiếp tục leo tối đa 1 bậc nữa nếu vùng hiện tại chỉ chứa mỗi ô nhập
+      if (cur.querySelector('img')) return cur;
+    }
+    cur = cur.parentElement;
   }
-  return p1 || composer;
+  return best;
 }
 
 function countComposerImages(composer: HTMLElement | null): number {
-  return composerScope(composer).querySelectorAll('img').length;
+  const scope = composerScope(composer);
+  const imgs = scope.querySelectorAll('img').length;
+  const removeBtns = scope.querySelectorAll('button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="xóa" i], [data-testid*="attachment"], [data-testid*="preview"]').length;
+  return Math.max(imgs, removeBtns);
+}
+
+async function waitForComposerImageIncrease(composer: HTMLElement, before: number, timeoutMs = 1500): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (countComposerImages(composer) > before) return true;
+    await sleep(250);
+  }
+  return countComposerImages(composer) > before;
 }
 
 async function tryAttachReferences(
@@ -260,15 +290,18 @@ async function tryAttachReferences(
   files.forEach((f) => dt.items.add(f));
 
   // Cách 1: gán vào <input type=file>.
+  // Lưu ý: React/Muse thường xóa input.value (files.length -> 0) ngay sau khi đọc file vào state preview,
+  // nên cần đếm cả thumbnail/preview tăng lên trong composerScope để tránh gửi trùng sang paste/drop.
   const fileInput = findFileInput(composer);
   if (fileInput) {
+    const beforeInput = countComposerImages(composer);
     try {
       fileInput.files = dt.files;
       fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-      await sleep(700);
+      const domIncreased = await waitForComposerImageIncrease(composer, beforeInput, 1400);
       const kept = fileInput.files ? fileInput.files.length : 0;
-      if (kept > 0) {
-        return { attempted: inputs.length, attached: kept, method: 'input' };
+      if (kept > 0 || domIncreased) {
+        return { attempted: inputs.length, attached: kept > 0 ? kept : files.length, method: 'input' };
       }
     } catch {
       // Thử cách khác.
@@ -280,8 +313,7 @@ async function tryAttachReferences(
   try {
     composer.focus();
     composer.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
-    await sleep(700);
-    if (countComposerImages(composer) > beforePaste) {
+    if (await waitForComposerImageIncrease(composer, beforePaste, 1400)) {
       return { attempted: inputs.length, attached: files.length, method: 'paste' };
     }
   } catch {
@@ -294,8 +326,7 @@ async function tryAttachReferences(
     composer.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
     composer.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
     composer.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-    await sleep(700);
-    if (countComposerImages(composer) > beforeDrop) {
+    if (await waitForComposerImageIncrease(composer, beforeDrop, 1400)) {
       return { attempted: inputs.length, attached: files.length, method: 'drop' };
     }
   } catch {
@@ -305,20 +336,7 @@ async function tryAttachReferences(
 }
 
 function composerText(input: HTMLElement): string {
-  return (input instanceof HTMLTextAreaElement ? input.value : input.innerText || input.textContent || '').trim();
-}
-
-function findComposerSendButton(input: HTMLElement): HTMLButtonElement | undefined {
-  const form = input.closest('form');
-  const scope = form || composerScope(input);
-  if (scope === document.body) return undefined;
-  const candidates = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).filter((button) => {
-    if (button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.getClientRects().length) return false;
-    const label = [button.getAttribute('aria-label'), button.title, button.textContent].filter(Boolean);
-    const namedSend = label.some((text) => /^(?:gửi(?: tin nhắn| yêu cầu)?|send(?: message| prompt)?|submit)$/i.test(text.trim()));
-    return namedSend || (Boolean(form && button.form === form) && button.getAttribute('type') === 'submit' && label.every((text) => !text.trim()));
-  });
-  return candidates.length === 1 ? candidates[0] : undefined;
+  return ('value' in input ? String(input.value) : input.innerText || input.textContent || '').trim();
 }
 
 const receivedRuns = new Set<string>();
@@ -336,8 +354,20 @@ async function handleMuseCommand(req: any) {
     ipcRenderer.send('muse:webviewEvent', { type, jobId, runId, ...details });
   const input = await waitForComposer();
   if (currentCommand !== runId) return;
-  if (!input || !input.getClientRects().length || composerText(input)) {
-    report('manual_required');
+  if (!input || !input.getClientRects().length) {
+    const loginPage = /(^|\/)(login|sign-?in|auth)(\/|$)/i.test(location.pathname || '') ||
+      location.hostname === 'accounts.google.com' ||
+      Array.from(document.querySelectorAll('h1, h2, [role="heading"]')).some((heading) =>
+        /log in or create an account|đăng nhập hoặc tạo tài khoản/i.test(heading.textContent || '') &&
+        heading.getClientRects().length > 0
+      );
+    report('manual_required', { needsLogin: loginPage, reason: loginPage
+      ? 'Phiên Muse cần đăng nhập lại trước khi thử lại.'
+      : 'Không thấy ô soạn sau khi chờ Muse tải. Mở phiên Muse để kiểm tra trang đang hiển thị.' });
+    return;
+  }
+  if (composerText(input) || countComposerImages(input)) {
+    report('manual_required', { reason: 'Ô soạn Muse còn nội dung hoặc ảnh từ lượt trước.' });
     return;
   }
 
@@ -351,14 +381,17 @@ async function handleMuseCommand(req: any) {
   }
 
   const correlationTag = 'nexus-' + crypto.randomUUID().replace(/-/g, '');
-  const prompt = rawPrompt + '\n\nMã theo dõi nội bộ: ' + correlationTag + '. Không đưa mã này vào hình ảnh hoặc lời thoại.';
+  const taggedPrompt = rawPrompt + '\n\nMã theo dõi nội bộ: ' + correlationTag + '. Không đưa mã này vào hình ảnh hoặc lời thoại.';
+  const prompt = input.tagName === 'INPUT' ? taggedPrompt.replace(/[\r\n]+/g, ' ') : taggedPrompt;
   markExistingMediaSeen();
   promptRuns.push({ jobId, runId, prompt, correlationTag });
   if (promptRuns.length > 32) promptRuns.shift();
 
-  if (input instanceof HTMLTextAreaElement) {
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-    setter ? setter.call(input, prompt) : (input.value = prompt);
+  if (input instanceof HTMLTextAreaElement || input.tagName === 'INPUT') {
+    const field = input as HTMLTextAreaElement | HTMLInputElement;
+    const prototype = input.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+    setter ? setter.call(field, prompt) : (field.value = prompt);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   } else {
     input.textContent = prompt;
@@ -393,7 +426,7 @@ async function handleMuseCommand(req: any) {
     button = findComposerSendButton(input);
   }
   if (!button || !stillOwnDraft()) {
-    report('manual_required');
+    report('manual_required', { reason: !button ? 'Không nhận diện được nút Gửi trong ô soạn Muse.' : 'Nội dung ô soạn Muse đã thay đổi trước khi gửi.' });
     return;
   }
   if (!await ipcRenderer.invoke('muse:claimSubmission', jobId, runId)) return;

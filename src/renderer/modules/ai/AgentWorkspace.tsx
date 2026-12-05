@@ -88,8 +88,10 @@ const KIND_LABEL: Record<string, string> = {
 const LAYOUT_LEFT_KEY = 'nexus:agent-layout:leftWidth';
 const LAYOUT_RIGHT_KEY = 'nexus:agent-layout:rightWidth';
 const LAYOUT_WARN_KEY = 'nexus:agent-layout:warnOpen';
-const LAYOUT_LEFT_DEFAULT = 340;
-const LAYOUT_RIGHT_DEFAULT = 380;
+const LAYOUT_PROGRESS_KEY = 'nexus:agent-layout:showProgress';
+const LAYOUT_ROOM_KEY = 'nexus:agent-layout:showRoom';
+const LAYOUT_LEFT_DEFAULT = 272;
+const LAYOUT_RIGHT_DEFAULT = 480;
 const LAYOUT_LEFT_MIN = 260;
 const LAYOUT_LEFT_MAX = 560;
 const LAYOUT_RIGHT_MIN = 260;
@@ -126,7 +128,8 @@ export default function AgentWorkspace() {
 
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
-  const [roomOpen, setRoomOpen] = useState(true);
+  const [roomOpen, setRoomOpen] = useState(() => readStoredFlag(LAYOUT_ROOM_KEY, false));
+  const [progressOpen, setProgressOpen] = useState(() => readStoredFlag(LAYOUT_PROGRESS_KEY, false));
   const [zoom, setZoom] = useState(1);
   // --- Bố cục 3 khung: thanh chia kéo được, ghi nhớ kích thước ---
   // Rộng khung trái/phải lưu theo pixel trong localStorage để lần sau mở
@@ -135,7 +138,7 @@ export default function AgentWorkspace() {
   // tên khi focus vào thanh chia, bấm đúp để về mặc định.
   const [leftW, setLeftW] = useState(() => clampNum(readStoredWidth(LAYOUT_LEFT_KEY, LAYOUT_LEFT_DEFAULT), LAYOUT_LEFT_MIN, LAYOUT_LEFT_MAX));
   const [rightW, setRightW] = useState(() => clampNum(readStoredWidth(LAYOUT_RIGHT_KEY, LAYOUT_RIGHT_DEFAULT), LAYOUT_RIGHT_MIN, LAYOUT_RIGHT_MAX));
-  const [warnOpen, setWarnOpen] = useState(() => readStoredFlag(LAYOUT_WARN_KEY, true));
+  const [warnOpen, setWarnOpen] = useState(() => readStoredFlag(LAYOUT_WARN_KEY, false));
   const workspaceRef = useRef<HTMLDivElement>(null);
   const leftWRef = useRef(leftW);
   leftWRef.current = leftW;
@@ -197,6 +200,12 @@ export default function AgentWorkspace() {
   // Ghi nhớ kích thước đã kéo; co lại khi cửa sổ hẹp đi hoặc phòng đóng/mở.
   useEffect(() => { try { window.localStorage.setItem(LAYOUT_LEFT_KEY, String(leftW)); } catch { /* bỏ qua */ } }, [leftW]);
   useEffect(() => { try { window.localStorage.setItem(LAYOUT_RIGHT_KEY, String(rightW)); } catch { /* bỏ qua */ } }, [rightW]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LAYOUT_PROGRESS_KEY, String(progressOpen));
+      window.localStorage.setItem(LAYOUT_ROOM_KEY, String(roomOpen));
+    } catch { /* bỏ qua */ }
+  }, [progressOpen, roomOpen]);
   useEffect(() => { try { window.localStorage.setItem(LAYOUT_WARN_KEY, warnOpen ? 'true' : 'false'); } catch { /* bỏ qua */ } }, [warnOpen]);
   useEffect(() => {
     const apply = () => {
@@ -394,7 +403,9 @@ export default function AgentWorkspace() {
         try {
           const res = await executeMarketingTask(ctx, taskProject, task);
           if (!res.ok) {
-            if (res.missing) {
+            if (task.kind === 'manager-reply' && res.missing) {
+              updateMarketingRoom((r) => failTask(r, task.id, res.missing!));
+            } else if (res.missing) {
               // Thiếu năng lực: trả việc về Sẵn sàng, hoãn giao lại 60 giây,
               // giải phóng agent để nhận việc khác.
               updateMarketingRoom((r) => {
@@ -481,6 +492,12 @@ export default function AgentWorkspace() {
         setNotice(`Muse agent không tự bấm Gửi được (đang xử lý yêu cầu ở dự án "${project.name}") — bấm Gửi trong cửa sổ agent vừa mở, câu trả lời sẽ về khi Muse trả lời xong.`);
       }
     });
+    const unsubSent = api?.museAgent?.onSent?.(() => {
+      if (live.current && [...replyWaitersRef.current.keys()].some((taskId) => executingRef.current.has(taskId))) {
+        setNotice('Đã gửi sang Muse. Đang chờ phản hồi…');
+      }
+      void refreshCapabilities();
+    });
     const unsubLoginReady = api?.museAgent?.onLoginReady?.(() => {
       if (live.current) setNotice('Đã đăng nhập tài khoản Muse cho agent — cửa sổ đã tự ẩn như Vanzo.');
       void refreshCapabilities();
@@ -498,7 +515,7 @@ export default function AgentWorkspace() {
     const unsubUnknown = api?.museAgent?.onUnknown?.(() => {
       if (live.current) setNotice('Muse hiện màn hình không nhận ra sau khi đăng nhập — mở cửa sổ agent kiểm tra tay, hoặc bấm "Kiểm tra phiên" trong Cài đặt.');
     });
-    return () => { stop = true; unsub?.(); unsubAgent?.(); unsubManual?.(); unsubLoginReady?.(); unsubOnboarding?.(); unsubUnknown?.(); };
+    return () => { stop = true; unsub?.(); unsubAgent?.(); unsubManual?.(); unsubSent?.(); unsubLoginReady?.(); unsubOnboarding?.(); unsubUnknown?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
@@ -563,7 +580,7 @@ export default function AgentWorkspace() {
     const brief = text.trim();
     if (!brief || busy) return '';
     setBusy(true);
-    setNotice(mode === 'reply' && opts?.fromVoice ? 'Đang chờ Trưởng phòng trả lời…' : '');
+    setNotice(mode === 'reply' ? 'Đang chuyển yêu cầu cho Trưởng phòng…' : '');
     if (!opts?.fromVoice) setInput('');
     appendChatLocal(brief);
     const now = new Date().toISOString();
@@ -629,6 +646,7 @@ export default function AgentWorkspace() {
       if (!replyText && opts?.fromVoice) {
         throw new Error('Trưởng phòng trả lời trống.');
       }
+      if (live.current && !opts?.fromVoice) setNotice('');
       return replyText;
     } finally {
       if (live.current) setBusy(false);
@@ -820,7 +838,7 @@ export default function AgentWorkspace() {
   return (
     <div className="agent-workspace" ref={workspaceRef}>
       {/* ======================= TRÁI: Tiến độ + Bảng trực ======================= */}
-      <aside className="agent-pane mkt-left" aria-label="Tiến độ công việc" style={{ width: leftW, flex: '0 0 auto' }}>
+      {progressOpen && <aside className="agent-pane mkt-left" aria-label="Tiến độ công việc" style={{ width: leftW, flex: '0 0 auto' }}>
         <div className="row agent-heading">
           <h2>Tiến độ</h2>
           <select className="input" style={{ width: 150 }} aria-label="Chọn dự án" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
@@ -1013,10 +1031,10 @@ export default function AgentWorkspace() {
             })}
           </div>
         ))}
-      </aside>
+      </aside>}
 
       {/* Thanh chia trái–giữa: kéo để đổi rộng khung Tiến độ / Phòng Marketing */}
-      {roomOpen && (
+      {roomOpen && progressOpen && (
         <div className="agent-splitter agent-splitter-left" role="separator" aria-orientation="vertical"
           aria-label="Kéo để đổi rộng khung Tiến độ và Phòng Marketing" title="Kéo để đổi rộng — bấm đúp để về mặc định"
           tabIndex={0} onPointerDown={(e) => startResize('left', e)} onKeyDown={(e) => onSplitterKey('left', e)}
@@ -1074,20 +1092,27 @@ export default function AgentWorkspace() {
 
       {/* Thanh chia giữa–phải: kéo để đổi rộng khung Phòng Marketing / Chat
           Trưởng phòng (khi phòng đóng thì đổi rộng khung Tiến độ / Chat). */}
-      <div className="agent-splitter" role="separator" aria-orientation="vertical"
+      {progressOpen && <div className="agent-splitter" role="separator" aria-orientation="vertical"
         aria-label={roomOpen ? 'Kéo để đổi rộng khung Phòng Marketing và Chat Trưởng phòng' : 'Kéo để đổi rộng khung Tiến độ và Chat Trưởng phòng'}
         title="Kéo để đổi rộng — bấm đúp để về mặc định"
         tabIndex={0} onPointerDown={(e) => startResize('right', e)} onKeyDown={(e) => onSplitterKey('right', e)}
-        onDoubleClick={resetLayoutWidths} />
+        onDoubleClick={resetLayoutWidths} />}
 
       {/* ======================= PHẢI: Chat Trưởng phòng ======================= */}
       <section className="agent-pane agent-chat" aria-label="Chat Trưởng phòng"
-        style={roomOpen ? { width: rightW, flex: '0 0 auto' } : { flex: '1 1 auto', minWidth: LAYOUT_RIGHT_MIN }}>
+        style={roomOpen && progressOpen ? { width: rightW, flex: '0 0 auto' } : { flex: '1 1 auto', minWidth: LAYOUT_RIGHT_MIN }}>
         <div className="row agent-heading">
           <h2>Chat Trưởng phòng</h2>
           <span role="status" aria-label={providerDotLabel} title={providerDotLabel} style={{ color: providerDotReady ? '#4ade80' : '#f87171', fontSize: 12, lineHeight: 1 }}>●</span>
           <button className="btn" aria-label="Cài đặt nhà cung cấp chữ" title="Cài đặt nhà cung cấp chữ (tài khoản Muse cho agent + khóa OpenAI)" onClick={() => setSettingsOpen(true)}>⚙ Cài đặt</button>
-          {!roomOpen && <button className="btn" onClick={() => setRoomOpen(true)}>Mở phòng làm việc</button>}
+          <div className="row agent-view-actions">
+            <button className="btn" aria-expanded={progressOpen} onClick={() => setProgressOpen((value) => !value)}>
+              {progressOpen ? 'Ẩn tiến độ' : 'Tiến độ'}
+            </button>
+            <button className="btn agent-room-toggle" aria-expanded={roomOpen} onClick={() => setRoomOpen((value) => !value)}>
+              {roomOpen ? 'Ẩn sơ đồ' : 'Sơ đồ phòng'}
+            </button>
+          </div>
         </div>
         <div className="agent-messages" aria-live="polite">{messages.map((message, index) => (
           <div className={message.role === 'user' ? 'agent-message agent-user' : 'agent-message'} key={index}>
@@ -1101,7 +1126,8 @@ export default function AgentWorkspace() {
               setTelexEnabled(enabled);
               try { localStorage.setItem('nexus:agentTelex', enabled ? 'on' : 'off'); } catch { /* bỏ qua */ }
             }} />
-            Gõ tiếng Việt (Telex)
+            Telex của Nexus
+            <span className="muted">Tắt nếu dùng bộ gõ tiếng Việt của máy.</span>
           </label>
           <textarea ref={chatInputRef} lang="vi" className="textarea" aria-label="Nhập yêu cầu" placeholder="Nhập yêu cầu bằng tiếng Việt… (VD: Làm chiến dịch 2 video cho 2 dự án)" value={input} onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {

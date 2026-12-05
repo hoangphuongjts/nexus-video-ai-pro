@@ -2,29 +2,18 @@
 // của lane làm video (ảnh/clip). Chỉ làm việc chữ: điền câu hỏi, bấm Gửi,
 // đọc câu trả lời bằng chữ.
 //
-// Cách đọc câu trả lời (không dựa vào class/selector riêng của Muse vì
-// giao diện web bên thứ ba có thể đổi):
-//   - Trước khi gửi: chụp nhanh toàn bộ văn bản trang (baseline).
-//   - Sau khi gửi: thăm dò mỗi giây, lấy phần văn bản mới xuất hiện sau
-//     tiền tố chung với baseline (câu trả lời), bỏ phần câu hỏi được
-//     hiển thị lại và các dòng giao diện (nút Dừng, thời gian…).
-//   - Coi là xong khi phần mới không đổi trong 4 lần thăm dò liên tiếp
-//     (4 giây) và không còn dấu hiệu đang trả lời (nút Dừng/Stop).
-// Nếu không tự bấm Gửi được thì báo manual_required để main mở cửa sổ cho
-// người dùng bấm Gửi tay, rồi vẫn chờ câu trả lời về.
-// Giới hạn đã biết (CHƯA xác minh trên phiên Muse thật): nếu trang đổi
-// cấu trúc khiến không đối chiếu được văn bản, câu hỏi sẽ chờ tới hết
-// timeout ở main và báo lỗi rõ ràng thay vì bịa kết quả.
+// Đọc câu trả lời sau câu hỏi mới trong vùng hội thoại Muse.
 
 import { ipcRenderer } from 'electron';
+import { findMuseComposerSendButton as findSendButton } from './museComposerSend';
 
 interface ActiveWatch {
   requestId: string;
-  prompt: string;
-  baseline: string;
+  promptPattern: RegExp;
+  baselineMatches: number;
+  baselineReplies: string[];
   lastTail: string;
   stablePolls: number;
-  overflowPolls: number;
   submitted: boolean;
   timer: ReturnType<typeof setInterval> | null;
 }
@@ -39,11 +28,34 @@ function bodyText(): string {
   return (document.body?.innerText || '').replace(/\r/g, '');
 }
 
-function commonPrefixLen(a: string, b: string): number {
-  const n = Math.min(a.length, b.length);
-  let i = 0;
-  while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i++;
-  return i;
+function conversation() {
+  const logs = Array.from(document.querySelectorAll<HTMLElement>('#hatch-chat-scroll, [role="log"]'));
+  return logs.find((log) => log.id === 'hatch-chat-scroll') ?? logs[0];
+}
+
+function conversationText(): string {
+  return conversation()?.innerText ?? bodyText();
+}
+
+const ASSISTANT_MESSAGES = '[data-message-author-role="assistant"], [data-role="assistant"], [aria-label^="Tin nhắn của Assistant" i], [aria-label^="Assistant message" i]';
+
+function assistantReplies(): string[] {
+  return Array.from((conversation() || document).querySelectorAll<HTMLElement>(ASSISTANT_MESSAGES))
+    .filter((node) => !node.parentElement?.closest(ASSISTANT_MESSAGES))
+    .map((node) => extractReply(node.innerText || '', 0))
+    .filter(Boolean);
+}
+
+function makePromptPattern(prompt: string): RegExp {
+  const escaped = prompt.split(/\s+/u).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(escaped.join('\\s+'), 'gu');
+}
+
+function newPromptEnd(text: string, pattern: RegExp, baselineMatches: number): number | undefined {
+  const matches = Array.from(text.matchAll(pattern));
+  if (matches.length <= baselineMatches) return;
+  const match = matches[baselineMatches];
+  return match.index + match[0].length;
 }
 
 function findComposer(): HTMLElement | null {
@@ -57,69 +69,28 @@ function composerText(composer: HTMLElement): string {
   return (composer instanceof HTMLTextAreaElement ? composer.value : composer.innerText || composer.textContent || '').trim();
 }
 
-function findSendButton(composer: HTMLElement): HTMLButtonElement | undefined {
-  const form = composer.closest('form');
-  let scope = form || composer.parentElement;
-  for (let level = 0; scope && scope !== document.body && level < 4; level++, scope = scope.parentElement) {
-    const candidates = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).filter((button) => {
-      if (button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.getClientRects().length) return false;
-      const labels = [button.getAttribute('aria-label'), button.title, button.textContent].filter(Boolean);
-      return labels.some((label) => /^(gửi(?: tin nhắn| yêu cầu)?|send(?: message| prompt)?|submit)$/i.test(label!.trim())) ||
-        (Boolean(form) && button.form === form && button.getAttribute('type') === 'submit' && labels.every((label) => !label!.trim()));
-    });
-    if (candidates.length === 1) return candidates[0];
-    if (candidates.length > 1 || form) return;
-  }
-}
-
 function isStreaming(): boolean {
-  return Array.from(document.querySelectorAll('button')).some((b) => {
-    const label = `${b.getAttribute('aria-label') || ''} ${(b.textContent || '').trim()}`;
-    if (!/^(dừng|stop|cancel|hủy)/i.test(label.trim())) return false;
-    return (b as HTMLElement).offsetParent !== null || b.getClientRects().length > 0;
+  const log = conversation();
+  const form = findComposer()?.closest('form');
+  const buttons = [
+    ...Array.from(log?.querySelectorAll('button') ?? []),
+    ...Array.from(form?.querySelectorAll('button') ?? []),
+    ...Array.from(document.querySelectorAll('button'))
+  ];
+  return buttons.some((button) => {
+    const label = (button.getAttribute('aria-label') || button.title || button.textContent || '').trim();
+    return button.getClientRects().length > 0 && (/^(dừng phản hồi|dừng tạo(?: câu trả lời)?|stop generating|stop response|cancel generation)$/iu.test(label) ||
+      (/^(dừng|stop)$/iu.test(label) && Boolean(log?.contains(button) || form?.contains(button))));
   });
 }
 
-const CHROME_LINE_RE = /^(dừng|stop|đang (nhập|trả lời|tạo)|thinking|đã gửi|gửi|copy|sao chép|thích|không thích|regenerate|tạo lại|chia sẻ|share|muse|nexus ai studio)$/i;
+const CHROME_LINE_RE = /^(tin nhắn của assistant|assistant|dừng|stop|đang (nhập|trả lời|tạo)|thinking|đã gửi|gửi|copy|sao chép|thích|không thích|regenerate|tạo lại|chia sẻ|share|muse|nexus ai studio)$/iu;
 
-// Bỏ phần câu hỏi được hiển thị lại và các dòng giao diện khỏi đuôi văn bản.
-function cleanTail(tail: string, prompt: string): string {
-  let text = tail.trim();
-  const promptHead = prompt.trim().slice(0, 120);
-  if (promptHead && text.startsWith(prompt.trim())) {
-    text = text.slice(prompt.trim().length).trim();
-  } else if (promptHead) {
-    const idx = text.indexOf(promptHead);
-    if (idx >= 0 && idx < 500) text = text.slice(idx + promptHead.length).trim();
-  }
-  const lines = text.split('\n').map((s) => s.trim()).filter(Boolean);
-  while (lines.length > 0 && CHROME_LINE_RE.test(lines[0])) lines.shift();
-  while (lines.length > 0 && CHROME_LINE_RE.test(lines[lines.length - 1])) lines.pop();
+function extractReply(text: string, promptEnd: number): string {
+  const lines = text.slice(promptEnd).trim().split('\n');
+  while (lines.length && (!lines[0].trim() || CHROME_LINE_RE.test(lines[0].trim()))) lines.shift();
+  while (lines.length && (!lines.at(-1)?.trim() || CHROME_LINE_RE.test(lines.at(-1)!.trim()))) lines.pop();
   return lines.join('\n').trim();
-}
-
-function extractFallbackTail(current: string, prompt: string): string {
-  const promptHead = prompt.trim().slice(0, 120);
-  if (promptHead) {
-    const lastIdx = current.lastIndexOf(promptHead);
-    if (lastIdx >= 0 && current.length - lastIdx <= 40000) {
-      const cleaned = cleanTail(current.slice(lastIdx), prompt);
-      if (cleaned) return cleaned;
-    }
-  }
-  const nodes = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      '[data-message-author-role="assistant"], [data-testid*="assistant"], [class*="assistant"]'
-    )
-  ).filter((el) => !el.closest('form, nav, header, aside'));
-  for (let i = nodes.length - 1; i >= 0; i--) {
-    const raw = (nodes[i].innerText || '').replace(/\r/g, '');
-    if (raw.length > 0 && raw.length <= 40000) {
-      const cleaned = cleanTail(raw, prompt);
-      if (cleaned.length >= 10) return cleaned;
-    }
-  }
-  return '';
 }
 
 function stopWatch() {
@@ -127,50 +98,28 @@ function stopWatch() {
   active = null;
 }
 
-function startWatch(requestId: string, prompt: string, baseline: string, submitted: boolean) {
+function startWatch(requestId: string, promptPattern: RegExp, baselineMatches: number, baselineReplies: string[], submitted: boolean) {
   stopWatch();
   const watch: ActiveWatch = {
-    requestId, prompt, baseline, submitted, lastTail: '', stablePolls: 0, overflowPolls: 0, timer: null
+    requestId, promptPattern, baselineMatches, baselineReplies, submitted, lastTail: '', stablePolls: 0, timer: null
   };
   active = watch;
   watch.timer = setInterval(() => {
-    if (!active || active.requestId !== requestId) return;
+    if (active !== watch) return;
+    const current = conversationText();
+    const promptEnd = newPromptEnd(current, watch.promptPattern, watch.baselineMatches);
+    const replies = assistantReplies();
+    const latest = replies.at(-1);
+    const newAssistant = latest && (replies.length > watch.baselineReplies.length ||
+      (replies.length === watch.baselineReplies.length && latest !== watch.baselineReplies.at(-1)));
     if (!watch.submitted) {
+      if (promptEnd === undefined && !newAssistant) return;
       const composer = findComposer();
-      if (!composer || composerText(composer)) return;
-      const promptHead = watch.prompt.trim().slice(0, 120);
-      const current = bodyText();
-      if (current === watch.baseline || !current.includes(promptHead)) return;
+      if (composer && composerText(composer)) return;
       watch.submitted = true;
       ipcRenderer.send('muse-agent:event', { requestId, type: 'prompt_sent' });
     }
-    const current = bodyText();
-    const cut = commonPrefixLen(watch.baseline, current);
-    const tailRaw = current.slice(cut);
-    let tail = '';
-    if (tailRaw.length > 20000) {
-      // DOM phía trên chat dịch chuyển (lịch sử/sidebar đổi): thử bóc phần trả lời
-      // từ mốc câu hỏi cuối hoặc container assistant thay vì im lặng chờ hết 300s.
-      tail = extractFallbackTail(current, watch.prompt);
-      if (!tail || watch.baseline.includes(tail)) {
-        watch.lastTail = '';
-        watch.stablePolls = 0;
-        watch.overflowPolls += 1;
-        if (watch.overflowPolls >= 5 && !isStreaming()) {
-          stopWatch();
-          ipcRenderer.send('muse-agent:event', {
-            requestId,
-            type: 'error',
-            error: 'Giao diện Muse thay đổi cấu trúc lớn nên không trích xuất được câu trả lời — chuyển sang nhà cung cấp dự phòng.'
-          });
-        }
-        return;
-      }
-      watch.overflowPolls = 0;
-    } else {
-      watch.overflowPolls = 0;
-      tail = cleanTail(tailRaw, watch.prompt);
-    }
+    const tail = newAssistant ? latest : promptEnd === undefined ? '' : extractReply(current, promptEnd);
     if (!tail) {
       // Chưa có câu trả lời (hoặc chỉ có câu hỏi hiển thị lại): chờ tiếp.
       watch.lastTail = '';
@@ -208,7 +157,9 @@ async function handleAgentCommand(req: any) {
     report('error', 'Ô soạn Muse chưa sẵn sàng hoặc còn bản nháp. Mở cửa sổ agent kiểm tra trước khi thử lại.');
     return;
   }
-  const baseline = bodyText();
+  const promptPattern = makePromptPattern(prompt);
+  const baselineMatches = Array.from(conversationText().matchAll(promptPattern)).length;
+  const baselineReplies = assistantReplies();
   composer.focus();
   if (composer instanceof HTMLTextAreaElement) {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
@@ -220,16 +171,22 @@ async function handleAgentCommand(req: any) {
   }
   await sleep(400);
   if (currentCommand !== requestId) return;
-  const sendBtn = findSendButton(composer);
-  if (sendBtn && composerText(composer) === prompt) {
+  let sendBtn = findSendButton(composer);
+  for (let attempt = 0; !sendBtn && attempt < 12 && currentCommand === requestId && composerText(composer) === prompt; attempt++) {
+    await sleep(200);
+    sendBtn = findSendButton(composer);
+  }
+  if (currentCommand !== requestId) return;
+  const clicked = Boolean(sendBtn && composerText(composer) === prompt);
+  if (clicked && sendBtn) {
     sendBtn.click();
     await sleep(800);
   }
   if (currentCommand !== requestId) return;
   const current = findComposer();
-  const sent = !composerText(current || composer) && bodyText() !== baseline &&
-    bodyText().includes(prompt.slice(0, 120));
-  startWatch(requestId, prompt, baseline, sent);
+  const submittedToMuse = newPromptEnd(conversationText(), promptPattern, baselineMatches) !== undefined;
+  const sent = (submittedToMuse || clicked) && (!current || !composerText(current));
+  startWatch(requestId, promptPattern, baselineMatches, baselineReplies, sent);
   report(sent ? 'prompt_sent' : 'manual_required');
 }
 

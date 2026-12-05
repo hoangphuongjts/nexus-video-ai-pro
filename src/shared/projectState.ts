@@ -250,6 +250,7 @@ export function restoreProjectsState<T extends ProjectRecordLike>(
 
 export interface QuickJobStatusPayload {
   jobId: string;
+  awaitingReconcile?: boolean;
   runId?: string;
   projectId?: string;
   laneId?: string;
@@ -284,6 +285,7 @@ export function applyQuickJobStatusToProjects<T extends ProjectRecordLike>(
         return {
           ...j,
           status: payload.status,
+          awaitingReconcile: payload.status === 'running' && payload.awaitingReconcile === true,
           runId: payload.runId ?? j.runId,
           laneId: payload.laneId ?? (newRun ? undefined : j.laneId),
           accountId,

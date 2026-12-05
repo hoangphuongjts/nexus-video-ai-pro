@@ -6,6 +6,7 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 
 const appSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/App.tsx'), 'utf8');
+const workspaceSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/modules/workflow/ProductionWorkspace.tsx'), 'utf8');
 const quickSrc = fs.readFileSync(
   path.join(ROOT, 'src/renderer/modules/workflow/QuickModeTab.tsx'),
   'utf8'
@@ -39,16 +40,16 @@ test('1. Tab Làm nhanh không còn mồ côi: dự án quick mở QuickModeTab 
   // còn renderBody() trả DetailStudioView cho mọi mode — test cũ vẫn xanh vì
   // không có test nào đi qua tuyến render này. Test này bắt đúng tuyến đó.
   assert.ok(
-    appSrc.includes("import QuickModeTab from './modules/workflow/QuickModeTab'"),
-    'App.tsx phải import QuickModeTab'
+    appSrc.includes('return <ProductionWorkspace />') && workspaceSrc.includes("import QuickModeTab from './QuickModeTab'"),
+    'App mở phân hệ sản xuất, phân hệ dùng QuickModeTab'
   );
-  const renderBodyIdx = appSrc.indexOf('const renderBody');
-  assert.notEqual(renderBodyIdx, -1, 'App.tsx phải có renderBody()');
-  const quickBranchIdx = appSrc.indexOf("if (activeProject.mode === 'quick'", renderBodyIdx);
+  const renderBodyIdx = workspaceSrc.indexOf('const renderBody');
+  assert.notEqual(renderBodyIdx, -1, 'Phân hệ sản xuất phải có renderBody()');
+  const quickBranchIdx = workspaceSrc.indexOf("if (activeProject.mode === 'quick'", renderBodyIdx);
   assert.notEqual(quickBranchIdx, -1, "renderBody() phải có nhánh mode === 'quick'");
-  const quickReturnIdx = appSrc.indexOf('<QuickModeTab', quickBranchIdx);
+  const quickReturnIdx = workspaceSrc.indexOf('<QuickModeTab', quickBranchIdx);
   assert.notEqual(quickReturnIdx, -1, "nhánh quick phải trả về <QuickModeTab />");
-  const detailReturnIdx = appSrc.indexOf('return <DetailStudioView', renderBodyIdx);
+  const detailReturnIdx = workspaceSrc.indexOf('return <DetailStudioView', renderBodyIdx);
   assert.notEqual(detailReturnIdx, -1, 'renderBody() vẫn giữ DetailStudioView cho mode khác');
   assert.ok(
     quickReturnIdx < detailReturnIdx,
@@ -56,7 +57,7 @@ test('1. Tab Làm nhanh không còn mồ côi: dự án quick mở QuickModeTab 
   );
   // QuickModeTab chỉ mở Studio khi người dùng bấm "Mở Studio" — không phải mặc định.
   assert.ok(
-    appSrc.includes("activeProject.mode === 'quick' && !quickStudioOpen"),
+    workspaceSrc.includes("activeProject.mode === 'quick' && !quickStudioOpen"),
     "nhánh quick chỉ sang Studio khi quickStudioOpen (bấm 'Mở Studio')"
   );
 });
@@ -93,11 +94,58 @@ test('4. Thẻ sản phẩm có Đọc lại, Xem và ô Mô tả đọc đượ
     'nút "Xem" phải mở link sản phẩm qua api.shopShow'
   );
   const rereadBody = fnBody(quickSrc, 'const handleRereadProduct', 'const handleUploadBg');
-  assert.ok(rereadBody.includes('api.shopRead(prod.sourceUrl || prod.url)'), '"Đọc lại" phải đọc lại đúng link của sản phẩm');
+  assert.ok(rereadBody.includes('api.shopRead(prod.sourceUrl || prod.url, true, true)'), '"Đọc lại" phải đọc lại đúng link của sản phẩm');
   assert.ok(quickSrc.includes('value={prod.description}'), 'thẻ sản phẩm phải hiển thị mô tả đã đọc');
   const descriptionField = quickSrc.match(/<textarea\b[^>]*value=\{prod\.description\}[^>]*>/);
   assert.ok(descriptionField, 'mô tả sản phẩm có thể chỉnh sửa');
   assert.doesNotMatch(descriptionField[0], /\bmaxLength\b/, 'ô mô tả giữ nội dung dài');
+});
+
+test('Đọc lại nhiều link chạy song song, bỏ lượt bấm trùng và chỉ đóng phiên sau link cuối', async () => {
+  const { runInNewContext } = require('node:vm');
+  const { transformSync } = require('esbuild');
+  const source = fnBody(quickSrc, 'const runLinkRetry', 'const handleReadLinks');
+  const { code } = transformSync(source + '\nrunLinkRetry;', { loader: 'ts' });
+  const active = new Set();
+  let stages = {};
+  let opened = 0;
+  let closed = 0;
+  const retry = runInNewContext(code, {
+    retryLinkKey: (url) => url,
+    linkReadBusy: { current: false },
+    retryKeys: { current: active },
+    retrySession: {},
+    closingRetrySession: {},
+    stopRequestedRef: {},
+    setRetryStages: (update) => { stages = update(stages); },
+    setReadErrors: () => assert.fail('Không chờ lỗi trong lượt đọc lại thử nghiệm'),
+    api: {
+      shopBeginRead: async () => { opened++; return { ok: true }; },
+      shopEndRead: async () => { closed++; }
+    }
+  });
+  const started = new Map();
+  const read = (url) => retry(url, (stage) => new Promise((resolve) => {
+    stage('images');
+    started.set(url, resolve);
+  }));
+  const first = read('a');
+  const second = read('b');
+  await retry('a', () => assert.fail('Đã chạy trùng link'));
+  await new Promise(setImmediate);
+  assert.deepEqual([...started.keys()], ['a', 'b']);
+  assert.equal(opened, 1);
+  assert.equal(stages.a, 'images');
+  assert.equal(stages.b, 'images');
+  started.get('b')();
+  await second;
+  assert.equal(stages.b, undefined);
+  assert.equal(stages.a, 'images');
+  assert.equal(closed, 0);
+  started.get('a')();
+  await first;
+  assert.equal(closed, 1);
+  assert.equal(active.size, 0);
 });
 
 test('5. ShopScraperModule chờ link affiliate Shopee render xong mới đọc', () => {
@@ -126,11 +174,15 @@ test('5. ShopScraperModule chờ link affiliate Shopee render xong mới đọc'
   );
 });
 
-test('6. Làm nhanh tạo video trực tiếp cho sản phẩm hợp lệ đã chọn hoặc toàn bộ', () => {
-  assert.match(quickSrc, /handleStartBatch\(validProducts\)[\s\S]*?Tạo video cho tất cả/);
-  assert.match(quickSrc, /handleStartBatch\(selectedVideoProducts\)[\s\S]*?Tạo video cho sản phẩm đã chọn/);
+test('6. Nút lập kịch bản lưu bản nháp và tách khỏi nút tạo clip', () => {
+  assert.match(quickSrc, /quickDraft \? handleApplyQuickDraft\(\) : void handleDraftBatch\(true\)[\s\S]*?3\. Tạo/);
+  assert.match(quickSrc, /handleStartBatch\(selectedVideoProducts\)[\s\S]*?Tạo clip trực tiếp cho sản phẩm đã chọn/);
   assert.match(quickSrc, /selectedVideoProducts = validProducts\.filter\(/);
-  const direct = fnBody(quickSrc, 'const handleStartBatch', 'const handleDraftBatch');
+  const direct = fnBody(quickSrc, 'const handleStartBatch', 'const startQuickDraftVideo');
   assert.match(direct, /await submitJobs\(entries, true\)/);
   assert.doesNotMatch(direct, /handleDraftBatch\(/);
+  const draft = fnBody(quickSrc, 'const handleDraftBatch', 'const handleApplyQuickDraft');
+  assert.match(draft, /quickScriptDraft: draft/);
+  assert.match(draft, /startVideo = false/);
+  assert.match(draft, /runId && inputsUnchanged && scenesUnchanged\s*\? startQuickDraftVideo\(project, draft, runId, existingScenes.length > 0\)/);
 });

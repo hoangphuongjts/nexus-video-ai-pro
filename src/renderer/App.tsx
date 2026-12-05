@@ -24,26 +24,18 @@ import { ONBOARDING_STORE_KEY, shouldShowOnboarding } from '../shared/onboarding
 import OnboardingWizard from './components/OnboardingWizard';
 import UpdateCheckModal from './components/UpdateCheckModal';
 import DriveLinkModal from './components/DriveLinkModal';
-import QuickModeTab from './modules/workflow/QuickModeTab';
-import CloneIdeaTab from './modules/workflow/CloneIdeaTab';
-import DetailStudioView from './modules/workflow/DetailStudioView';
+import ProductionWorkspace from './modules/workflow/ProductionWorkspace';
 import AutoVideoTab from './modules/autovideo/AutoVideoTab';
 import AutoPublishTab from './modules/publisher/AutoPublishTab';
 import AiHubTab from './modules/ai/AiHubTab';
-import AgentWorkspace from './modules/ai/AgentWorkspace';
-import ArchiveStatsTab from './modules/archive/ArchiveStatsTab';
-import ProxySettingsTab from './modules/settings/ProxySettingsTab';
-import LogsTab from './modules/logs/LogsTab';
-import MuseAccountDrawer from './components/MuseAccountDrawer';
+import MuseAccountDrawer, { MuseAccountTrigger } from './components/MuseAccountDrawer';
 
-function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp, onOpenDrive }: { onOpenWizard: () => void; onOpenUpdate: () => void; onOpenQuickHelp: () => void; onOpenDrive: () => void }) {
+function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp, onOpenDrive, onCloseProject }: { onOpenWizard: () => void; onOpenUpdate: () => void; onOpenQuickHelp: () => void; onOpenDrive: () => void; onCloseProject: (id: string) => void }) {
   const {
     projects,
     activeProjectId,
     setActiveProjectId,
-    closeProject,
     setShowNewProjectModal,
-    setShowMuseAccountDrawer,
     activeTab,
     setActiveTab,
     saveStatus,
@@ -101,7 +93,7 @@ function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp, onOpenDrive }: { 
           const pendingCount = p.pendingAiProposals?.length || 0;
           const doneCount = p.scenes.filter((s) => s.status === 'video_done').length;
           return (
-            <div key={p.id} className={`proj-tab ${isActive ? 'active' : ''}`} style={{ paddingRight: projects.length > 1 ? 6 : 12, flexShrink: 0, whiteSpace: 'nowrap' }}>
+            <div key={p.id} className={`proj-tab ${isActive ? 'active' : ''}`} style={{ paddingRight: 6, flexShrink: 0, whiteSpace: 'nowrap' }}>
               <span
                 onClick={() => {
                   setActiveProjectId(p.id);
@@ -120,15 +112,14 @@ function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp, onOpenDrive }: { 
                   <span style={{ fontSize: 11, color: 'var(--muted)' }}>{doneCount}/{p.scenes.length}</span>
                 )}
               </span>
-              {projects.length > 1 && (
                 <button
-                  onClick={(e) => { e.stopPropagation(); closeProject(p.id); }}
+                  onClick={(e) => { e.stopPropagation(); onCloseProject(p.id); }}
                   style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', padding: '0 2px', fontSize: 13 }}
                   title="Đóng dự án"
+                  aria-label={`Đóng ${p.name}`}
                 >
                   ×
                 </button>
-              )}
             </div>
           );
         })}
@@ -206,14 +197,13 @@ function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp, onOpenDrive }: { 
         <button className="btn" style={{ padding: '4px 7px' }} title="Video đã làm" onClick={() => setActiveTab('archive')}>
           <Film size={14} />
         </button>
-        <button
+        <MuseAccountTrigger
           className="btn"
           style={{ padding: '4px 9px', fontSize: 11.5, borderColor: 'rgba(225,29,72,0.55)', color: '#fda4af' }}
           title="Quản lý Tài khoản Muse & Phiên chạy"
-          onClick={() => setShowMuseAccountDrawer(true)}
         >
           <Users size={13} /> <span>Muse {museSummary.ready}/{museSummary.total} • ▶{museSummary.running}/{museSummary.conc}</span>
-        </button>
+        </MuseAccountTrigger>
         <button className={`btn ${activeTab === 'proxy' ? 'btn-yellow' : ''}`} style={{ padding: '4px 7px', fontSize: 11.5 }} title="Cài đặt Proxy & Key" onClick={() => setActiveTab('proxy')}>
           <Sliders size={13} />
         </button>
@@ -228,10 +218,11 @@ function NewProjectModal() {
 
   return (
     <div className="modal-backdrop" onClick={() => setShowNewProjectModal(false)}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="new-project-title"
+        style={{ maxHeight: 'calc(100vh - 32px)', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
           <div style={{ width: 24 }} />
-          <div style={{ fontSize: 16, fontWeight: 800, color: '#facc15', letterSpacing: 0.6 }}>
+          <div id="new-project-title" style={{ fontSize: 16, fontWeight: 800, color: '#facc15', letterSpacing: 0.6 }}>
             CHỌN CÁCH LÀM VIDEO
           </div>
           <button className="btn" style={{ padding: 4 }} onClick={() => setShowNewProjectModal(false)}>
@@ -260,10 +251,22 @@ function NewProjectModal() {
         <div className="mode-card" style={{ borderColor: '#ec4899', background: 'rgba(236,72,153,0.06)' }} onClick={() => createNewProject('clone')}>
           <div className="row" style={{ marginBottom: 8, color: '#f472b6' }}><Copy size={17} /><strong>Sao chép ý tưởng</strong></div>
           <div style={{ fontSize: 13, lineHeight: 1.5, marginBottom: 8 }}>
-            Tải video mẫu, ảnh và thông tin sản phẩm mới. Muse xem video mẫu và viết kịch bản mới giống hệt cho sản phẩm của bạn, rồi làm tối đa 10 video song song.
+            Dùng nhịp của video mẫu để viết kịch bản mới, rồi xếp một video cho mỗi cặp sản phẩm và bối cảnh.
           </div>
           <div style={{ fontSize: 12, color: 'var(--muted)' }}>Hợp làm theo video đang hot.</div>
         </div>
+        <details className="card">
+          <summary>Thư viện quy trình</summary>
+          <p>Review hàng loạt · 9:16, 3 cảnh, Vlog thực tế. Chuẩn bị tên và ảnh cho từng sản phẩm.</p>
+          <button type="button" className="btn" onClick={() => createNewProject('quick', {
+            scriptCfgPatch: { template: 'Review sản phẩm', sceneCount: 3, aspectRatio: '9:16', visualStyle: 'Vlog thực tế' }
+          })}>Tạo dự án Review hàng loạt</button>
+          <p>Kể chuyện có duyệt · 16:9, 6 cảnh, Điện ảnh, phụ đề cổ điển. Chuẩn bị ý tưởng và tư liệu nhân vật.</p>
+          <button type="button" className="btn" onClick={() => createNewProject('detail', {
+            scriptCfgPatch: { template: 'Kể chuyện / Đạo lý', sceneCount: 6, aspectRatio: '16:9', visualStyle: 'Điện ảnh' },
+            mergeCfgPatch: { subStyle: 'Cổ điển', subEnabled: true }
+          })}>Tạo dự án Kể chuyện</button>
+        </details>
       </div>
     </div>
   );
@@ -303,18 +306,56 @@ function QuickHelpModal({ open, onClose, onOpenWizard }: { open: boolean; onClos
 }
 
 function ShellContent() {
-  const { activeTab, activeProject } = useApp();
+  const { activeTab, showMuseAccountDrawer, showNewProjectModal, projects, closeProject } = useApp();
+  const [closingProjectId, setClosingProjectId] = React.useState<string | null>(null);
+  const closingProject = projects.find(({ id }) => id === closingProjectId);
   const [showWizard, setShowWizard] = React.useState(false);
   const [showUpdateModal, setShowUpdateModal] = React.useState(false);
   const [showQuickHelp, setShowQuickHelp] = React.useState(false);
   const [showDrive, setShowDrive] = React.useState(false);
-  // Dự án Làm nhanh mặc định mở tab đầy đủ (QuickModeTab); bấm "Mở Studio"
-  // mới chuyển sang Studio (ghép/xuất, luồng bản nháp cũ). Đổi dự án thì về lại tab đầy đủ.
-  const [quickStudioOpen, setQuickStudioOpen] = React.useState(false);
-  const activeProjectId = activeProject.id;
+  const [dockedMuseLaneId, setDockedMuseLaneId] = React.useState<string | null>(null);
+  const museHostRef = React.useRef<HTMLDivElement>(null);
+
   React.useEffect(() => {
-    setQuickStudioOpen(false);
-  }, [activeProjectId]);
+    const api = (window as any).api;
+    const unsub = api?.onMuseVisibility?.((p: { laneId?: string; visible?: boolean }) => {
+      if (!p?.laneId) return;
+      setDockedMuseLaneId((cur) => (p.visible ? p.laneId! : cur === p.laneId ? null : cur));
+    });
+    return () => { unsub?.(); };
+  }, []);
+
+  const hasModalBlockingDock = Boolean(closingProject) || showNewProjectModal || showMuseAccountDrawer || showWizard || showDrive || showUpdateModal || showQuickHelp;
+
+  React.useEffect(() => {
+    const api = (window as any).api;
+    if (!api?.museSetDockBounds) return;
+    if (!dockedMuseLaneId || hasModalBlockingDock) {
+      void api.museSetDockBounds(null);
+      return;
+    }
+    const updateBounds = () => {
+      const el = museHostRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 40 && rect.height > 40) {
+        void api.museSetDockBounds({
+          x: Math.round(rect.left),
+          y: Math.round(rect.top),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height)
+        });
+      }
+    };
+    updateBounds();
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(updateBounds) : null;
+    if (ro && museHostRef.current) ro.observe(museHostRef.current);
+    window.addEventListener('resize', updateBounds);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateBounds);
+    };
+  }, [dockedMuseLaneId, hasModalBlockingDock]);
 
   // Wizard lần đầu: hiện khi mở app nếu chưa từng bấm "Vào app" ở bước 5.
   React.useEffect(() => {
@@ -336,29 +377,67 @@ function ShellContent() {
   const renderBody = () => {
     if (activeTab === 'autovideo') return <div className="main-content"><AutoVideoTab /></div>;
     if (activeTab === 'publisher') return <div className="main-content"><AutoPublishTab /></div>;
-    if (activeTab === 'agent') return <AgentWorkspace key={activeProject.id} />;
     if (activeTab === 'aihub') return <div className="main-content"><AiHubTab /></div>;
-    if (activeTab === 'archive') return <div className="main-content"><ArchiveStatsTab /></div>;
-    if (activeTab === 'proxy') return <div className="main-content"><ProxySettingsTab /></div>;
-    if (activeTab === 'logs') return <div className="main-content"><LogsTab /></div>;
-
-    // Dự án Làm nhanh mở tab đầy đủ (dán link, đọc link, tạo video) thay cho
-    // khung rút gọn trong Studio — đúng luồng Vanzo 1.4.29 (02/12/2026).
-    if (activeProject.mode === 'quick' && !quickStudioOpen) {
-      return <div className="main-content"><QuickModeTab onOpenStudio={() => setQuickStudioOpen(true)} /></div>;
-    }
-
-    // Unified Studio for all 3 modes (detail, quick, clone)
-    return <DetailStudioView onBackToQuick={activeProject.mode === 'quick' ? () => setQuickStudioOpen(false) : undefined} />;
+    return <ProductionWorkspace />;
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
       <TopBar onOpenWizard={() => setShowWizard(true)} onOpenUpdate={() => setShowUpdateModal(true)} onOpenQuickHelp={() => setShowQuickHelp(true)}
-        onOpenDrive={() => setShowDrive(true)} />
-      <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+        onOpenDrive={() => setShowDrive(true)} onCloseProject={setClosingProjectId} />
+      <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative' }}>
         {renderBody()}
+        {dockedMuseLaneId && !hasModalBlockingDock && (
+          <div
+            style={{
+              position: 'fixed',
+              top: 48,
+              left: 344,
+              right: 0,
+              bottom: 0,
+              zIndex: 35,
+              display: 'flex',
+              flexDirection: 'column',
+              background: '#0b0f19',
+              borderLeft: '1px solid var(--border)'
+            }}
+          >
+            <div className="row" style={{ justifyContent: 'space-between', padding: '6px 12px', borderBottom: '1px solid var(--border)', background: '#111827' }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: '#facc15' }}>
+                Muse trực tiếp ({dockedMuseLaneId})
+              </span>
+              <button
+                type="button"
+                className="btn"
+                style={{ fontSize: 11.5, padding: '3px 10px' }}
+                onClick={() => void (window as any).api?.museShow?.(dockedMuseLaneId, false)}
+              >
+                Ẩn Muse (quay lại)
+              </button>
+            </div>
+            <div ref={museHostRef} style={{ flex: 1, minHeight: 0 }} />
+          </div>
+        )}
       </div>
+      {closingProject && (
+        <div className="modal-backdrop" onClick={() => setClosingProjectId(null)}
+          onKeyDown={(event) => { if (event.key === 'Escape') setClosingProjectId(null); }}>
+          <div className="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="close-project-title"
+            aria-describedby="close-project-description" style={{ maxWidth: 520 }} onClick={(event) => event.stopPropagation()}>
+            <h2 id="close-project-title">Đóng {closingProject.name}?</h2>
+            <p id="close-project-description">
+              Sau khi đóng, Hoàng Phương sẽ không thể mở lại dự án này trong Nexus. Kịch bản, các cảnh và thiết lập của dự án sẽ bị gỡ khỏi danh sách dự án. Các tệp video đã xuất vẫn nằm trong thư mục đã lưu.
+            </p>
+            <div className="row" style={{ justifyContent: 'flex-end', marginTop: 16 }}>
+              <button className="btn" autoFocus onClick={() => setClosingProjectId(null)}>Giữ dự án</button>
+              <button className="btn btn-danger" onClick={() => {
+                closeProject(closingProject.id);
+                setClosingProjectId(null);
+              }}>Đóng dự án</button>
+            </div>
+          </div>
+        </div>
+      )}
       <NewProjectModal />
       <MuseAccountDrawer />
       <QuickHelpModal open={showQuickHelp} onClose={() => setShowQuickHelp(false)} onOpenWizard={() => { setShowQuickHelp(false); setShowWizard(true); }} />

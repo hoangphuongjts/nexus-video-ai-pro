@@ -67,14 +67,9 @@ test('P0-2: readProduct không reset aborted = false đầu mỗi lần gọi', 
 
 // ---- P0-3: bản nháp Studio dùng dữ liệu thật, không đưa URL vào thoại ----
 
-test('P0-3: handleQuickGenerateDraft tra quickProducts và không đưa URL vào thoại', () => {
-  const body = fnBody(studioSrc, 'const handleQuickGenerateDraft', 'const handleQuickEnqueueAll');
-  assert.ok(body.includes('quickProducts'), 'nháp phải đọc quickProducts');
-  assert.ok(body.includes('parseProductLine'), 'nháp phải tách tên sạch từ dòng dán');
-  assert.ok(body.includes('cleanTitle'), 'nháp phải dùng tên sạch làm tiêu đề');
-  assert.ok(body.includes('Hôm nay mình giới thiệu ${cleanTitle}'), 'thoại phải dùng tên sạch, không phải dòng dán nguyên văn');
-  assert.ok(!body.includes('`Hôm nay mình giới thiệu ${prod}.`'), 'không còn thoại đọc nguyên văn dòng dán');
-  assert.ok(body.includes("window.confirm('Thay toàn bộ cảnh hiện tại bằng bản nháp Làm nhanh?')"), 'giữ confirm trước khi xóa cảnh cũ');
+test('Studio mở luồng Làm nhanh chung để tạo đúng số cảnh mỗi video', () => {
+  assert.doesNotMatch(studioSrc, /const handleQuickGenerateDraft/);
+  assert.match(studioSrc, /onClick=\{onBackToQuick\}>\s*Thiết lập số cảnh và tạo video/);
 });
 
 // ---- P1-1: giá đọc đúng ----
@@ -199,7 +194,7 @@ test('P2-9: nút kiểm tra ảnh chờ duyệt chuyển tới chỗ duyệt th�
 test('Nghe thử giọng: nút trong khung LỜI THOẠI & KỸ THUẬT, đọc đúng giọng + provider đang chọn', () => {
   assert.ok(studioSrc.includes('Nghe thử giọng'), 'có nút Nghe thử giọng');
   assert.ok(studioSrc.includes('handlePreviewProjectVoice'), 'có handler nghe thử');
-  const body = fnBody(studioSrc, 'const handlePreviewProjectVoice', 'const handleQuickGenerateDraft');
+  const body = fnBody(studioSrc, 'const handlePreviewProjectVoice', 'const handleQuickEnqueueAll');
   assert.ok(body.includes('resolveStudioDialogue'), 'resolve giọng qua đường chung của Studio');
   assert.ok(body.includes('ttsSynthesize'), 'đọc thử qua đúng đường TTS của provider');
   assert.ok(body.includes('Xin chào mọi người, hôm nay mình giới thiệu sản phẩm mới cực kỳ tiện lợi.'), 'có câu mẫu mặc định');

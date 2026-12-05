@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'path';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { readFileSync, realpathSync } from 'node:fs';
-import { BrowserWindow, dialog, nativeImage, session, type IpcMain } from 'electron';
+import { BrowserWindow, WebContentsView, dialog, nativeImage, session, type IpcMain, type Rectangle } from 'electron';
 import type { AppModule } from '../../core/ModuleRegistry';
 import type { Container } from '../../core/Container';
 import type { EventBus } from '../../core/EventBus';
@@ -10,6 +11,7 @@ import type { ProxyModule } from '../proxy/ProxyModule';
 import type { FfmpegModule } from '../media/FfmpegModule';
 import type { MediaStore } from '../../core/SysUtils';
 import type { ConfigStore } from '../../core/ConfigStore';
+import { museComposerSelector } from '../../../preload/museComposerSend';
 
 const DEFAULT_MUSE_URL = 'https://muse.ai/';
 const DEFAULT_VEO_URL = 'https://labs.google/fx/tools/flow';
@@ -105,6 +107,7 @@ interface PendingMuseClip {
 }
 
 interface PendingMuseImage {
+  projectId?: string;
   workName: string;
   laneId: string;
   name: string;
@@ -139,6 +142,8 @@ export class MuseLaneModule implements AppModule {
   private store?: ConfigStore;
   private bus!: EventBus;
   private lanes = new Map<string, LaneState>();
+  private dockBounds: Rectangle | null = null;
+  private dockedViews = new Map<string, { view: WebContentsView; setDockVisible: (visible: boolean) => void; applyBounds: () => void }>();
   private loginWatches = new Map<string, { timer?: ReturnType<typeof setTimeout> }>();
   private openingLanes = new Map<string, { controller: AbortController; result: Promise<{ ok: boolean; laneId: string; created?: boolean; canceled?: boolean }> }>();
   private accounts: MuseAccountProfile[] = [
@@ -260,6 +265,7 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:prepare', (_e, laneId: string) => this.prepare(laneId));
     ipcMain.handle('muse:show', (_e, laneId: string, visible: boolean, hideAfterLogin?: boolean) =>
       this.show(laneId, visible, hideAfterLogin === true));
+    ipcMain.handle('muse:setDockBounds', (_e, bounds: Rectangle | null) => this.setDockBounds(bounds));
     ipcMain.on('muse:send', (_e, laneId: string, payload: any) => this.send(laneId, payload));
     ipcMain.handle('muse:closeSlot', (_e, laneId: string, slotId: string) => this.closeSlot(laneId, slotId));
     ipcMain.handle('muse:closeLane', (_e, laneId: string) => this.closeLane(laneId));
@@ -273,7 +279,7 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:enqueueBatch', (_e, jobs: BatchJobInput[]) => this.enqueueBatch(jobs));
     ipcMain.handle('muse:unpinQueuedJob', (_e, projectId: string, jobId: string, runId: string) =>
       this.unpinQueuedJob(projectId, jobId, runId));
-    ipcMain.handle('muse:cancelJob', (_e, jobId: string) => this.cancelJob(jobId));
+    ipcMain.handle('muse:cancelJob', (_e, jobId: string, heldRunId?: string) => this.cancelJob(jobId, heldRunId));
     ipcMain.handle('muse:importResult', (_e, jobId: string, runId: string) => this.importResult(jobId, runId));
     ipcMain.handle('muse:importInterruptedResult', (_e, projectId: string, jobId: string, runId: string) =>
       this.importInterruptedResult(projectId, jobId, runId));
@@ -310,20 +316,37 @@ export class MuseLaneModule implements AppModule {
         this.handleJobError(laneId, task.jobId, ev.error || 'Lỗi từ cửa sổ Muse', task.runId);
       } else if (ev.type === 'prompt_submitted' || ev.type === 'submit_unconfirmed') {
         if (!task.submitRequested) return;
+        if (ev.type === 'submit_unconfirmed') {
+          this.clearImageWatch(task.runId);
+          this.imageWatchAttempts.delete(task.jobId);
+          this.activeTaskByLane.delete(laneId);
+          this.interruptedRuns.set(task.runId, task);
+          this.emitToRenderer('muse:jobStatus', {
+            ...task, laneId, status: 'interrupted', progress: 0,
+            stepText: 'Chưa xác nhận gửi. Kiểm tra Muse hoặc nạp kết quả trước khi thử lại.'
+          });
+          void this._dispatchAvailableLanes();
+          return;
+        }
         this.emitToRenderer('muse:jobStatus', {
           ...task, laneId, status: 'running', progress: 25,
-          stepText: ev.type === 'prompt_submitted'
-            ? 'Đã gửi prompt tới Muse. Đang chờ kết quả tự về.'
-            : 'Đã bấm Gửi nhưng chưa xác nhận Muse nhận prompt. Mở Muse kiểm tra trước khi gửi lại.'
+          stepText: 'Đã gửi prompt tới Muse. Đang chờ kết quả tự về.'
         });
-      } else if (ev.type === 'prompt_filled' || ev.type === 'manual_required') {
-        if (ev.type === 'prompt_filled') task.promptFilled = true;
+      } else if (ev.type === 'prompt_filled') {
+        task.promptFilled = true;
         this.emitToRenderer('muse:jobStatus', {
           ...task, laneId, status: 'running', progress: 15,
-          stepText: ev.type === 'prompt_filled'
-            ? 'Đã điền prompt. Đang chuẩn bị gửi tự động vào Muse.'
-            : 'Chưa gửi tự động được. Mở Muse để kiểm tra ô soạn và gửi nếu cần.'
+          stepText: 'Đã điền prompt. Đang chuẩn bị gửi tự động vào Muse.'
         });
+      } else if (ev.type === 'manual_required') {
+        if (ev.needsLogin === true) {
+          this.updateAccount(this.accountForWorker(laneId), {
+            status: 'need_login',
+            lastError: 'Cần đăng nhập lại tài khoản Muse.'
+          });
+        }
+        this.handleJobError(laneId, task.jobId,
+          ev.reason || 'Nexus chưa gửi được yêu cầu. Kiểm tra ô soạn Muse trước khi thử lại.', task.runId);
       } else if (ev.type === 'attachments_attached') {
         const methodLabel = ev.method === 'input' ? 'ô nhập tệp' : ev.method === 'paste' ? 'dán' : ev.method === 'drop' ? 'kéo-thả' : '';
         this.emitToRenderer('muse:jobStatus', {
@@ -331,10 +354,9 @@ export class MuseLaneModule implements AppModule {
           stepText: `Đã đính kèm ${ev.count || 0}/${ev.attempted || 0} ảnh tham chiếu vào Muse${methodLabel ? ` (${methodLabel})` : ''}. Đang chuẩn bị gửi tự động.`
         });
       } else if (ev.type === 'attachments_failed') {
-        this.emitToRenderer('muse:jobStatus', {
-          ...task, laneId, status: 'running', progress: 15,
-          stepText: `Không tự đính kèm được ảnh tham chiếu (${ev.reason || 'Muse không nhận'}). Đính kèm tay trong Muse rồi bấm Gửi, sau đó nạp kết quả.`
-        });
+        this.handleJobError(laneId, task.jobId,
+          `Muse chưa nhận đủ ảnh tham chiếu (${ev.reason || 'chưa xác nhận ảnh trong ô soạn'}). Kiểm tra ảnh và thử lại.`,
+          task.runId);
       }
     });
     ipcMain.on('muse:capturedVideo', (event, data: { base64: string; width: number; height: number; jobId?: string; runId?: string; src?: string }) => {
@@ -348,6 +370,8 @@ export class MuseLaneModule implements AppModule {
     ipcMain.on('muse:capturedImage', (event, data: { base64: string; mimeType?: string; width?: number; height?: number; jobId?: string; runId?: string }) => {
       const sourceLane = this.resolveSenderLane(event.sender.id);
       if (!sourceLane) return;
+      // Ảnh không mã chỉ cần đối soát khi luồng đang chờ một kết quả ảnh.
+      if (!data.jobId && !data.runId && this.activeTaskByLane.get(sourceLane)?.kind !== 'image') return;
       const res = this.handleCapturedImage(sourceLane, data);
       if (!res.ok) {
         this.emitToRenderer('muse:event', { laneId: sourceLane, projectId: res.projectId, type: 'error', error: res.error });
@@ -673,7 +697,8 @@ export class MuseLaneModule implements AppModule {
         : !data.runId && !data.jobId
           ? 'Thiếu mã tác vụ (jobId/runId)'
           : 'Kết quả đến muộn của lần chạy đã hủy hoặc đã thay thế';
-      const held = this.holdUnassignedImage(sourceLane, data, reason);
+      const projectId = task?.workerId === sourceLane && (!data.jobId || task.jobId === data.jobId) ? task?.projectId : undefined;
+      const held = this.holdUnassignedImage(sourceLane, data, reason, projectId);
       // Sai loại: vẫn giữ ảnh trong khay chờ, nhưng trả về ok:false như hợp
       // đồng cũ (test 7) — ảnh không được gán cho job video.
       if (isWrongKind) {
@@ -765,7 +790,8 @@ export class MuseLaneModule implements AppModule {
   private holdUnassignedImage(
     sourceLane: string,
     data: { base64: string; mimeType?: string; width?: number; height?: number },
-    reason: string
+    reason: string,
+    projectId?: string
   ): { ok: boolean; duplicateIgnored?: boolean; unassigned?: boolean; workName?: string; error?: string } {
     const mime = String(data.mimeType || 'image/png').toLowerCase();
     const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
@@ -781,7 +807,7 @@ export class MuseLaneModule implements AppModule {
       const width = data.width || 0;
       const height = data.height || 0;
       const image: PendingMuseImage = {
-        workName, laneId: sourceLane, name: `${sourceLane} (${width}x${height})`, width, height,
+        workName, laneId: sourceLane, projectId, name: `${sourceLane} (${width}x${height})`, width, height,
         mimeType: mime, hash, reason, mediaId: durable?.mediaId, base64: durable?.ok ? undefined : data.base64,
         imageUrl: durable?.mediaUrl || `nexus-media://work/${encodeURIComponent(workName)}`
       };
@@ -818,6 +844,9 @@ export class MuseLaneModule implements AppModule {
     );
     if (!isActiveMatch && !isRecoverableRunMatch) {
       return { ok: false, error: 'Tác vụ đã đổi hoặc không thuộc cửa sổ Muse của ảnh.' };
+    }
+    if (held.projectId && held.projectId !== (isActiveMatch ? activeTask?.projectId : runTask?.projectId)) {
+      return { ok: false, error: 'Ảnh chờ gán thuộc dự án khác.' };
     }
     if (held.mediaId && !this.mediaStore?.resolveMedia?.(held.mediaId).exists) {
       return { ok: false, error: 'Không còn tệp ảnh đã lưu.' };
@@ -1031,8 +1060,9 @@ export class MuseLaneModule implements AppModule {
         projectId: task.projectId,
         laneId: sourceLane,
         status: 'failed',
+        progress: 0,
         error: errorMsg,
-        stepText: 'Lỗi tạo video'
+        stepText: task.kind === 'image' ? 'Lỗi tạo ảnh' : 'Lỗi tạo video'
       });
     }
     void this._dispatchAvailableLanes();
@@ -1377,7 +1407,12 @@ export class MuseLaneModule implements AppModule {
     }
   }
 
-  cancelJob(jobId: string): { ok: boolean; error?: string } {
+  cancelJob(jobId: string, heldRunId?: string): { ok: boolean; error?: string } {
+    if (heldRunId && !Array.from(this.activeTaskByLane.values()).some((task) =>
+      task.jobId === jobId && task.runId === heldRunId && task.awaitingReconcile
+    )) {
+      return { ok: false, error: 'Tác vụ Muse đã đổi trạng thái. Không gửi lại lượt cũ.' };
+    }
     const pending = this.batchQueue.find((job) => job.jobId === jobId);
     if (pending && !this.replaceBatchQueue(this.batchQueue.filter((job) => job !== pending))) {
       return { ok: false, error: 'Không lưu được thao tác hủy. Việc còn trong hàng đợi.' };
@@ -1661,8 +1696,12 @@ export class MuseLaneModule implements AppModule {
             (element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible'
           );
           return {
-            login: visible('input[type="password"]'),
-            composer: visible('textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"]')
+            login: visible('input[type="password"]') ||
+              Array.from(document.querySelectorAll('h1, h2, [role="heading"]')).some((heading) =>
+                /log in or create an account|đăng nhập hoặc tạo tài khoản/i.test(heading.textContent || '') &&
+                heading.getClientRects().length > 0
+              ),
+            composer: visible(${JSON.stringify(museComposerSelector)})
           };
         })()`) as Promise<{ login: boolean; composer: boolean }>,
         new Promise<never>((_resolve, reject) => {
@@ -1716,18 +1755,25 @@ export class MuseLaneModule implements AppModule {
     await this.proxyModule.applyToSession(ses, this.proxyModule.getProxy(this.accountForWorker(laneId)));
     if (signal.aborted) return { ok: false, laneId, canceled: true };
 
-    const win = new BrowserWindow({
-      width: 1180,
-      height: 780,
-      show: false,
-      title: `Nexus AI Studio — ${laneId}`,
-      webPreferences: {
-        partition,
-        preload: path.join(__dirname, 'preload', 'preload-muse.js'),
-        contextIsolation: true,
-        nodeIntegration: false
-      }
-    });
+    const hostWin = typeof WebContentsView === 'function'
+      ? BrowserWindow.getAllWindows?.().find((w) => w && !w.isDestroyed() && (w as any).contentView && !Array.from(this.lanes.values()).some((l) => l.win === w))
+      : undefined;
+
+    const win: BrowserWindow = hostWin
+      ? this.createDockedLaneWindow(laneId, partition, hostWin)
+      : new BrowserWindow({
+          width: 1180,
+          height: 780,
+          show: false,
+          title: `Nexus AI Studio — ${laneId}`,
+          webPreferences: {
+            partition,
+            preload: path.join(__dirname, 'preload', 'preload-muse.js'),
+            backgroundThrottling: false,
+            contextIsolation: true,
+            nodeIntegration: false
+          }
+        });
 
     const markUnavailable = (reason: string) => {
       if (this.lanes.get(laneId)?.win === win) this.flagWorkerUnavailable(laneId, reason);
@@ -1878,7 +1924,7 @@ export class MuseLaneModule implements AppModule {
     this.clearImageWatch(task.runId);
     this.emitToRenderer('muse:jobStatus', {
       jobId: task.jobId, projectId: task.projectId, runId: task.runId, laneId: workerId,
-      status: 'running', error: this.redactText(reason),
+      status: 'running', awaitingReconcile: true, error: this.redactText(reason),
       stepText: 'Chờ đối soát Muse. Nạp kết quả đã tải hoặc hủy nếu Muse chưa nhận.'
     });
   }
@@ -1890,6 +1936,118 @@ export class MuseLaneModule implements AppModule {
       this.emitToRenderer('muse:event', { laneId, type: 'ready', url: this.redactUrl(lane.win.webContents.getURL()) });
     }
     return { ok: true, laneId };
+  }
+
+  private getHostWindow(): BrowserWindow | undefined {
+    return BrowserWindow.getAllWindows?.().find(
+      (w) => w && !w.isDestroyed() && (w as any).contentView && !Array.from(this.lanes.values()).some((l) => l.win === w)
+    );
+  }
+
+  private setDockBounds(bounds: Rectangle | null) {
+    this.dockBounds = bounds && bounds.width > 40 && bounds.height > 40
+      ? { x: Math.round(bounds.x), y: Math.round(bounds.y), width: Math.round(bounds.width), height: Math.round(bounds.height) }
+      : null;
+    for (const [id, entry] of this.dockedViews.entries()) {
+      const lane = this.lanes.get(id);
+      if (!lane || lane.win.isDestroyed()) continue;
+      if (lane.win.isVisible()) {
+        entry.applyBounds();
+        entry.setDockVisible(Boolean(this.dockBounds));
+      }
+    }
+    return { ok: true };
+  }
+
+  private createDockedLaneWindow(laneId: string, partition: string, hostWin: BrowserWindow): BrowserWindow {
+    const emitter = new EventEmitter();
+    const view = new WebContentsView({
+      webPreferences: {
+        partition,
+        preload: path.join(__dirname, 'preload', 'preload-muse.js'),
+        backgroundThrottling: false,
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    });
+    let attached = false;
+    let visible = false;
+    let destroyed = false;
+
+    const applyBounds = () => {
+      if (destroyed || hostWin.isDestroyed()) return;
+      const contentBounds = hostWin.getContentBounds();
+      const fallback: Rectangle = {
+        x: Math.min(340, Math.round(contentBounds.width * 0.25)),
+        y: 48,
+        width: Math.max(320, contentBounds.width - Math.min(340, Math.round(contentBounds.width * 0.25))),
+        height: Math.max(240, contentBounds.height - 48)
+      };
+      view.setBounds(this.dockBounds || fallback);
+    };
+
+    const setDockVisible = (next: boolean) => {
+      if (destroyed || hostWin.isDestroyed()) return;
+      if (!attached) {
+        view.setVisible(false);
+        applyBounds();
+        hostWin.contentView.addChildView(view);
+        attached = true;
+      }
+      if (next) applyBounds();
+      view.setVisible(next);
+    };
+
+    setDockVisible(false);
+    this.dockedViews.set(laneId, { view, setDockVisible, applyBounds });
+
+    const onHostResize = () => {
+      if (visible && !destroyed) applyBounds();
+    };
+    hostWin.on('resize', onHostResize);
+
+    const facade: any = {
+      webContents: view.webContents,
+      isDestroyed: () => destroyed || view.webContents.isDestroyed(),
+      isVisible: () => visible && !destroyed,
+      loadURL: (url: string) => view.webContents.loadURL(url),
+      focus: () => { if (!destroyed) view.webContents.focus(); },
+      show: () => {
+        if (destroyed) return;
+        for (const [otherId, otherLane] of this.lanes.entries()) {
+          if (otherId !== laneId && otherLane.win.isVisible()) otherLane.win.hide();
+        }
+        visible = true;
+        setDockVisible(true);
+        emitter.emit('show');
+      },
+      hide: () => {
+        if (destroyed) return;
+        const wasVisible = visible;
+        visible = false;
+        setDockVisible(false);
+        if (wasVisible) emitter.emit('hide');
+      },
+      close: () => {
+        if (destroyed) return;
+        destroyed = true;
+        visible = false;
+        hostWin.removeListener('resize', onHostResize);
+        this.dockedViews.delete(laneId);
+        try {
+          if (attached && !hostWin.isDestroyed()) hostWin.contentView.removeChildView(view);
+        } catch {}
+        try {
+          (view.webContents as any).close?.();
+        } catch {}
+        emitter.emit('closed');
+      },
+      on: (ev: string, fn: (...args: any[]) => void) => { emitter.on(ev, fn); return facade; },
+      once: (ev: string, fn: (...args: any[]) => void) => { emitter.once(ev, fn); return facade; },
+      off: (ev: string, fn: (...args: any[]) => void) => { emitter.off(ev, fn); return facade; },
+      removeListener: (ev: string, fn: (...args: any[]) => void) => { emitter.removeListener(ev, fn); return facade; }
+    };
+    return facade as BrowserWindow;
   }
 
   private stopLoginWatch(laneId: string) {

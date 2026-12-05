@@ -30,12 +30,16 @@ export interface MergePipelineOptions {
   bgmWorkName?: string;
   bgmInputPath?: string;
   bgmVolume?: number;
+  originalAudioVolume?: number;
+  lutFileName?: string;
   logoWorkName?: string;
   logoInputPath?: string;
   logoPos?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
   srtFileName?: string;
   subStyle?: 'TikTok' | 'Cổ điển' | 'Nền đen';
   subColor?: 'Trắng' | 'Vàng';
+  subSize?: 'small' | 'medium' | 'large';
+  subPosition?: 'top' | 'middle' | 'bottom';
   endCardText?: string;
   fontPath?: string;
   audioProfile?: 'standard' | 'whiteboard';
@@ -141,6 +145,8 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
   if (logoInput) args.push('-i', logoInput);
 
   let baseDurationSec = 0;
+  const clipVolume = Number.isFinite(opts.originalAudioVolume) ? Math.max(0, Math.min(1, opts.originalAudioVolume!)) : 1;
+  const clipVolumeFilter = clipVolume === 1 ? '' : `,volume=${clipVolume.toFixed(3)}`;
   opts.clips.forEach((c, i) => {
     const frames = mergeClipFrameCount(c.durationSec, speed);
     const effDur = frames / MERGE_FPS;
@@ -150,7 +156,7 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
     );
     if (c.hasAudio && !c.muteOnMerge) {
       filterParts.push(
-        `[${i}:a]aformat=sample_rates=44100:channel_layouts=stereo${atempoExpr},apad,atrim=duration=${effDur.toFixed(6)},asetpts=PTS-STARTPTS[a${i}]`
+        `[${i}:a]aformat=sample_rates=44100:channel_layouts=stereo${atempoExpr}${clipVolumeFilter},apad,atrim=duration=${effDur.toFixed(6)},asetpts=PTS-STARTPTS[a${i}]`
       );
     } else {
       filterParts.push(
@@ -165,11 +171,19 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
   let currentV = 'cv';
   let totalDurationSec = baseDurationSec;
 
+  if (opts.lutFileName) {
+    if (!/^[a-zA-Z0-9_-]+\.cube$/.test(opts.lutFileName)) throw new Error('Tên tệp LUT không hợp lệ.');
+    filterParts.push(`[${currentV}]lut3d=file=${opts.lutFileName}[vlut]`);
+    currentV = 'vlut';
+  }
+
   if (opts.srtFileName) {
     const colorHex = opts.subColor === 'Vàng' ? '&H0000FFFF' : '&H00FFFFFF';
     const borderStyle = opts.subStyle === 'Nền đen' ? 3 : 1;
     const outline = opts.subStyle === 'TikTok' ? 2 : 1;
-    const style = `FontSize=18,PrimaryColour=${colorHex},BorderStyle=${borderStyle},Outline=${outline},Alignment=2,MarginV=36`;
+    const fontSize = opts.subSize === 'small' ? 14 : opts.subSize === 'large' ? 23 : 18;
+    const alignment = opts.subPosition === 'top' ? 8 : opts.subPosition === 'middle' ? 5 : 2;
+    const style = `FontSize=${fontSize},PrimaryColour=${colorHex},BorderStyle=${borderStyle},Outline=${outline},Alignment=${alignment},MarginV=36`;
     filterParts.push(`[${currentV}]subtitles=${opts.srtFileName}:force_style='${style}'[vsub]`);
     currentV = 'vsub';
   }

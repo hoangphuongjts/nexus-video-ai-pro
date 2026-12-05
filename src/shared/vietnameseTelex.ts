@@ -40,7 +40,12 @@ export function applyTelexKey(value: string, caret: number, key: string): { valu
     else letters[letters.length - 1] += '\u0302';
     retone(tone);
   } else if (lower === 'w') {
-    const index = [...vowels()].reverse().find((i) => /^[aou]$/i.test(base(letters[i])));
+    const positions = vowels();
+    let index = [...positions].reverse().find((i) => /^[aou]$/i.test(base(letters[i])));
+    if (index !== undefined && base(letters[index]) === 'a' &&
+        base(letters[index - 1] || '') === 'u' && base(letters[index - 2] || '') !== 'q') {
+      index--;
+    }
     if (index === undefined) return;
     const letter = bare(letters[index]);
     const shaped = letter.length > 1;
@@ -53,8 +58,11 @@ export function applyTelexKey(value: string, caret: number, key: string): { valu
   } else if (Object.hasOwn(TONES, lower) && vowels().length) {
     retone(tone === TONES[lower] ? undefined : TONES[lower]);
     if (tone === TONES[lower]) letters.push(key);
-  } else if (lower === 'z' && tone) {
-    withoutTone();
+  } else if (lower === 'z' && (tone || letters.some((letter) => bare(letter).length > 1 || /^[đĐ]$/.test(letter)))) {
+    letters = letters.map((letter) => bare(letter).replace(SHAPE_MARK, '').replace('đ', 'd').replace('Đ', 'D'));
+  } else if (tone && /^[a-z]$/i.test(key)) {
+    letters.push(key);
+    retone(tone);
   } else {
     return;
   }

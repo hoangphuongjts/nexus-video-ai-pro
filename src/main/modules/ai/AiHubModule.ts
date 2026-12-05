@@ -391,7 +391,7 @@ export class AiHubModule implements AppModule {
   /** Client chat chữ của tài khoản Muse cho agent (module riêng, tách khỏi
    * lane video). Trả undefined khi module chưa đăng ký — đường Muse coi
    * như chưa sẵn sàng, không tự bịa. */
-  private agentMuseClient(): { chat(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<{ ok: boolean; text?: string; error?: string; needLogin?: boolean; busy?: boolean; timeout?: boolean }> } | undefined {
+  private agentMuseClient(): { chat(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal; backgroundOnly?: boolean }): Promise<{ ok: boolean; text?: string; error?: string; needLogin?: boolean; busy?: boolean; timeout?: boolean }> } | undefined {
     try {
       const mod = this.container?.resolve<any>('museAgentModule');
       return mod && typeof mod.chat === 'function' ? mod : undefined;
@@ -439,7 +439,7 @@ export class AiHubModule implements AppModule {
   private tryScriptResult(
     text: string,
     requestId: string,
-    opts: { projectId?: string; jobId?: string; previewInStudio?: boolean },
+    opts: { projectId?: string; jobId?: string; previewInStudio?: boolean; quickDraft?: boolean },
     startedAt: number
   ): { ok: boolean; text?: string; error?: string } {
     // Lưu ý: repo để strict:false nên narrowing trên union phân biệt
@@ -452,6 +452,9 @@ export class AiHubModule implements AppModule {
     const normalized = this.normalizeCreateScenes(parsed);
     if (!normalized) {
       return { ok: false, error: 'AI trả về JSON không đúng dạng kịch bản (cần action create_scenes với 1–20 cảnh) — bấm lại "Lập kịch bản bằng AI" hoặc dán JSON thủ công vào ô Kịch bản.' };
+    }
+    if (opts.quickDraft) {
+      return { ok: true, text: JSON.stringify({ action: 'create_scenes', aspectRatio: normalized.aspectRatio, scenes: normalized.scenes }) };
     }
     this.requestsById.set(requestId, {
       requestId,
@@ -513,7 +516,7 @@ export class AiHubModule implements AppModule {
       if (agent) {
         const museSignal = opts.quickDraft ? AbortSignal.any([signal, AbortSignal.timeout(65_000)]) : signal;
         const res = await abortable(() => agent.chat(finalPrompt, {
-          signal: museSignal, ...(opts.quickDraft ? { timeoutMs: 60_000 } : {})
+          signal: museSignal, ...(opts.quickDraft ? { timeoutMs: 60_000, backgroundOnly: true } : {})
         }), museSignal).catch(() => ({
           ok: false, text: undefined,
           error: museSignal.aborted ? 'Hết thời gian chờ Muse agent.' : 'Không liên lạc được với Muse agent.'
