@@ -4,6 +4,8 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 | Tài liệu | Dùng khi |
 | --- | --- |
+| [Kiểm kê mới Vanzo 1.4.29](vanzo-1.4.29-kiem-ke-moi-20261204.md) | Hồ sơ hiện hành dựa trên bản giải nén và khảo sát bằng REA, LeanREA và Self-Learning Loop |
+| [Đối chiếu ba ứng dụng tham chiếu cho Nexus](doi-chieu-ba-app-video-20261204.md) | Kết quả phân tích Auto WorkFlow, Muse Studio và NovaVideo Studio, kèm ưu tiên và ca nghiệm thu |
 | [Đối chiếu Nexus và Vanzo 1.4.29](doi-chieu-nexus-vanzo-1.4.29.md) | Tra khác biệt từng tính năng và luồng thao tác |
 | [Báo cáo đánh giá Nexus 1.0.0](danh-gia-nexus-1.0.0.md) | Tra các phát hiện lịch sử, mốc kiểm thử và điều kiện nghiệm thu |
 | [Khảo sát giao diện Vanzo 1.4.29](khao-sat-vanzo-1.4.29.md) · [28 ảnh chụp](khao-sat-vanzo-1.4.29.md#12-danh-mục-ảnh-chụp-kèm-theo) | Tra cách bố trí, nút bấm và quy trình tham chiếu |
@@ -11,6 +13,9 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 | [Kiểm tra nút bấm Nexus so với Vanzo 1.4.29](kiem-tra-nut-bam-20261130.md) | Tra kết quả audit 66 nút bấm (30/11/2026), kèm 3 video thao tác Vanzo |
 | [Biên bản rà soát P0](sua-loi-p0-20261130.md) | Tra phần đã sửa và giới hạn nhận ảnh Muse |
 | [Hướng dẫn nối Google Drive cho kho link](huong-dan-noi-google-drive-20261202.md) | Tạo OAuth client Desktop app, nối Drive và kiểm thử Sheet kho link |
+
+| [Cấu trúc sản xuất Nexus và đối chiếu Vanzo](cau-truc-san-xuat-20261204.md) | Tra ma trận phân hệ, nguồn chứng cứ và tiêu chí tái cấu trúc |
+| [Ma trận tái thiết kế theo hành vi Vanzo](ma-tran-clean-room-20261204.md) | Tra bảy nhóm tính năng, hợp đồng dữ liệu và điều kiện nghiệm thu từng vòng |
 
 ## Mốc hiện tại
 
