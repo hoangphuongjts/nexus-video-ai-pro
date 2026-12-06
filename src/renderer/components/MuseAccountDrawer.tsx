@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { X, Plus, RefreshCw, Eye, Trash2, Shield, Wifi, CheckCircle2, AlertCircle } from 'lucide-react';
+import { X, Plus, RefreshCw, Eye, Trash2, Shield, Wifi, CheckCircle2, AlertCircle, Maximize2, Minimize2, Move } from 'lucide-react';
 import { useApp } from '../core/AppContext';
 
 export interface MuseAccountItem {
@@ -74,6 +74,8 @@ export default function MuseAccountDrawer() {
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [bulkChecking, setBulkChecking] = useState(false);
   const [checkSummary, setCheckSummary] = useState<{ total: number; alive: number; error: number; quota: number } | null>(null);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const customRectRef = useRef<{ left: number; top: number; width: number; height?: number } | null>(null);
 
   React.useEffect(() => {
     if (!showMuseAccountDrawer) return;
@@ -161,18 +163,41 @@ export default function MuseAccountDrawer() {
     if (!museAccountAnchor || !element) return;
 
     const position = () => {
-      const anchor = museAccountAnchor.getBoundingClientRect();
       const gap = 8;
+      if (isMaximized) {
+        element.style.left = '12px';
+        element.style.top = '12px';
+        element.style.bottom = 'auto';
+        element.style.width = `${Math.max(520, window.innerWidth - 24)}px`;
+        element.style.height = `${Math.max(320, window.innerHeight - 24)}px`;
+        element.style.maxHeight = `${Math.max(320, window.innerHeight - 24)}px`;
+        return;
+      }
+      if (customRectRef.current) {
+        const cur = customRectRef.current;
+        const w = Math.min(cur.width, window.innerWidth - gap * 2);
+        const left = Math.max(gap, Math.min(cur.left, window.innerWidth - w - gap));
+        const top = Math.max(gap, Math.min(cur.top, window.innerHeight - 120));
+        element.style.left = `${left}px`;
+        element.style.top = `${top}px`;
+        element.style.bottom = 'auto';
+        element.style.width = `${w}px`;
+        element.style.height = cur.height ? `${Math.min(cur.height, window.innerHeight - top - gap)}px` : 'auto';
+        element.style.maxHeight = `${Math.max(260, window.innerHeight - top - gap)}px`;
+        return;
+      }
+      const anchor = museAccountAnchor.getBoundingClientRect();
       const width = Math.min(1040, window.innerWidth - gap * 2);
       const top = anchor.bottom + gap;
       const availableBelow = window.innerHeight - top - gap;
       const availableAbove = anchor.top - gap * 2;
       const openAbove = availableBelow < 280 && availableAbove > availableBelow;
       element.style.width = `${width}px`;
+      element.style.height = 'auto';
       element.style.left = `${Math.max(gap, Math.min(anchor.right - width, window.innerWidth - width - gap))}px`;
       element.style.top = openAbove ? 'auto' : `${top}px`;
       element.style.bottom = openAbove ? `${window.innerHeight - anchor.top + gap}px` : 'auto';
-      element.style.maxHeight = `${Math.max(0, openAbove ? availableAbove : availableBelow)}px`;
+      element.style.maxHeight = `${Math.max(240, openAbove ? availableAbove : availableBelow)}px`;
     };
 
     const dismissOnOutside = (event: PointerEvent) => {
@@ -191,18 +216,80 @@ export default function MuseAccountDrawer() {
     position();
     closeButton.current?.focus({ preventScroll: true });
     window.addEventListener('resize', position);
-    window.addEventListener('scroll', position, true);
     document.addEventListener('pointerdown', dismissOnOutside);
     document.addEventListener('keydown', dismissOnEscape);
     return () => {
       window.removeEventListener('resize', position);
-      window.removeEventListener('scroll', position, true);
       document.removeEventListener('pointerdown', dismissOnOutside);
       document.removeEventListener('keydown', dismissOnEscape);
     };
-  }, [museAccountAnchor, setMuseAccountAnchor]);
+  }, [museAccountAnchor, setMuseAccountAnchor, isMaximized]);
 
   if (!showMuseAccountDrawer) return null;
+
+  const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (isMaximized || event.button !== 0) return;
+    if ((event.target as Element)?.closest('button, input, textarea, select, label, a')) return;
+    const element = panel.current;
+    if (!element) return;
+    event.preventDefault();
+    const rect = element.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const origLeft = rect.left;
+    const origTop = rect.top;
+    const width = rect.width;
+    const height = customRectRef.current?.height;
+
+    const onMove = (ev: PointerEvent) => {
+      const gap = 8;
+      const nextLeft = Math.max(gap, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - width - gap));
+      const nextTop = Math.max(gap, Math.min(origTop + (ev.clientY - startY), window.innerHeight - 100));
+      customRectRef.current = { left: nextLeft, top: nextTop, width, height };
+      element.style.left = `${nextLeft}px`;
+      element.style.top = `${nextTop}px`;
+      element.style.bottom = 'auto';
+      element.style.maxHeight = `${Math.max(260, window.innerHeight - nextTop - gap)}px`;
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (isMaximized || event.button !== 0) return;
+    const element = panel.current;
+    if (!element) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = element.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const origW = rect.width;
+    const origH = rect.height;
+
+    const onMove = (ev: PointerEvent) => {
+      const gap = 8;
+      const nextW = Math.max(520, Math.min(origW + (ev.clientX - startX), window.innerWidth - rect.left - gap));
+      const nextH = Math.max(300, Math.min(origH + (ev.clientY - startY), window.innerHeight - rect.top - gap));
+      customRectRef.current = { left: rect.left, top: rect.top, width: nextW, height: nextH };
+      element.style.left = `${rect.left}px`;
+      element.style.top = `${rect.top}px`;
+      element.style.bottom = 'auto';
+      element.style.width = `${nextW}px`;
+      element.style.height = `${nextH}px`;
+      element.style.maxHeight = `${nextH}px`;
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const readyCount = accounts.filter((a) => a.enabled && (a.status === 'ready' || a.status === 'busy')).length;
   const issueCount = accounts.filter((a) => ['error', 'quota', 'need_login'].includes(a.status)).length;
@@ -431,9 +518,22 @@ export default function MuseAccountDrawer() {
 
   return (
     <section ref={panel} id={PANEL_ID} className="muse-account-panel" role="dialog" aria-labelledby="muse-account-title">
-      {/* Header Bar */}
-      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+      {/* Header Bar (Kéo để di chuyển) */}
+      <div
+        className="row"
+        onPointerDown={startDrag}
+        style={{
+          justifyContent: 'space-between',
+          marginBottom: 10,
+          flexWrap: 'wrap',
+          gap: 8,
+          cursor: isMaximized ? 'default' : 'grab',
+          userSelect: 'none'
+        }}
+        title={isMaximized ? undefined : 'Kéo thanh tiêu đề để di chuyển khung'}
+      >
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          {!isMaximized && <Move size={13} color="var(--muted)" />}
           <div id="muse-account-title" style={{ fontSize: 15, fontWeight: 800, color: '#fda4af' }}>
             Quản lý Tài khoản &amp; Proxy
           </div>
@@ -467,6 +567,15 @@ export default function MuseAccountDrawer() {
           </button>
           <button className="btn" style={{ fontSize: 11.5 }} onClick={() => { setMuseAccountAnchor(null); setActiveTab('proxy'); }}>
             Proxy &amp; Key nâng cao
+          </button>
+          <button
+            className="btn"
+            style={{ padding: 5 }}
+            aria-label={isMaximized ? 'Thu gọn khung' : 'Phóng to toàn màn hình'}
+            title={isMaximized ? 'Thu gọn khung' : 'Phóng to toàn màn hình'}
+            onClick={() => setIsMaximized((v) => !v)}
+          >
+            {isMaximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
           <button ref={closeButton} className="btn" style={{ padding: 5 }} aria-label="Đóng bảng tài khoản Muse"
             onClick={() => { setMuseAccountAnchor(null); museAccountAnchor?.focus(); }}>
@@ -866,6 +975,30 @@ export default function MuseAccountDrawer() {
           </tbody>
         </table>
       </div>
+
+      {/* Bottom-right resize grip */}
+      {!isMaximized && (
+        <div
+          onPointerDown={startResize}
+          title="Kéo góc để thay đổi kích thước khung"
+          style={{
+            position: 'sticky',
+            bottom: -12,
+            marginLeft: 'auto',
+            width: 18,
+            height: 18,
+            cursor: 'nwse-resize',
+            display: 'flex',
+            alignItems: 'flex-end',
+            justifyContent: 'flex-end',
+            color: 'var(--muted)',
+            fontSize: 12,
+            userSelect: 'none'
+          }}
+        >
+          ◢
+        </div>
+      )}
     </section>
   );
 }
