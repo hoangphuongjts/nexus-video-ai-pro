@@ -2214,8 +2214,10 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                 </button>
               </div>
               <textarea
+                aria-label="Phong cách chung của video"
                 className="textarea"
                 style={{ minHeight: 54 }}
+                placeholder="Giọng điệu, màu sắc, ánh sáng, bối cảnh, trang phục và cách quay dùng cho mọi cảnh..."
                 value={commonStylePrompt}
                 onChange={(e) => setCommonStylePrompt(e.target.value)}
               />
@@ -2277,7 +2279,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                           {scene.imageApproved ? 'Đã duyệt' : (scene.imageUrl || scene.imageMediaId) ? 'Chờ duyệt' : 'Chờ'}
                         </span>
                       </div>
-                      <div style={{ height: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: 6 }}>
+                      <div className="studio-scene-media" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: 6 }}>
                         {(scene.imageUrl || scene.imageMediaId) ? (
                           <img
                             key={`${scene.id}-${scene.imageMediaId || 'url'}-${mediaReload}`}
@@ -2296,7 +2298,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                         <span style={{ fontSize: 10.5, fontWeight: 700 }}>VIDEO</span>
                         <span className={`badge ${hasSceneVideo(scene) ? 'badge-green' : ''}`}>{hasSceneVideo(scene) ? 'Video xong' : 'Chờ'}</span>
                       </div>
-                      <div style={{ height: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 4, overflow: 'hidden', borderRadius: 6, background: '#000' }}>
+                      <div className="studio-scene-media" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 4, overflow: 'hidden', borderRadius: 6, background: '#000' }}>
                         {scene.videoWorkName || scene.videoMediaId ? (
                           <video
                             key={`${scene.id}-${scene.videoMediaId || scene.videoWorkName}-${mediaReload}`}
@@ -2628,6 +2630,12 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                   </div>
                 </div>
               ))}
+              {activeProject.mode === 'detail' && (
+                <button type="button" className="studio-add-scene" onClick={addManualScene}>
+                  <span aria-hidden="true">+</span>
+                  Thêm cảnh
+                </button>
+              )}
             </div>
           </div>
         )}

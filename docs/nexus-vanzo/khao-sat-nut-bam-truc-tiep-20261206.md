@@ -1,5 +1,15 @@
 # Khảo sát trực tiếp nút bấm và quy trình dựng video
 
+## Đối chiếu bố cục sau cập nhật
+
+| Phạm vi | Đã đưa vào Nexus | Kiểm tra trên Nexus |
+| --- | --- | --- |
+| Làm nhanh | Cột thiết lập cuộn riêng, khối dựng video và bốn bước thao tác cố định bên trái. Nguồn, sản phẩm và tiến độ nằm bên phải. | Dự án 2 hiện nhân vật Minh Anh. Đã cuộn thiết lập, chọn một sản phẩm và mở xác nhận dùng lại sáu cảnh. Đã đóng xác nhận trước khi gửi Muse. |
+| Chi tiết | Phong cách chung phía trên, hai ô ảnh và video trong mỗi thẻ cảnh, ô **Thêm cảnh** nối tiếp dãy thẻ. | Trong hồ sơ riêng, bấm ô **Thêm cảnh** và thấy số cảnh tăng từ một lên hai, mỗi cảnh có hai ô xem. |
+| Công cụ Nexus | Giữ nhập TXT, gán ảnh theo lô, chỉ xếp hàng, clip trực tiếp và tự ghép, lưu video trong **Công cụ Nexus**. Giữ ghép phim và ngăn AI trong Studio. | Đã mở nhóm công cụ, kiểm tra lại nút nhập TXT và **Chỉ xếp hàng** trên Dự án 2. |
+
+Sao chép ý tưởng, các màn quản lý và dựng đến MP4 trên Muse vẫn cần nghiệm thu riêng. Lỗi không tìm thấy ô soạn Muse ở lượt dựng trước còn mở.
+
 Ngày 06/12/2026. Nexus được mở bằng hồ sơ thử riêng. Vanzo đang chạy, nhưng cửa sổ duy nhất Windows liệt kê là **VANZO MUSE PRO - Muse**. Cây điều khiển của cửa sổ là trang đăng nhập Muse. Mở ứng dụng từ tệp thực thi và thử mở với hồ sơ riêng đều quay về phiên đang chạy. Các mục trong cột Vanzo dưới đây lấy từ [kiểm kê giao diện](vanzo-1.4.29-kiem-ke-moi-20261204.md) và [phiên thử ba chế độ](thu-ba-che-do-20261205.md).
 
 | Màn | Nexus quan sát trên ứng dụng | Vanzo đã quan sát ở phiên trước | Việc cần kiểm tra trên Vanzo |

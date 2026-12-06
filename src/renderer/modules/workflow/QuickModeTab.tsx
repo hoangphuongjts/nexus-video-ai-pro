@@ -1365,9 +1365,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           </div>
         </div>
       )}
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(250px, 300px) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
+      <div className="quick-production-layout">
       {/* Cột trái Làm nhanh */}
-      <div className="card" style={{ marginBottom: 0 }}>
+      <aside className="quick-production-sidebar card">
+        <div className="quick-production-settings">
         <details style={{ marginBottom: 12 }}>
         <summary>Trang sàn</summary>
         <ShopLoginButtons disabled={reading || retrying} />
@@ -1824,9 +1825,50 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           )}
         </div>
 
-        <details>
-          <summary>Thao tác cảnh thủ công</summary>
-        <div style={{ display: 'grid', gap: 6, borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
+        </div>
+        <section className="quick-production-actions" aria-label="Dựng video">
+          <button
+            className="btn btn-ruby"
+            type="button"
+            disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
+            onClick={() => quickDraft ? handleApplyQuickDraft() : void handleDraftBatch(true, videoProducts)}
+          >
+            <Play size={15} /> {autoRun?.status === 'running' ? 'Đang tạo video…'
+              : videoCount ? `Tạo ${videoCount} video · ${quickDraft ? draftProductCount : videoProducts.length} sản phẩm`
+              : 'Tạo video'}
+          </button>
+          {confirmedSceneScope && (
+            <div className="card" role="group" aria-label="Xác nhận thay cảnh">
+              <p>Các phiên bản đã chọn đã có cảnh. Anh có thể giữ cảnh hoặc tạo lại kịch bản.</p>
+              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setConfirmedSceneScope('')}>Hủy</button>
+                {canReuseVideoScenes && (
+                  <button type="button" className="btn btn-primary" disabled={!canStartVideo} onClick={runExistingVideoScenes}>
+                    Dùng lại {selectedRunScenes.length} cảnh với dàn nhân vật hiện tại
+                  </button>
+                )}
+                <button type="button" className="btn btn-warning" disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
+                  onClick={() => quickDraft ? handleApplyQuickDraft(true) : void handleDraftBatch(true, videoProducts, true)}>
+                  Thay cảnh và tạo video
+                </button>
+              </div>
+            </div>
+          )}
+          <p className="muted">
+            {!videoCount ? 'Thêm sản phẩm có tên và chọn ảnh để bắt đầu.'
+              : quickDraft ? 'Dùng bản nháp đang xem để dựng video.'
+              : selectedVideoProducts.length ? 'Phạm vi: sản phẩm đã đánh dấu.'
+              : 'Phạm vi: tất cả sản phẩm đủ tên và ảnh đã chọn.'}
+            {videoCount > 0 && requestedSceneCount ? ` ${requestedSceneCount} cảnh mỗi video.` : ''}
+          </p>
+          {draftForVideo && draftingProjectId === activeProject.id && (
+            <div className="row" style={{ marginTop: 8 }}>
+              <span role="status">Đang chuẩn bị cảnh để tạo video. {draftProgress}</span>
+              <button className="btn" type="button" onClick={() => draftController.current?.abort()}>Dừng chuẩn bị</button>
+            </div>
+          )}
+          {draftError?.projectId === activeProject.id && draftError.forVideo && <p role="alert">{draftError.message}</p>}
+        <div className="quick-production-steps">
           <button className="btn" type="button" disabled={!canDraft && !quickDraft}
             onClick={quickDraft ? openDraftPreview : () => void handleDraftBatch()}>1. Tạo bản nháp</button>
           <button className="btn" type="button" disabled={!imageTargets.length || autoRun?.status === 'running'}
@@ -1839,8 +1881,8 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             else setDraftError({ projectId: activeProject.id, message: result.reason || 'Chưa mở được bước Ghép phim.' });
           }}>4. Ghép phim</button>
         </div>
-        </details>
-      </div>
+        </section>
+      </aside>
 
       {/* Cột phải Làm nhanh */}
       <div>
@@ -2043,48 +2085,8 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           {products.length > validProducts.length && (
             <p className="muted">{products.length - validProducts.length} sản phẩm chưa có tên hoặc ảnh đã chọn.</p>
           )}
-          <button
-            className="btn btn-ruby"
-            type="button"
-            style={{ width: '100%', marginTop: 12 }}
-            disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
-            onClick={() => quickDraft ? handleApplyQuickDraft() : void handleDraftBatch(true, videoProducts)}
-          >
-            <Play size={15} /> {autoRun?.status === 'running' ? 'Đang tạo video…'
-              : videoCount ? `Tạo ${videoCount} video · ${quickDraft ? draftProductCount : videoProducts.length} sản phẩm`
-              : 'Tạo video'}
-          </button>
-          {confirmedSceneScope && (
-            <div className="card" role="group" aria-label="Xác nhận thay cảnh">
-              <p>Các phiên bản đã chọn đã có cảnh. Anh có thể giữ cảnh hoặc tạo lại kịch bản.</p>
-              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-                <button type="button" className="btn" onClick={() => setConfirmedSceneScope('')}>Hủy</button>
-                {canReuseVideoScenes && (
-                  <button type="button" className="btn btn-primary" disabled={!canStartVideo} onClick={runExistingVideoScenes}>
-                    Dùng lại {selectedRunScenes.length} cảnh với dàn nhân vật hiện tại
-                  </button>
-                )}
-                <button type="button" className="btn btn-warning" disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
-                  onClick={() => quickDraft ? handleApplyQuickDraft(true) : void handleDraftBatch(true, videoProducts, true)}>
-                  Thay cảnh và tạo video
-                </button>
-              </div>
-            </div>
-          )}
-          <p className="muted">
-            {!videoCount ? 'Thêm sản phẩm có tên và chọn ảnh để bắt đầu.'
-              : quickDraft ? 'Dùng bản nháp đang xem để dựng video.'
-              : selectedVideoProducts.length ? 'Phạm vi: sản phẩm đã đánh dấu.'
-              : 'Phạm vi: tất cả sản phẩm đủ tên và ảnh đã chọn.'}
-            {videoCount > 0 && requestedSceneCount ? ` ${requestedSceneCount} cảnh mỗi video.` : ''}
-          </p>
-          {draftForVideo && draftingProjectId === activeProject.id && (
-            <div className="row" style={{ marginTop: 8 }}>
-              <span role="status">Đang chuẩn bị cảnh để tạo video. {draftProgress}</span>
-              <button className="btn" type="button" onClick={() => draftController.current?.abort()}>Dừng chuẩn bị</button>
-            </div>
-          )}
-          {draftError?.projectId === activeProject.id && draftError.forVideo && <p role="alert">{draftError.message}</p>}
+          <details className="quick-production-extras">
+          <summary>Công cụ Nexus</summary>
           <label className="row" style={{ marginTop: 8 }}>
             <input type="checkbox" checked={Boolean(activeProject.autoExportQuick)} onChange={(event) => {
               const autoExportQuick = event.target.checked;
@@ -2118,7 +2120,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               style={{ width: '100%', justifyContent: 'space-between', fontSize: 12 }}
               onClick={() => setShowBatchPrompt((v) => !v)}
             >
-              <span>Tạo hàng loạt từ danh sách Prompt (1 dòng / prompt)</span>
+              <span>Tạo hàng loạt từ danh sách Prompt</span>
               {showBatchPrompt ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             </button>
             {showBatchPrompt && (
@@ -2210,6 +2212,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               </div>
             )}
           </div>
+          </details>
         </div>
 
         {videoGroups.length > 0 && (
