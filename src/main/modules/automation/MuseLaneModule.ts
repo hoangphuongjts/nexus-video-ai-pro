@@ -127,6 +127,13 @@ interface SavedMuseProject {
   quickJobs?: { id: string; runId?: string; status: string; kind?: 'image' | 'video'; sceneId?: string; portraitCharacterId?: string }[];
 }
 
+export interface MuseAntiSpamConfig {
+  cooldownMinSec: number;
+  cooldownMaxSec: number;
+  autoRotate: boolean;
+  maxAutoRetries: number;
+}
+
 interface LaneState {
   win: BrowserWindow;
   partition: string;
@@ -169,6 +176,16 @@ export class MuseLaneModule implements AppModule {
   private dispatchRequested = false;
   private dispatchOrder = 0;
   private lastDispatchByAccount = new Map<string, number>();
+  private antiSpamConfig: MuseAntiSpamConfig = {
+    cooldownMinSec: 0,
+    cooldownMaxSec: 0,
+    autoRotate: true,
+    maxAutoRetries: 2
+  };
+  private cooldownUntilByAccount = new Map<string, number>();
+  private cooldownTimer?: ReturnType<typeof setTimeout>;
+  private jobInputByJobId = new Map<string, BatchJobInput>();
+  private autoRetryCountByJobId = new Map<string, number>();
   private accountRecovery = new Map<string, { nextAt: number; delay: number }>();
   private accountRecoveryTimer?: ReturnType<typeof setTimeout>;
   private accountRecoveryRunning = false;
@@ -206,6 +223,10 @@ export class MuseLaneModule implements AppModule {
     const savedConc = typeof this.store?.get === 'function' ? this.store.get<number | null>('muse:globalConcurrency') : undefined;
     if (savedConc === null || (typeof savedConc === 'number' && Number.isSafeInteger(savedConc) && savedConc > 0)) {
       this.globalConcurrency = savedConc;
+    }
+    const savedAntiSpam = typeof this.store?.get === 'function' ? this.store.get<Partial<MuseAntiSpamConfig>>('muse:antiSpam') : undefined;
+    if (savedAntiSpam && typeof savedAntiSpam === 'object') {
+      this.antiSpamConfig = this.normalizeAntiSpamConfig(savedAntiSpam);
     }
     const pending = this.store?.get?.<PendingMuseClip[]>('muse:pendingClips');
     if (Array.isArray(pending)) {
@@ -298,6 +319,7 @@ export class MuseLaneModule implements AppModule {
     ipcMain.handle('muse:accounts:remove', (_e, id: string) => this.removeAccount(id));
     ipcMain.handle('muse:accounts:check', (_e, id: string, confirmQuota?: boolean) => this.checkAccount(id, confirmQuota === true));
     ipcMain.handle('muse:accounts:setConcurrency', (_e, n: number | null) => this.setGlobalConcurrency(n));
+    ipcMain.handle('muse:accounts:setAntiSpam', (_e, patch: Partial<MuseAntiSpamConfig>) => this.setAntiSpamConfig(patch));
     ipcMain.handle('veo:login', (_e, laneId: string, force: boolean) => this.veoLogin(laneId, force));
     ipcMain.handle('muse:claimSubmission', (event, jobId: string, runId: string) => {
       const lane = this.resolveSenderLane(event.sender.id);
@@ -624,6 +646,7 @@ export class MuseLaneModule implements AppModule {
       }
       this.completedRunIds.add(task.runId);
       this.completedJobIds.add(task.jobId);
+      this.autoRetryCountByJobId.delete(task.jobId);
       if (task.sceneId && this.store?.get?.('saveCapturedSceneClips') === true) {
         void this.copyCapturedSceneClip(task, workName, savedMedia?.mediaId).catch(() => {
           this.emitToRenderer('muse:event', {
@@ -655,6 +678,7 @@ export class MuseLaneModule implements AppModule {
         stepText: 'Hoàn tất',
         workName
       });
+      if (!held) this.markAccountCooldown(this.accountForWorker(sourceLane));
       void this._dispatchAvailableLanes();
       return { ok: true, projectId: task.projectId, jobId: task.jobId, runId: task.runId, sceneId: task.sceneId, workName };
     } catch (err: any) {
@@ -759,6 +783,7 @@ export class MuseLaneModule implements AppModule {
 
     this.completedRunIds.add(task.runId);
     this.completedJobIds.add(task.jobId);
+    this.autoRetryCountByJobId.delete(task.jobId);
     this.clearImageWatch(task.runId);
     this.imageWatchAttempts.delete(task.jobId);
     this.emitToRenderer('muse:imageCaptured', {
@@ -781,6 +806,7 @@ export class MuseLaneModule implements AppModule {
       progress: 100,
       stepText: 'Đã nhận ảnh (Chờ duyệt)'
     });
+    if (!held) this.markAccountCooldown(this.accountForWorker(sourceLane));
     void this._dispatchAvailableLanes();
     return { ok: true, projectId: task.projectId, jobId: task.jobId, runId: task.runId, sceneId: task.sceneId, mediaId, imageUrl };
   }
@@ -1072,6 +1098,35 @@ export class MuseLaneModule implements AppModule {
     if (task && this.activeTaskByLane.get(sourceLane)?.runId === task.runId) {
       this.activeTaskByLane.delete(sourceLane);
     }
+    const sourceJob = task?.jobId ? this.jobInputByJobId.get(task.jobId) : undefined;
+    const retryCount = task?.jobId ? (this.autoRetryCountByJobId.get(task.jobId) ?? 0) : 0;
+    if (
+      task?.jobId &&
+      sourceJob &&
+      !this.canceledJobIds.has(task.jobId) &&
+      !this.completedJobIds.has(task.jobId) &&
+      retryCount < this.antiSpamConfig.maxAutoRetries
+    ) {
+      const nextAttempt = retryCount + 1;
+      this.autoRetryCountByJobId.set(task.jobId, nextAttempt);
+      const nextRunId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const retryEntry: BatchJobInput = { ...sourceJob, runId: nextRunId };
+      if (this.replaceBatchQueue([...this.batchQueue, retryEntry])) {
+        this.emitToRenderer('muse:jobStatus', {
+          jobId: task.jobId,
+          runId: nextRunId,
+          projectId: task.projectId,
+          laneId: sourceLane,
+          status: 'queued',
+          progress: 0,
+          error: errorMsg,
+          stepText: `Tự thử lại lần ${nextAttempt}/${this.antiSpamConfig.maxAutoRetries} (${errorMsg})`
+        });
+        this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
+        void this._dispatchAvailableLanes();
+        return;
+      }
+    }
     if (task?.jobId) {
       this.emitToRenderer('muse:jobStatus', {
         jobId: task.jobId,
@@ -1146,6 +1201,8 @@ export class MuseLaneModule implements AppModule {
     }
     for (const entry of incoming) {
       this.canceledJobIds.delete(entry.jobId);
+      this.autoRetryCountByJobId.delete(entry.jobId);
+      this.jobInputByJobId.set(entry.jobId, { ...entry });
       acknowledgedJobIds.add(entry.jobId);
       this.emitToRenderer('muse:jobStatus', {
         jobId: entry.jobId,
@@ -1251,7 +1308,7 @@ export class MuseLaneModule implements AppModule {
             if (!this.batchQueue.includes(headJob) || this.activeTaskByLane.has(laneId)) continue;
 
             const refreshed = this.accounts.find((item) => item.id === accountId);
-            if (this.agentAccountId() === accountId || this.runningTaskCount() >= (this.globalConcurrency ?? Infinity) ||
+            if (this.agentAccountId() === accountId || this.isAccountInCooldown(accountId) || this.runningTaskCount() >= (this.globalConcurrency ?? Infinity) ||
                 (refreshed && (!refreshed.enabled || ['paused', 'quota', 'need_login', 'error'].includes(refreshed.status) ||
                   this.runningTaskCount(accountId) >= (refreshed.maxConcurrent ?? Infinity)))) continue;
             const jobToSend = await this.prefetchRemoteImagesForJob(headJob);
@@ -1405,6 +1462,7 @@ export class MuseLaneModule implements AppModule {
       for (const account of this.accounts) {
         const accountId = account.id;
         if (accountId === agentId || !account.enabled || ['paused', 'quota', 'need_login', 'error'].includes(account.status)) continue;
+        if (this.isAccountInCooldown(accountId)) continue;
         const load = this.runningTaskCount(accountId);
         const limit = account.maxConcurrent ?? Infinity;
         if (load >= limit) continue;
@@ -1418,7 +1476,7 @@ export class MuseLaneModule implements AppModule {
           break;
         }
       }
-      candidates.sort((a, b) => a.index - b.index || a.load - b.load || a.last - b.last);
+      candidates.sort((a, b) => a.index - b.index || a.load - b.load || (this.antiSpamConfig.autoRotate ? a.last - b.last : 0));
       const next = candidates[0];
       if (!next) return;
       attempted.add(next.laneId);
@@ -1546,6 +1604,83 @@ export class MuseLaneModule implements AppModule {
     void this._dispatchAvailableLanes();
   }
 
+  private normalizeAntiSpamConfig(raw?: Partial<MuseAntiSpamConfig>): MuseAntiSpamConfig {
+    const min = Number.isFinite(Number(raw?.cooldownMinSec)) ? Math.max(0, Math.min(600, Math.round(Number(raw?.cooldownMinSec)))) : 0;
+    const maxRaw = Number.isFinite(Number(raw?.cooldownMaxSec)) ? Math.max(0, Math.min(600, Math.round(Number(raw?.cooldownMaxSec)))) : 0;
+    const max = Math.max(min, maxRaw);
+    const maxAutoRetries = Number.isFinite(Number(raw?.maxAutoRetries))
+      ? Math.max(0, Math.min(5, Math.round(Number(raw?.maxAutoRetries))))
+      : 2;
+    return {
+      cooldownMinSec: min,
+      cooldownMaxSec: max,
+      autoRotate: raw?.autoRotate !== false,
+      maxAutoRetries
+    };
+  }
+
+  setAntiSpamConfig(patch: Partial<MuseAntiSpamConfig>) {
+    const next = this.normalizeAntiSpamConfig({ ...this.antiSpamConfig, ...(patch || {}) });
+    if (typeof this.store?.set === 'function' && this.store.set('muse:antiSpam', next) === false) {
+      return { ok: false, error: 'Không lưu được cấu hình chống spam' };
+    }
+    this.antiSpamConfig = next;
+    if (next.cooldownMaxSec === 0) {
+      this.cooldownUntilByAccount.clear();
+      if (this.cooldownTimer) {
+        clearTimeout(this.cooldownTimer);
+        this.cooldownTimer = undefined;
+      }
+    }
+    this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
+    void this._dispatchAvailableLanes();
+    return { ok: true, antiSpam: { ...this.antiSpamConfig } };
+  }
+
+  private isAccountInCooldown(accountId: string, now = Date.now()): boolean {
+    const until = this.cooldownUntilByAccount.get(accountId) ?? 0;
+    if (until > now) return true;
+    if (until > 0) this.cooldownUntilByAccount.delete(accountId);
+    return false;
+  }
+
+  private scheduleCooldownDispatch(): void {
+    if (this.cooldownTimer) {
+      clearTimeout(this.cooldownTimer);
+      this.cooldownTimer = undefined;
+    }
+    const now = Date.now();
+    let earliest = Infinity;
+    for (const [accountId, until] of this.cooldownUntilByAccount.entries()) {
+      if (until <= now) this.cooldownUntilByAccount.delete(accountId);
+      else if (until < earliest) earliest = until;
+    }
+    if (!Number.isFinite(earliest)) return;
+    const waitMs = Math.max(50, earliest - now + 25);
+    this.cooldownTimer = setTimeout(() => {
+      this.cooldownTimer = undefined;
+      const tickNow = Date.now();
+      for (const [accountId, until] of this.cooldownUntilByAccount.entries()) {
+        if (until <= tickNow) this.cooldownUntilByAccount.delete(accountId);
+      }
+      this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
+      this.scheduleCooldownDispatch();
+      void this._dispatchAvailableLanes();
+    }, waitMs);
+    this.cooldownTimer.unref?.();
+  }
+
+  private markAccountCooldown(accountId?: string): void {
+    if (!accountId || this.antiSpamConfig.cooldownMaxSec <= 0) return;
+    const minMs = this.antiSpamConfig.cooldownMinSec * 1000;
+    const maxMs = Math.max(minMs, this.antiSpamConfig.cooldownMaxSec * 1000);
+    const delayMs = minMs === maxMs ? minMs : minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+    if (delayMs <= 0) return;
+    this.cooldownUntilByAccount.set(accountId, Date.now() + delayMs);
+    this.scheduleCooldownDispatch();
+    this.emitToRenderer('muse:accountsChanged', this.getAccountsState());
+  }
+
   private queueWaitReason(job: BatchJobInput, agentId: string | undefined, running: number): string {
     if (this.waitingForProjectRestore) return 'Chờ mở lại dữ liệu dự án';
     const pinnedId = job.preferredAccountId && job.preferredAccountId !== 'auto' ? job.preferredAccountId : undefined;
@@ -1562,6 +1697,7 @@ export class MuseLaneModule implements AppModule {
         : 'Chưa có tài khoản Muse làm video sẵn sàng';
     }
     if (running >= (this.globalConcurrency ?? Infinity)) return 'Chờ suất chạy chung';
+    if (eligible.every((account) => this.isAccountInCooldown(account.id))) return 'Tài khoản đang nghỉ chống spam (Cooldown)';
     if (pinnedId) return `Chờ cửa sổ rảnh của ${eligible[0].name}`;
     return 'Chờ điều phối tài khoản Muse';
   }
@@ -1577,10 +1713,12 @@ export class MuseLaneModule implements AppModule {
         isOpen: Boolean(this.lanes.get(a.id) && !this.lanes.get(a.id)!.win.isDestroyed()),
         activeJobCount: this.runningTaskCount(a.id),
         nextRecoveryAt: this.accountRecovery.get(a.id)?.nextAt,
+        cooldownUntil: this.isAccountInCooldown(a.id) ? this.cooldownUntilByAccount.get(a.id) : undefined,
         awaitingReconcileCount: tasks.filter(([workerId, task]) => task.awaitingReconcile && this.accountForWorker(workerId) === a.id).length,
         activeJobId: tasks.find(([workerId, task]) => !task.awaitingReconcile && this.accountForWorker(workerId) === a.id)?.[1].jobId || null
       })),
       globalConcurrency: this.globalConcurrency,
+      antiSpam: { ...this.antiSpamConfig },
       activeRunningCount: running,
       awaitingReconcileCount: tasks.length - running,
       queuedCount: this.batchQueue.length,
@@ -2256,6 +2394,8 @@ export class MuseLaneModule implements AppModule {
     this.accountRecoveryStopped = true;
     if (this.accountRecoveryTimer) clearTimeout(this.accountRecoveryTimer);
     this.accountRecovery.clear();
+    if (this.cooldownTimer) clearTimeout(this.cooldownTimer);
+    this.cooldownUntilByAccount.clear();
     for (const timer of this.imageWatchTimers.values()) clearTimeout(timer);
     this.imageWatchTimers.clear();
     this.imageWatchAttempts.clear();

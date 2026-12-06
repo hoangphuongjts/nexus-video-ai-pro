@@ -11,6 +11,7 @@ export interface MuseAccountItem {
   activeJobCount?: number;
   awaitingReconcileCount?: number;
   nextRecoveryAt?: number;
+  cooldownUntil?: number;
   status: 'unchecked' | 'need_login' | 'ready' | 'busy' | 'quota' | 'error' | 'paused';
   todayCount: number;
   lastError?: string;
@@ -55,6 +56,13 @@ export default function MuseAccountDrawer() {
   const [confirmRemoveId, setConfirmRemoveId] = useState('');
   const [checkingId, setCheckingId] = useState('');
   const [proxyInputs, setProxyInputs] = useState<Record<string, string>>({});
+  const [antiSpam, setAntiSpam] = useState({
+    cooldownMinSec: 0,
+    cooldownMaxSec: 0,
+    autoRotate: true,
+    maxAutoRetries: 2
+  });
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [proxyCheckResults, setProxyCheckResults] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [checkingProxyId, setCheckingProxyId] = useState('');
   const [showBatchImport, setShowBatchImport] = useState(false);
@@ -76,6 +84,28 @@ export default function MuseAccountDrawer() {
     if (typeof st.activeRunningCount === 'number') setActiveRunning(st.activeRunningCount);
     if (typeof st.queuedCount === 'number') setQueuedCount(st.queuedCount);
     if (typeof st.awaitingReconcileCount === 'number') setAwaitingReconcileCount(st.awaitingReconcileCount);
+    if (st.antiSpam && typeof st.antiSpam === 'object') {
+      setAntiSpam({
+        cooldownMinSec: Number(st.antiSpam.cooldownMinSec) || 0,
+        cooldownMaxSec: Number(st.antiSpam.cooldownMaxSec) || 0,
+        autoRotate: st.antiSpam.autoRotate !== false,
+        maxAutoRetries: Number.isFinite(Number(st.antiSpam.maxAutoRetries)) ? Number(st.antiSpam.maxAutoRetries) : 2
+      });
+    }
+  };
+
+  const hasActiveCooldown = showMuseAccountDrawer && accounts.some((a) => (a.cooldownUntil ?? 0) > nowTick);
+  useEffect(() => {
+    if (!hasActiveCooldown) return;
+    const id = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasActiveCooldown]);
+
+  const saveAntiSpam = async (patch: Partial<typeof antiSpam>) => {
+    const optimistic = { ...antiSpam, ...patch };
+    setAntiSpam(optimistic);
+    const res = await api?.museAccounts?.setAntiSpam?.(patch);
+    if (res?.antiSpam) setAntiSpam(res.antiSpam);
   };
 
   useEffect(() => {
@@ -348,6 +378,60 @@ export default function MuseAccountDrawer() {
             <button className="btn" disabled={!!checkingId} onClick={() => void recheckPaused()}>Rà soát tài khoản tạm dừng</button>
           </div>
         </div>
+        <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginBottom: 8 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: '#fbbf24', marginBottom: 6 }}>
+            Bảo vệ tài khoản & Xoay vòng (Chống Spam)
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginBottom: 6 }}>
+            <div>
+              <label className="label" style={{ fontSize: 10.5 }}>Nghỉ tối thiểu (giây)</label>
+              <input
+                key={`cd-min-${antiSpam.cooldownMinSec}`}
+                className="input"
+                type="number"
+                min={0}
+                max={600}
+                aria-label="Nghỉ Cooldown tối thiểu (giây)"
+                defaultValue={antiSpam.cooldownMinSec}
+                onBlur={(e) => void saveAntiSpam({ cooldownMinSec: Math.max(0, Math.round(Number(e.target.value) || 0)) })}
+              />
+            </div>
+            <div>
+              <label className="label" style={{ fontSize: 10.5 }}>Nghỉ tối đa (giây)</label>
+              <input
+                key={`cd-max-${antiSpam.cooldownMaxSec}`}
+                className="input"
+                type="number"
+                min={0}
+                max={600}
+                aria-label="Nghỉ Cooldown tối đa (giây)"
+                defaultValue={antiSpam.cooldownMaxSec}
+                onBlur={(e) => void saveAntiSpam({ cooldownMaxSec: Math.max(0, Math.round(Number(e.target.value) || 0)) })}
+              />
+            </div>
+            <div>
+              <label className="label" style={{ fontSize: 10.5 }}>Tự thử lại khi lỗi</label>
+              <input
+                key={`retries-${antiSpam.maxAutoRetries}`}
+                className="input"
+                type="number"
+                min={0}
+                max={5}
+                aria-label="Số lần tự động thử lại khi lỗi"
+                defaultValue={antiSpam.maxAutoRetries}
+                onBlur={(e) => void saveAntiSpam({ maxAutoRetries: Math.max(0, Math.min(5, Math.round(Number(e.target.value) || 0))) })}
+              />
+            </div>
+          </div>
+          <label className="row" style={{ fontSize: 11.5, cursor: 'pointer', gap: 6 }}>
+            <input
+              type="checkbox"
+              checked={antiSpam.autoRotate}
+              onChange={(e) => void saveAntiSpam({ autoRotate: e.target.checked })}
+            />
+            <span>Tự động xoay vòng tài khoản (Round-Robin — luôn ưu tiên tài khoản nghỉ lâu nhất nhận task tiếp theo)</span>
+          </label>
+        </div>
         <div className="row" style={{ gap: 8 }}>
           <input
             className="input"
@@ -431,6 +515,11 @@ export default function MuseAccountDrawer() {
                     </strong>
                   )}
                   <span className={`badge ${badge.cls}`}>{badge.label}</span>
+                  {acc.cooldownUntil && acc.cooldownUntil > nowTick && (
+                    <span className="badge badge-amber">
+                      Đang nghỉ ({Math.max(1, Math.ceil((acc.cooldownUntil - nowTick) / 1000))}s)
+                    </span>
+                  )}
                   {acc.status === 'error' && acc.nextRecoveryAt && <small>Rà soát lại lúc {new Date(acc.nextRecoveryAt).toLocaleTimeString('vi-VN')}</small>}
                   <span style={{ fontSize: 11, color: 'var(--muted)' }}>• đang chạy {acc.activeJobCount || 0}{!!acc.awaitingReconcileCount && ` • đối soát ${acc.awaitingReconcileCount}`}</span>
                   <label>Mỗi tài khoản tối đa <input key={String(acc.maxConcurrent)} className="input" type="text"

@@ -113,6 +113,7 @@ contextBridge.exposeInMainWorld('api', {
     remove: (id: string) => ipcRenderer.invoke('muse:accounts:remove', id),
     check: (id: string, confirmQuota = false) => ipcRenderer.invoke('muse:accounts:check', id, confirmQuota),
     setConcurrency: (n: number | null) => ipcRenderer.invoke('muse:accounts:setConcurrency', n),
+    setAntiSpam: (patch: unknown) => ipcRenderer.invoke('muse:accounts:setAntiSpam', patch),
     onChanged: (cb: (p: any) => void) => subscribe('muse:accountsChanged', cb)
   },
   veoLogin: (laneId: string, force?: boolean) => ipcRenderer.invoke('veo:login', laneId, Boolean(force)),
