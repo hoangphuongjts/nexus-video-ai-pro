@@ -203,12 +203,20 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isComposerUsable(editor: HTMLElement): boolean {
+  if (!editor.isConnected || editor.closest('[aria-hidden="true"], [inert], [hidden]')) return false;
+  if (editor.getClientRects().length > 0) return true;
+  const style = getComputedStyle(editor);
+  return style.display !== 'none' && style.visibility !== 'hidden';
+}
+
 function findComposer(): HTMLElement | null {
-  const editors = document.querySelectorAll<HTMLElement>(museComposerSelector);
-  const visible = Array.from(editors).filter((editor) =>
+  const editors = Array.from(document.querySelectorAll<HTMLElement>(museComposerSelector));
+  const rectsVisible = editors.filter((editor) =>
     editor.getClientRects().length > 0 && !editor.closest('[aria-hidden="true"], [inert]')
   );
-  return visible.find((editor) => editor.matches?.('[role="textbox"]')) || visible[0] || null;
+  const candidates = rectsVisible.length > 0 ? rectsVisible : editors.filter(isComposerUsable);
+  return candidates.find((editor) => editor.matches?.('[role="textbox"]')) || candidates[0] || null;
 }
 
 async function waitForComposer(timeoutMs = 12000): Promise<HTMLElement | null> {
@@ -354,7 +362,7 @@ async function handleMuseCommand(req: any) {
     ipcRenderer.send('muse:webviewEvent', { type, jobId, runId, ...details });
   const input = await waitForComposer();
   if (currentCommand !== runId) return;
-  if (!input || !input.getClientRects().length) {
+  if (!input || !isComposerUsable(input)) {
     const loginPage = /(^|\/)(login|sign-?in|auth)(\/|$)/i.test(location.pathname || '') ||
       location.hostname === 'accounts.google.com' ||
       Array.from(document.querySelectorAll('h1, h2, [role="heading"]')).some((heading) =>
