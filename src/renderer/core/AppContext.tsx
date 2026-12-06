@@ -118,6 +118,12 @@ export interface MergeConfig {
   caption: string;
   coverImageUrl?: string;
   useProjectSubfolder?: boolean;
+  saveSceneClips?: boolean;
+  outputProfile?: 'full-hd' | 'compact';
+  coverStyle?: import('../modules/workflow/studioCover').StudioCoverStyle;
+  coverLayout?: import('../modules/workflow/studioCover').StudioCoverLayout;
+  coverHeadline?: string;
+  coverSubtitle?: string;
   excludedSceneIds?: string[];
 }
 
@@ -147,7 +153,7 @@ export interface ScriptConfig {
   speechStyle: 'Tự nhiên' | 'Lồng tiếng' | 'Nguyên văn';
   reviewDialogueNatural: boolean;
   sceneCount: number;
-  aspectRatio: '9:16' | '16:9';
+  aspectRatio: '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
   preferredAccountId?: string;
 }
 
@@ -316,11 +322,12 @@ export interface CompletedVideoItem {
   mergeVariantKey?: string;
   studioRunId?: string;
   cloneJobId?: string;
+  mergePreviewSignature?: string;
   captionPath?: string;
   coverPath?: string;
   title: string;
   path: string;
-  aspectRatio: '9:16' | '16:9';
+  aspectRatio: '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
   durationSec: number;
   mergeDurationMs?: number;
   voiceDurationMs?: number;
@@ -344,6 +351,8 @@ function createEmptyProject(id: string, name: string, mode: ProjectMode): Projec
     id,
     name,
     mode,
+    autoExportQuick: mode === 'quick',
+    autoExportLocalVoice: mode === 'quick',
     product: { url: '', quickLinks: '', title: '', price: '', description: '', images: [], lockedImages: [] },
     selectedChar1Id: 'char-1',
     selectedChar2Id: '',

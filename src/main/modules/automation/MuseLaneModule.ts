@@ -9,7 +9,7 @@ import type { Container } from '../../core/Container';
 import type { EventBus } from '../../core/EventBus';
 import type { ProxyModule } from '../proxy/ProxyModule';
 import type { FfmpegModule } from '../media/FfmpegModule';
-import type { MediaStore } from '../../core/SysUtils';
+import { getDefaultOutputFolder, type MediaStore } from '../../core/SysUtils';
 import type { ConfigStore } from '../../core/ConfigStore';
 import { museComposerSelector } from '../../../preload/museComposerSend';
 
@@ -624,6 +624,14 @@ export class MuseLaneModule implements AppModule {
       }
       this.completedRunIds.add(task.runId);
       this.completedJobIds.add(task.jobId);
+      if (task.sceneId && this.store?.get?.('saveCapturedSceneClips') === true) {
+        void this.copyCapturedSceneClip(task, workName, savedMedia?.mediaId).catch(() => {
+          this.emitToRenderer('muse:event', {
+            laneId: sourceLane, projectId: task.projectId, type: 'error',
+            error: 'Cảnh đã có clip. Không sao lưu được bản sao vào thư mục lưu video.'
+          });
+        });
+      }
       this.emitToRenderer('muse:videoCaptured', {
         laneId: sourceLane,
         projectId: task.projectId,
@@ -653,6 +661,17 @@ export class MuseLaneModule implements AppModule {
       void this._dispatchAvailableLanes();
       return { ok: false, projectId: task.projectId, jobId: task.jobId, runId: task.runId, error: err.message };
     }
+  }
+
+  private async copyCapturedSceneClip(task: TaskTriple, workName: string, mediaId?: string) {
+    const saved = mediaId ? this.mediaStore?.resolveMedia(mediaId) : undefined;
+    const source = saved?.exists ? saved.path : this.ffmpegModule.resolveSafe(workName);
+    const outputFolder = this.store?.get('outputFolder') || getDefaultOutputFolder();
+    const projectFolder = task.projectId.replace(/[^\w-]/g, '_');
+    const sceneName = String(task.sceneId).replace(/[^\w-]/g, '_');
+    const destination = path.join(outputFolder, 'Clip cảnh', projectFolder);
+    await fs.mkdir(destination, { recursive: true });
+    await fs.copyFile(source, path.join(destination, `${sceneName}-${path.basename(workName)}`));
   }
 
   handleCapturedImage(

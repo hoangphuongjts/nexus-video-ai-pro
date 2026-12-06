@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Trash2,
   Upload,
+  Download,
   Lock,
   Eye,
   Volume2
@@ -43,6 +44,7 @@ import {
   resolveDialogueVoice
 } from '../../../shared/kokoroVoices';
 import { parseProductLine } from '../../../shared/quickProductLine';
+import { isProductPageUrl, shopProductKey } from '../../../shared/shopScrape';
 import { getStudioSceneDialogue, resolveStudioDialogue } from './studioDialogueVoice';
 
 const VISUAL_STYLES = ['Vlog thực tế', 'Điện ảnh', 'Review sản phẩm', 'Livestream bán hàng', 'Hoài cổ 90s', 'Hoạt hình 3D'];
@@ -156,6 +158,11 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   } = useApp();
 
   const api = (window as any).api;
+  const saveSceneCopy = async (index: number, mediaId?: string, workName?: string) => {
+    const result = await api.media.saveSceneCopy({ index, mediaId, workName });
+    if (result.ok) addLog(`Đã lưu tệp Cảnh ${index}: ${result.path}`);
+    else if (!result.canceled) addLog(result.error, 'warning');
+  };
   const [showCharModal, setShowCharModal] = useState(false);
   const [showVoiceModal, setShowVoiceModal] = useState(false);
   const [showBgModal, setShowBgModal] = useState(false);
@@ -257,6 +264,9 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const [detailReadingShop, setDetailReadingShop] = useState(false);
   const [detailShopStatus, setDetailShopStatus] = useState('');
   const [cloneReadingId, setCloneReadingId] = useState<string | null>(null);
+  const [cloneLinkInputs, setCloneLinkInputs] = useState<Record<string, string>>({});
+  const [cloneLinkReports, setCloneLinkReports] = useState<Record<string, string>>({});
+  const cloneReadBusy = useRef(false);
   const [cloneRewritingId, setCloneRewritingId] = useState<string | null>(null);
   const scriptRequests = useRef(new Set<string>());
   const [generatingProjects, setGeneratingProjects] = useState<string[]>([]);
@@ -979,23 +989,19 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     });
   };
 
-  const handleCloneReadProduct = async (itemId: string) => {
-    const item = cloneProducts.find((entry) => entry.id === itemId);
-    const url = (item?.url || '').trim();
-    if (!url || cloneReadingId) return;
-    setCloneReadingId(itemId);
+  const readCloneProduct = async (projectId: string, itemId: string, url: string) => {
     try {
       const res = await api?.shopRead?.(url);
       if (!res?.ok) {
         addLog('[Sao chép ý tưởng] ' + (res?.error || 'Không đọc được link sản phẩm.'), 'warning');
-        return;
+        return false;
       }
       const prod = res.product || res;
       const nextImages = Array.isArray(prod.images) ? prod.images.filter(Boolean) : [];
-      updateProjectById(activeProject.id, (current) => ({
+      updateProjectById(projectId, (current) => ({
         ...current,
         cloneProducts: current.cloneProducts.map((entry) => {
-          if (entry.id !== itemId) return entry;
+          if (entry.id !== itemId || entry.url.trim() !== url) return entry;
           const images = [...new Set([...(entry.images || []), ...nextImages])];
           const selectedImages = entry.selectedImages.length > 0 ? entry.selectedImages : nextImages.slice(0, 5);
           return {
@@ -1009,9 +1015,54 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
         })
       }));
       addLog(`[Sao chép ý tưởng] Đã đọc ${prod.title || url} (${nextImages.length} ảnh).`);
+      return true;
     } catch (err: any) {
       addLog('[Sao chép ý tưởng] ' + (err?.message || 'Lỗi đọc link sản phẩm.'), 'error');
+      return false;
+    }
+  };
+
+  const handleCloneReadProduct = async (itemId: string) => {
+    const url = cloneProducts.find((entry) => entry.id === itemId)?.url.trim();
+    if (!url || cloneReadBusy.current) return;
+    cloneReadBusy.current = true;
+    setCloneReadingId(itemId);
+    try {
+      await readCloneProduct(activeProject.id, itemId, url);
     } finally {
+      cloneReadBusy.current = false;
+      setCloneReadingId(null);
+    }
+  };
+
+  const handleCloneReadLinks = async () => {
+    if (cloneReadBusy.current) return;
+    const projectId = activeProject.id;
+    const report = (message: string) => setCloneLinkReports((previous) => ({ ...previous, [projectId]: message }));
+    const known = new Set(cloneProducts.map(({ url }) => shopProductKey(url) || url));
+    const entries = [];
+    for (const line of (cloneLinkInputs[projectId] || '').split(/\r?\n/)) {
+      const { url, title, price } = parseProductLine(line);
+      if (!isProductPageUrl(url) && !/^https?:\/\/(?:s\.shopee\.vn|shope\.ee)\/[^\s]+$/i.test(url)) continue;
+      const key = shopProductKey(url) || url;
+      if (known.has(key)) continue;
+      known.add(key);
+      entries.push({ id: crypto.randomUUID(), title, url, price, description: '', images: [], selectedImages: [], scriptText: '' });
+    }
+    if (!entries.length) return report('Chưa có link sản phẩm mới. Kiểm tra link hoặc sản phẩm đã thêm.');
+    if (entries.length > 10) return report('Mỗi lượt đọc tối đa 10 link mới.');
+    cloneReadBusy.current = true;
+    setCloneReadingId('batch');
+    updateProjectById(projectId, (current) => ({ ...current, cloneProducts: [...current.cloneProducts, ...entries] }));
+    let read = 0;
+    try {
+      for (const [index, item] of entries.entries()) {
+        report(`Đang đọc link ${index + 1}/${entries.length}…`);
+        if (await readCloneProduct(projectId, item.id, item.url)) read++;
+      }
+      report(`Đã đọc ${read}/${entries.length} link.${read < entries.length ? ' Mở từng sản phẩm chưa đọc được để thử lại.' : ''}`);
+    } finally {
+      cloneReadBusy.current = false;
       setCloneReadingId(null);
     }
   };
@@ -1460,6 +1511,18 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                   Dùng lời chép làm thoại nháp
                 </label>}
               </details>}
+              <label className="label" htmlFor="clone-product-links">Link sản phẩm mới</label>
+              <textarea id="clone-product-links" className="textarea"
+                placeholder="Mỗi dòng một link Shopee hoặc TikTok Shop, tối đa 10 link mỗi lượt"
+                value={cloneLinkInputs[activeProject.id] || ''}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setCloneLinkInputs((previous) => ({ ...previous, [activeProject.id]: value }));
+                }} />
+              <button className="btn" type="button" style={{ margin: '6px 0' }}
+                disabled={Boolean(cloneReadingId) || !cloneLinkInputs[activeProject.id]?.trim()}
+                onClick={() => void handleCloneReadLinks()}>Đọc link sản phẩm mới</button>
+              {cloneLinkReports[activeProject.id] && <p role="status">{cloneLinkReports[activeProject.id]}</p>}
               <input
                 className="input"
                 style={{ fontSize: 12, marginBottom: 6 }}
@@ -1858,7 +1921,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
             <button className={`seg-btn ${scriptCfg.hasDialogue ? 'active' : ''}`} onClick={() => updateCfg({ hasDialogue: true })}>Có thoại</button>
           </div>
 
-          <div className="grid-2" style={{ gap: 8, marginBottom: 8 }}>
+          {scriptCfg.hasDialogue && <div className="grid-2" style={{ gap: 8, marginBottom: 8 }}>
             <select className="select" value={scriptCfg.language} onChange={(e) => updateCfg({ language: e.target.value })}>
               {scriptCfg.language === 'Tự nhận (Tiếng Việt)' && (
                 <option value="Tự nhận (Tiếng Việt)">Tự nhận (Tiếng Việt)</option>
@@ -1872,14 +1935,14 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                 <option key={region} value={region}>{region}</option>
               ))}
             </select>
-          </div>
+          </div>}
           <div className="grid-2" style={{ gap: 8, marginBottom: 8 }}>
-            <select className="select" value={scriptCfg.ttsProvider} onChange={(e) => handleProviderChange(e.target.value as any)}>
+            {scriptCfg.hasDialogue && <select className="select" value={scriptCfg.ttsProvider} onChange={(e) => handleProviderChange(e.target.value as any)}>
               <option value="vieneu">VieNeu-TTS</option>
               <option value="elevenlabs">ElevenLabs</option>
               <option value="cit">CIT Voice</option>
               <option value="windows">Windows</option>
-            </select>
+            </select>}
             <select
               className="select"
               value={scriptCfg.preferredAccountId || 'auto'}
@@ -1892,6 +1955,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
               ))}
             </select>
           </div>
+          {scriptCfg.hasDialogue && <>
           <select
             className="select"
             style={{ marginBottom: 6 }}
@@ -1947,12 +2011,16 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
           {dialogueVoiceHint.warning && (
             <div style={{ fontSize: 11, color: '#fca5a5', marginBottom: 8 }}>⚠ {dialogueVoiceHint.warning}</div>
           )}
+          </>}
 
           <div className="grid-2" style={{ gap: 8, marginBottom: 4 }}>
             <input type="number" min={1} max={20} className="input" value={scriptCfg.sceneCount} onChange={(e) => updateCfg({ sceneCount: Number(e.target.value) || 6 })} />
             <select className="select" value={scriptCfg.aspectRatio} onChange={(e) => updateCfg({ aspectRatio: e.target.value as any })}>
               <option value="9:16">9:16</option>
               <option value="16:9">16:9 YouTube</option>
+              <option value="1:1">1:1 Vuông</option>
+              <option value="4:3">4:3 Ngang</option>
+              <option value="3:4">3:4 Dọc</option>
             </select>
           </div>
           <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 8 }}>
@@ -2487,6 +2555,9 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                         r.readAsDataURL(f);
                       }} />
                     </label>
+                    {scene.imageMediaId && <button className="btn" type="button" onClick={() => void saveSceneCopy(scene.index, scene.imageMediaId)}>
+                      <Download size={12} /> Tải ảnh
+                    </button>}
                     <button className="btn btn-success" disabled={scene.imageApproved || (!scene.imageUrl && !scene.imageMediaId)} style={{ fontSize: 12 }} onClick={() => {
                       updateScene(scene.id, { imageApproved: true, status: hasSceneVideo(scene) ? 'video_done' : 'image_done' });
                       setSelectedSceneId(scene.id);
@@ -2523,6 +2594,37 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                         r.readAsDataURL(f);
                       }} />
                     </label>
+                    {(scene.videoMediaId || scene.videoWorkName) && <button className="btn" type="button"
+                      onClick={() => void saveSceneCopy(scene.index, scene.videoMediaId, scene.videoWorkName)}>
+                      <Download size={12} /> Tải clip
+                    </button>}
+                    {(scene.videoMediaId || scene.videoWorkName) && <button
+                      className="btn"
+                      type="button"
+                      title="Trích xuất khung hình cuối của clip này làm ảnh tham chiếu cho cảnh kế tiếp"
+                      onClick={async () => {
+                        const src = scene.videoMediaId || scene.videoWorkName || '';
+                        const res = await api?.ffmpeg?.extractLastFrame?.(src);
+                        if (!res?.ok || !res.dataUrl) {
+                          addLog(res?.error || 'Không trích xuất được khung hình cuối.', 'warning');
+                          return;
+                        }
+                        const saved = await api?.media?.save?.(activeProject.id, 'image', `lastframe-c${scene.index}-${Date.now()}.jpg`, res.dataUrl);
+                        const nextScene = scenes[scenes.findIndex((s) => s.id === scene.id) + 1] || scene;
+                        updateScene(nextScene.id, {
+                          imageUrl: saved?.ok ? (saved.mediaUrl || res.dataUrl) : res.dataUrl,
+                          imageMediaId: saved?.ok ? saved.mediaId : undefined,
+                          imageApproved: true,
+                          status: hasSceneVideo(nextScene) ? 'video_done' : 'image_done'
+                        });
+                        setSelectedSceneId(nextScene.id);
+                        addLog(nextScene.id === scene.id
+                          ? `Đã lấy khung hình cuối Cảnh ${scene.index} làm ảnh tham chiếu.`
+                          : `Đã lấy khung hình cuối Cảnh ${scene.index} làm ảnh đầu Cảnh ${nextScene.index}.`);
+                      }}
+                    >
+                      {scenes[scenes.findIndex((s) => s.id === scene.id) + 1] ? 'Khung cuối → Cảnh sau' : 'Lấy khung cuối'}
+                    </button>}
                   </div>
                 </div>
               ))}

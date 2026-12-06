@@ -22,6 +22,9 @@ contextBridge.exposeInMainWorld('api', {
     save: (projectId: string, kind: string, fileName: string, data: any) =>
       ipcRenderer.invoke('media:save', projectId, kind, fileName, data),
     resolve: (mediaId: string) => ipcRenderer.invoke('media:resolve', mediaId),
+    readImage: (mediaId: string) => ipcRenderer.invoke('media:readImage', mediaId),
+    saveSceneCopy: (request: { mediaId?: string; workName?: string; index: number }) =>
+      ipcRenderer.invoke('media:saveSceneCopy', request),
     pickSample: (projectId: string) => ipcRenderer.invoke('media:pickSample', projectId),
     inspectSample: (projectId: string, mediaId: string) => ipcRenderer.invoke('media:inspectSample', projectId, mediaId),
     transcribeSample: (projectId: string, mediaId: string, language?: string) => ipcRenderer.invoke('media:transcribeSample', projectId, mediaId, language)
@@ -41,6 +44,8 @@ contextBridge.exposeInMainWorld('api', {
   proxyGet: (laneId: string) => ipcRenderer.invoke('proxy:get', laneId),
   proxySet: (laneId: string, cfg: unknown, partition?: string) => ipcRenderer.invoke('proxy:set', laneId, cfg, partition),
   proxyCheck: (cfg: unknown) => ipcRenderer.invoke('proxy:check', cfg),
+  proxyGetPool: () => ipcRenderer.invoke('proxy:getPool'),
+  proxySavePool: (lines: string[]) => ipcRenderer.invoke('proxy:savePool', lines),
 
   perfGet: () => ipcRenderer.invoke('perf:get'),
   perfSet: (cfg: unknown) => ipcRenderer.invoke('perf:set', cfg),
@@ -163,8 +168,9 @@ contextBridge.exposeInMainWorld('api', {
     probeDuration: (target: string) => ipcRenderer.invoke('ffmpeg:probeDuration', target),
     measureLoudness: (target: string, targetLufs?: number) =>
       ipcRenderer.invoke('ffmpeg:measureLoudness', target, targetLufs),
-    exportToFolder: (workName: string, folder: string, outName: string, extras?: { projectSubfolder?: string; caption?: string; coverBase64?: string; coverMediaId?: string }) =>
-      ipcRenderer.invoke('ffmpeg:exportToFolder', workName, folder, outName, extras)
+    exportToFolder: (workName: string, folder: string, outName: string, extras?: { projectSubfolder?: string; caption?: string; coverBase64?: string; coverMediaId?: string; sceneClips?: Array<{ mediaId?: string; workName?: string }> }) =>
+      ipcRenderer.invoke('ffmpeg:exportToFolder', workName, folder, outName, extras),
+    extractLastFrame: (target: string) => ipcRenderer.invoke('ffmpeg:extractLastFrame', target)
   },
   onFfmpegProgress: (cb: (p: any) => void) => subscribe('ffmpeg:progress', cb),
 

@@ -55,6 +55,19 @@ export default function MuseAccountDrawer() {
   const [confirmRemoveId, setConfirmRemoveId] = useState('');
   const [checkingId, setCheckingId] = useState('');
   const [proxyInputs, setProxyInputs] = useState<Record<string, string>>({});
+  const [proxyCheckResults, setProxyCheckResults] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [checkingProxyId, setCheckingProxyId] = useState('');
+  const [showBatchImport, setShowBatchImport] = useState(false);
+  const [batchAccountsText, setBatchAccountsText] = useState('');
+  const [showProxyPool, setShowProxyPool] = useState(false);
+  const [proxyPoolText, setProxyPoolText] = useState('');
+
+  React.useEffect(() => {
+    if (!showMuseAccountDrawer) return;
+    void api?.proxyGetPool?.().then((pool: string[]) => {
+      if (Array.isArray(pool) && pool.length) setProxyPoolText(pool.join('\n'));
+    }).catch(() => {});
+  }, [showMuseAccountDrawer, api]);
 
   const applyState = (st: any) => {
     if (!st) return;
@@ -208,24 +221,98 @@ export default function MuseAccountDrawer() {
     }
   };
 
+  const parseProxyInput = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return { mode: 'direct' as const, host: '', port: '', username: '', password: '' };
+    const mode: 'http' | 'socks5' = /^socks5:\/\//i.test(trimmed) ? 'socks5' : 'http';
+    const cleaned = trimmed.replace(/^(?:socks5|https?):\/\//i, '');
+    if (cleaned.includes('@')) {
+      const [auth, hostPort] = cleaned.split('@');
+      const [host, portStr] = (hostPort || '').split(':');
+      const [username, password] = (auth || '').split(':');
+      return { mode, host: (host || '').trim(), port: String(Number(portStr) || 8080), username: username || '', password: password || '' };
+    }
+    const parts = cleaned.split(':');
+    if (parts.length >= 4) {
+      return { mode, host: parts[0].trim(), port: String(Number(parts[1]) || 8080), username: parts[2] || '', password: parts.slice(3).join(':') || '' };
+    }
+    return { mode, host: (parts[0] || '').trim(), port: String(Number(parts[1]) || 8080), username: '', password: '' };
+  };
+
   const handleSaveProxy = async (acc: MuseAccountItem) => {
     const raw = (proxyInputs[acc.id] || '').trim();
     if (!raw) {
       await api?.proxySet?.(acc.id, { mode: 'direct', host: '', port: '' }, acc.partition);
+      setProxyCheckResults((prev) => { const n = { ...prev }; delete n[acc.id]; return n; });
       addLog(`Đã tắt proxy riêng cho ${acc.name}`);
       return;
     }
-    const mode = /^socks5:\/\//i.test(raw) ? 'socks5' : 'http';
-    const cleaned = raw.replace(/^(?:socks5|https?):\/\//i, '');
-    const [hostPort, auth] = cleaned.includes('@') ? cleaned.split('@').reverse() : [cleaned, ''];
-    const [host, portStr] = hostPort.split(':');
-    const [username, password] = auth ? auth.split(':') : ['', ''];
-    await api?.proxySet?.(
-      acc.id,
-      { mode, host: (host || '').trim(), port: String(Number(portStr) || 8080), username, password },
-      acc.partition
-    );
+    const cfg = parseProxyInput(raw);
+    await api?.proxySet?.(acc.id, cfg, acc.partition);
     addLog(`Đã lưu proxy cho ${acc.name} (mật khẩu không ghi vào log)`);
+  };
+
+  const handleCheckProxy = async (acc: MuseAccountItem) => {
+    const raw = (proxyInputs[acc.id] || '').trim();
+    const cfg = raw ? parseProxyInput(raw) : await api?.proxyGet?.(acc.id);
+    if (!cfg?.host) {
+      setProxyCheckResults((prev) => ({ ...prev, [acc.id]: { ok: false, text: 'Chưa nhập proxy.' } }));
+      return;
+    }
+    setCheckingProxyId(acc.id);
+    try {
+      const res = await api?.proxyCheck?.(cfg);
+      if (res?.ok) {
+        setProxyCheckResults((prev) => ({
+          ...prev,
+          [acc.id]: { ok: true, text: `Sống • IP: ${res.ip || cfg.host} (${res.latencyMs ?? '?'}ms)` }
+        }));
+      } else {
+        setProxyCheckResults((prev) => ({
+          ...prev,
+          [acc.id]: { ok: false, text: `Lỗi: ${res?.error || 'Không kết nối được'}` }
+        }));
+      }
+    } finally {
+      setCheckingProxyId('');
+    }
+  };
+
+  const handleBatchImport = async () => {
+    const lines = batchAccountsText
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^\s*(?:\d+[.):\-\s]+|[-*•]\s*)/, '').trim())
+      .filter(Boolean);
+    if (!lines.length) return;
+    let latestState: any = null;
+    for (const line of lines) {
+      const label = line.split(/[|,\t]/)[0].trim();
+      if (!label) continue;
+      const res = await api?.museAccounts?.add?.(label);
+      if (res?.state) latestState = res.state;
+    }
+    if (latestState) applyState(latestState);
+    setBatchAccountsText('');
+    setShowBatchImport(false);
+    addLog(`Đã nhập hàng loạt ${lines.length} hồ sơ Muse.`);
+  };
+
+  const handleAssignProxyPool = async () => {
+    const lines = proxyPoolText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    await api?.proxySavePool?.(lines);
+    if (!lines.length || !accounts.length) {
+      addLog(lines.length ? 'Đã lưu kho proxy.' : 'Đã xóa kho proxy.', 'info');
+      return;
+    }
+    const nextInputs: Record<string, string> = { ...proxyInputs };
+    for (let idx = 0; idx < accounts.length; idx++) {
+      const acc = accounts[idx];
+      const proxyStr = lines[idx % lines.length];
+      nextInputs[acc.id] = proxyStr;
+      await api?.proxySet?.(acc.id, parseProxyInput(proxyStr), acc.partition);
+    }
+    setProxyInputs(nextInputs);
+    addLog(`Đã chia xoay vòng ${lines.length} proxy cho ${accounts.length} tài khoản.`);
   };
 
   return (
@@ -272,7 +359,47 @@ export default function MuseAccountDrawer() {
           <button className="btn btn-ruby" onClick={handleAdd}>
             <Plus size={14} /> Thêm tài khoản Muse
           </button>
+          <button className="btn" onClick={() => setShowBatchImport((v) => !v)}>
+            Nhập hàng loạt
+          </button>
+          <button className="btn" onClick={() => setShowProxyPool((v) => !v)}>
+            Kho Proxy
+          </button>
         </div>
+        {showBatchImport && (
+          <div style={{ marginTop: 8, padding: 8, border: '1px solid var(--border)', borderRadius: 8, background: 'var(--bg)' }}>
+            <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 4 }}>
+              Dán danh sách tên tài khoản (mỗi dòng 1 tài khoản, tự bỏ số thứ tự đầu dòng):
+            </div>
+            <textarea
+              className="textarea"
+              style={{ minHeight: 68, fontSize: 12, marginBottom: 6 }}
+              placeholder={"1. Tài khoản 3 - TikTok\n2. Tài khoản 4 - Shopee"}
+              value={batchAccountsText}
+              onChange={(e) => setBatchAccountsText(e.target.value)}
+            />
+            <button className="btn btn-primary" style={{ fontSize: 11.5 }} onClick={() => void handleBatchImport()}>
+              Nhập tất cả tài khoản
+            </button>
+          </div>
+        )}
+        {showProxyPool && (
+          <div style={{ marginTop: 8, padding: 8, border: '1px solid var(--border)', borderRadius: 8, background: 'var(--bg)' }}>
+            <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 4 }}>
+              Kho Proxy xoay vòng (mỗi dòng 1 proxy: host:port, host:port:user:pass hoặc user:pass@host:port):
+            </div>
+            <textarea
+              className="textarea"
+              style={{ minHeight: 68, fontSize: 12, marginBottom: 6 }}
+              placeholder={"103.1.2.3:8080:user:pass\nsocks5://user:pass@103.1.2.4:1080"}
+              value={proxyPoolText}
+              onChange={(e) => setProxyPoolText(e.target.value)}
+            />
+            <button className="btn btn-primary" style={{ fontSize: 11.5 }} onClick={() => void handleAssignProxyPool()}>
+              Lưu &amp; Chia đều cho {accounts.length} tài khoản
+            </button>
+          </div>
+        )}
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -377,7 +504,20 @@ export default function MuseAccountDrawer() {
                 <button className="btn" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => handleSaveProxy(acc)}>
                   Lưu Proxy
                 </button>
+                <button
+                  className="btn"
+                  style={{ padding: '4px 8px', fontSize: 11 }}
+                  disabled={checkingProxyId === acc.id}
+                  onClick={() => void handleCheckProxy(acc)}
+                >
+                  {checkingProxyId === acc.id ? 'Đang đo...' : 'Kiểm tra Proxy'}
+                </button>
               </div>
+              {proxyCheckResults[acc.id] && (
+                <div style={{ fontSize: 11, marginTop: 4, color: proxyCheckResults[acc.id].ok ? '#4ade80' : '#fca5a5' }}>
+                  {proxyCheckResults[acc.id].text}
+                </div>
+              )}
             </div>
           );
         })}

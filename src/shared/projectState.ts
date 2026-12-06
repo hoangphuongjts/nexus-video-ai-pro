@@ -389,7 +389,7 @@ export function dialogueReviewInstruction(config: { hasDialogue?: boolean; revie
 }
 
 export interface CreateScenesValidationOpts {
-  expectedAspectRatio?: '9:16' | '16:9';
+  expectedAspectRatio?: '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
   hasDialogue?: boolean;
   validCharacterIds?: string[];
 }

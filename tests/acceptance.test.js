@@ -1079,7 +1079,7 @@ test('12. Late clip missing jobId after cancel A -> C on same lane goes to Chờ
     // 2. Cancel A
     mod.cancelJob('job-A');
     // 3. Start C on same lane-1
-    const sC = mod.send('lane-1', { projectId: 'proj-C', jobId: 'job-C', runId: 'run-C1' });
+    const sC = mod.send('lane-1', { projectId: 'proj-C', sceneId: 'scene-C', jobId: 'job-C', runId: 'run-C1' });
     assert.equal(sC.ok, true);
 
     // 4. Late preload-muse capture from A WITHOUT jobId/runId arrives on lane-1
@@ -1097,10 +1097,22 @@ test('12. Late clip missing jobId after cancel A -> C on same lane goes to Chờ
     assert.equal(events.some((e) => e.ch === 'muse:videoCaptured' && e.p.jobId === 'job-C'), false);
 
     // 5. Valid capture for C arrives -> only C completes
+    const clipSource = path.join(mlTmp, 'clip-source.mp4');
+    fs.writeFileSync(clipSource, Buffer.from('BBBB', 'base64'));
+    mod.ffmpegModule.resolveSafe = () => clipSource;
+    mod.store = { get: (key) => ({ saveCapturedSceneClips: true, outputFolder: mlTmp })[key] };
     const validC = mod.handleCapturedVideo('lane-1', { base64: 'BBBB', width: 1080, height: 1920, runId: 'run-C1' });
     assert.equal(validC.ok, true);
     assert.equal(validC.jobId, 'job-C');
     assert.equal(validC.projectId, 'proj-C');
+    const copiedClip = path.join(mlTmp, 'Clip cảnh', 'proj-C', 'scene-C-' + validC.workName);
+    const copyDeadline = Date.now() + 2000;
+    while (Date.now() < copyDeadline && (!fs.existsSync(copiedClip) || fs.statSync(copiedClip).size === 0)) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(fs.readFileSync(copiedClip), fs.readFileSync(clipSource));
+    assert.equal(fs.existsSync(path.join(mlTmp, 'Clip cảnh', 'proj-A')), false);
+    mod.store = undefined;
 
     // User assignment requires the precise active run from the originating worker.
     const destination = { projectId: 'proj-D', sceneId: 'scene-D', jobId: 'job-D', runId: 'run-D1' };
@@ -3653,6 +3665,16 @@ test('31. Kiểm tra đầu vào Ghép phim và xuất MP4, caption, ảnh bìa 
     const storedCover = ffmpeg.exportToFolder(source, root, 'anh-da-luu.mp4', { coverMediaId });
     assert.equal(storedCover.ok, true, storedCover.error);
     assert.deepEqual(fs.readFileSync(storedCover.coverPath), Buffer.from(pngBase64, 'base64'));
+    const sceneMediaId = 'project-A/clip-123-source.mp4';
+    fs.copyFileSync(path.join(ffmpeg.workDir, source), path.join(tmpDir, 'media', sceneMediaId));
+    const withScenes = ffmpeg.exportToFolder(source, root, 'voi-canh.mp4', {
+      sceneClips: [{ mediaId: sceneMediaId }, { workName: 'missing.mp4' }, { workName: source }]
+    });
+    assert.equal(withScenes.ok, true, withScenes.error);
+    assert.match(withScenes.sceneClipWarning, /2\./);
+    assert.deepEqual(fs.readFileSync(path.join(root, 'voi-canh-canh-1.mp4')), fs.readFileSync(withScenes.path));
+    assert.equal(fs.existsSync(path.join(root, 'voi-canh-canh-2.mp4')), false);
+    assert.deepEqual(fs.readFileSync(path.join(root, 'voi-canh-canh-3.mp4')), fs.readFileSync(withScenes.path));
     for (const invalidId of ['project-B/cover-123-anh-bia.png', '../project-A/cover-123-anh-bia.png']) {
       const rejected = ffmpeg.exportToFolder(source, root, 'khong-co-anh.mp4', { coverMediaId: invalidId });
       assert.equal(rejected.ok, false, invalidId);

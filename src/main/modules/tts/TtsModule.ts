@@ -13,22 +13,42 @@ import { probeVoiceServers, voiceServerDefs } from '../../../shared/onboarding';
 
 function hideStartupWindow(child: ChildProcess): void {
   if (process.platform !== 'win32' || !child.pid) return;
-  // windowsHide suppresses the console, but a desktop app can still show its own window.
-  // CIT can show the window again when its WebView startup check times out.
+  // windowsHide suppresses the console, but a desktop app (PyInstaller + pywebview) can spawn
+  // a child process or show its own window later when the WebView finishes initializing.
   const script = `
     Add-Type -Name Window -Namespace NexusTts -MemberDefinition '
+      public delegate bool EnumWindowsProc(System.IntPtr hWnd, System.IntPtr lParam);
+      [System.Runtime.InteropServices.DllImport("user32.dll")]
+      public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, System.IntPtr lParam);
+      [System.Runtime.InteropServices.DllImport("user32.dll")]
+      public static extern bool IsWindowVisible(System.IntPtr hWnd);
+      [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+      public static extern int GetWindowText(System.IntPtr hWnd, System.Text.StringBuilder text, int count);
       [System.Runtime.InteropServices.DllImport("user32.dll")]
       public static extern bool ShowWindowAsync(System.IntPtr window, int command);
     '
-    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
     while ([DateTime]::UtcNow -lt $deadline) {
-      $voiceApp = Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue
-      if (!$voiceApp) { break }
-      $window = $voiceApp.MainWindowHandle
-      if ($window -ne [IntPtr]::Zero) {
-        [void][NexusTts.Window]::ShowWindowAsync($window, 0)
+      $alive = Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue
+      if (!$alive) {
+        $citAny = Get-Process -Name 'CIT-Voice-Studio' -ErrorAction SilentlyContinue
+        if (!$citAny) { break }
       }
-      Start-Sleep -Milliseconds 200
+      if ($alive -and $alive.MainWindowHandle -ne [IntPtr]::Zero) {
+        [void][NexusTts.Window]::ShowWindowAsync($alive.MainWindowHandle, 0)
+      }
+      [void][NexusTts.Window]::EnumWindows({
+        param($hWnd, $lParam)
+        if ([NexusTts.Window]::IsWindowVisible($hWnd)) {
+          $sb = New-Object System.Text.StringBuilder 256
+          [void][NexusTts.Window]::GetWindowText($hWnd, $sb, 256)
+          if ($sb.ToString() -like '*CIT Voice Studio*') {
+            [void][NexusTts.Window]::ShowWindowAsync($hWnd, 0)
+          }
+        }
+        return $true
+      }, [IntPtr]::Zero)
+      Start-Sleep -Milliseconds 250
     }
   `;
   // Preserve the quotes in the C# declaration across Windows argument parsing.

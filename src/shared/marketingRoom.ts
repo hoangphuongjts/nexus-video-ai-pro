@@ -233,7 +233,7 @@ export interface CampaignVideoInput {
   projectName: string;
   title: string;
   sceneCount: number;
-  aspectRatio: '9:16' | '16:9';
+  aspectRatio: '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
 }
 
 export interface CampaignPlanInput {

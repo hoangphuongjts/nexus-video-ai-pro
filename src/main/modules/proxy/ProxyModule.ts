@@ -30,6 +30,21 @@ export class ProxyModule implements AppModule {
       this.setProxy(laneId, cfg, partition)
     );
     ipcMain.handle('proxy:check', (_e, cfg: ProxyConfig) => this.checkProxy(cfg));
+    ipcMain.handle('proxy:getPool', () => this.getProxyPool());
+    ipcMain.handle('proxy:savePool', (_e, lines: string[]) => this.saveProxyPool(lines));
+  }
+
+  getProxyPool(): string[] {
+    const saved = this.store.get<string[]>('proxy:pool');
+    return Array.isArray(saved) ? saved.filter((x) => typeof x === 'string' && x.trim().length > 0) : [];
+  }
+
+  saveProxyPool(lines: string[]): string[] {
+    const clean = (Array.isArray(lines) ? lines : [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+    this.store.set('proxy:pool', clean);
+    return clean;
   }
 
   private _key(laneId?: string): string {

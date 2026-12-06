@@ -21,7 +21,8 @@ export interface VoiceSegmentSpec {
 
 export interface MergePipelineOptions {
   clips: ClipInputSpec[];
-  aspectRatio: '9:16' | '16:9';
+  aspectRatio: '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
+  outputProfile?: 'full-hd' | 'compact';
   playbackSpeed: number;
   voiceWorkName?: string;
   voiceInputPath?: string;
@@ -111,7 +112,18 @@ export function buildVoicePreparationArgs(input: string, output: string, speed: 
 }
 
 export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string[]; expectedDurationSec: number } {
-  const [w, h] = opts.aspectRatio === '16:9' ? [1920, 1080] : [1080, 1920];
+  const compact = opts.outputProfile === 'compact';
+  const shortSide = compact ? 720 : 1080;
+  const longSide = compact ? 1280 : 1920;
+  const [w, h] = opts.aspectRatio === '16:9'
+    ? [longSide, shortSide]
+    : opts.aspectRatio === '1:1'
+      ? [shortSide, shortSide]
+      : opts.aspectRatio === '4:3'
+        ? [compact ? 960 : 1440, shortSide]
+        : opts.aspectRatio === '3:4'
+          ? [shortSide, compact ? 960 : 1440]
+          : [shortSide, longSide];
   const speed = opts.playbackSpeed > 0 ? opts.playbackSpeed : 1;
   const ptsExpr = speed !== 1 ? `,setpts=${(1 / speed).toFixed(4)}*PTS` : '';
   const atempoExpr = speed !== 1 ? `,${buildAtempoChain(speed)}` : '';
@@ -278,8 +290,7 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
     totalDurationSec.toFixed(3),
     '-c:v',
     'libx264',
-    '-crf',
-    '18',
+    ...(compact ? ['-b:v', '1100k'] : ['-crf', '18']),
     '-preset',
     'fast',
     '-pix_fmt',
@@ -287,9 +298,9 @@ export function buildMergeFfmpegArgs(opts: MergePipelineOptions): { args: string
     '-c:a',
     'aac',
     '-b:a',
-    '192k',
+    compact ? '160k' : '192k',
     '-ar',
-    '48000',
+    compact ? '44100' : '48000',
     '-movflags',
     '+faststart',
     `@work/${opts.outputWorkName}`

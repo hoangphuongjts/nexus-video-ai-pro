@@ -12,7 +12,9 @@ export default function ProxySettingsTab() {
   const [scope, setScope] = useState('global');
   const [proxy, setProxy] = useState({ mode: 'direct', host: '', port: '', username: '', password: '' });
   const [checkResult, setCheckResult] = useState<any>(null);
-  const [perf, setPerf] = useState({ maxLanes: 2, videoResolution: '1080x1920', fps: 30 });
+  const [perf, setPerf] = useState({ maxLanes: 2, videoResolution: '1080x1920', fps: 30, disableHardwareAcceleration: false });
+  const [saveCapturedSceneClips, setSaveCapturedSceneClips] = useState(false);
+  const [savingClipSetting, setSavingClipSetting] = useState(false);
   const [licenseStatus, setLicenseStatus] = useState<any>(null);
   const [licenseKeyInput, setLicenseKeyInput] = useState('');
 
@@ -57,6 +59,7 @@ export default function ProxySettingsTab() {
 
   useEffect(() => {
     api?.perfGet().then((cfg: any) => cfg && setPerf(cfg));
+    api?.store?.get('saveCapturedSceneClips').then((value: unknown) => setSaveCapturedSceneClips(value === true));
     api?.license?.status().then((st: any) => st && setLicenseStatus(st));
     void refreshTtsConfig();
   }, []);
@@ -218,6 +221,20 @@ export default function ProxySettingsTab() {
           <button className="btn btn-primary" onClick={handlePickFolder}>Chọn thư mục</button>
           <button className="btn" onClick={() => api.openPath(outputFolder)}>Mở Explorer</button>
         </div>
+        <label className="row" style={{ marginTop: 10 }}>
+          <input type="checkbox" checked={saveCapturedSceneClips} disabled={savingClipSetting} onChange={async (event) => {
+            const next = event.target.checked;
+            setSavingClipSetting(true);
+            try {
+              if (!(await api.store.set('saveCapturedSceneClips', next))) throw new Error();
+              setSaveCapturedSceneClips(next);
+            } catch {
+              addLog('Không lưu được tùy chọn sao lưu clip cảnh.', 'warning');
+            } finally {
+              setSavingClipSetting(false);
+            }
+          }} /> Lưu bản sao clip cảnh ngay khi Muse trả clip
+        </label>
       </div>
 
       <div className="card">
@@ -242,7 +259,15 @@ export default function ProxySettingsTab() {
             </select>
           </div>
         </div>
-        <button className="btn btn-primary" onClick={() => { api.perfSet(perf); addLog('Đã lưu cấu hình hiệu năng.'); }}>
+        <label className="row" style={{ marginBottom: 12 }}>
+          <input type="checkbox" checked={perf.disableHardwareAcceleration === true}
+            onChange={(e) => setPerf((p) => ({ ...p, disableHardwareAcceleration: e.target.checked }))} />
+          Tắt tăng tốc đồ họa sau khi mở lại ứng dụng
+        </label>
+        <button className="btn btn-primary" onClick={async () => {
+          if (await api.perfSet(perf)) addLog('Đã lưu cấu hình hiệu năng.');
+          else addLog('Không lưu được cấu hình hiệu năng.', 'warning');
+        }}>
           <Save size={14} /> Lưu cấu hình
         </button>
       </div>

@@ -175,7 +175,8 @@ test('5. ShopScraperModule chờ link affiliate Shopee render xong mới đọc'
 });
 
 test('6. Nút lập kịch bản lưu bản nháp và tách khỏi nút tạo clip', () => {
-  assert.match(quickSrc, /quickDraft \? handleApplyQuickDraft\(\) : void handleDraftBatch\(true\)[\s\S]*?3\. Tạo/);
+  assert.match(quickSrc, /const videoProducts = selectedVideoProducts\.length \? selectedVideoProducts : validProducts/);
+  assert.match(quickSrc, /quickDraft \? handleApplyQuickDraft\(\) : void handleDraftBatch\(true, videoProducts\)/);
   assert.match(quickSrc, /handleStartBatch\(selectedVideoProducts\)[\s\S]*?Tạo clip trực tiếp cho sản phẩm đã chọn/);
   assert.match(quickSrc, /selectedVideoProducts = validProducts\.filter\(/);
   const direct = fnBody(quickSrc, 'const handleStartBatch', 'const startQuickDraftVideo');

@@ -13,7 +13,7 @@ type QuickScriptOptions = {
   count: number;
   productTitle: string;
   direction: string[];
-  aspectRatio: '9:16' | '16:9';
+  aspectRatio: '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
   hasDialogue: boolean;
   validCharacterIds: string[];
   generate: (prompt: string) => Promise<{ ok: boolean; text?: string; error?: string }>;

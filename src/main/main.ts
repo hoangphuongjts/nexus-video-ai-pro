@@ -103,6 +103,18 @@ function registerCoreIpc(
     mediaStore.saveMedia(projectId, kind, fileName, data)
   );
   ipcMain.handle('media:resolve', (_e, mediaId: string) => mediaStore.resolveMedia(mediaId));
+  ipcMain.handle('media:readImage', async (_e, mediaId: string) => {
+    if (typeof mediaId !== 'string' || !/^[\w-]+\/[\w.-]+\.(png|jpe?g|webp|gif|avif)$/i.test(mediaId)) return '';
+    try {
+      const media = mediaStore.resolveMedia(mediaId);
+      if (!media.exists || (await fs.promises.stat(media.path)).size > 12 * 1024 * 1024) return '';
+      const extension = path.extname(media.path).slice(1).toLowerCase();
+      const mime = extension === 'jpg' ? 'jpeg' : extension;
+      return `data:image/${mime};base64,${(await fs.promises.readFile(media.path)).toString('base64')}`;
+    } catch {
+      return '';
+    }
+  });
   ipcMain.handle('store:get', (_e, key: string) => store.get(key));
   ipcMain.handle('projects:reload', (_e, id: string) => {
     if (typeof id !== 'string' || !id) return { ok: false, error: 'Thiếu mã dự án.' };
@@ -146,9 +158,11 @@ function registerCoreIpc(
   ipcMain.handle('core:modules', () => registry.list());
 }
 
+const userData = app.getPath('userData');
+const store = new ConfigStore(userData);
+if (store.get('perf')?.disableHardwareAcceleration === true) app.disableHardwareAcceleration();
+
 app.whenReady().then(async () => {
-  const userData = app.getPath('userData');
-  const store = new ConfigStore(userData);
   const secrets = new SecretStore(userData, store);
   const mediaStore = new SysUtils.MediaStore(userData);
   const logger = new SysUtils.Logger(userData);
@@ -190,6 +204,33 @@ app.whenReady().then(async () => {
 
   await registry.initAll(container);
   const ffmpegMod = container.resolve<FfmpegModule>('ffmpegModule');
+  ipcMain.handle('media:saveSceneCopy', async (event, request: { mediaId?: string; workName?: string; index?: number }) => {
+    try {
+      const { mediaId, workName, index } = request || {};
+      const media = typeof mediaId === 'string' && /^[\w-]+\/[\w.-]+\.(?:png|jpe?g|webp|avif|gif|mp4|mov|webm|mkv|m4v)$/i.test(mediaId)
+        ? mediaStore.resolveMedia(mediaId) : undefined;
+      const work = typeof workName === 'string' && /^[\w.-]+\.mp4$/i.test(workName)
+        ? ffmpegMod.resolveSafe(workName) : '';
+      const source = media?.exists ? media.path : work;
+      if (!source) return { ok: false, error: 'Không tìm thấy tệp của cảnh.' };
+      const root = await fs.promises.realpath(media?.exists ? mediaStore.getMediaDir() : ffmpegMod.workDir);
+      const actual = await fs.promises.realpath(source);
+      const relative = path.relative(root, actual);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+        return { ok: false, error: 'Tệp của cảnh không hợp lệ.' };
+      }
+      const extension = path.extname(source).slice(1).toLowerCase();
+      const name = Number.isSafeInteger(index) && Number(index) > 0 ? `Canh-${index}` : 'Canh';
+      const owner = BrowserWindow.fromWebContents(event.sender);
+      const options = { defaultPath: `${name}.${extension}`, filters: [{ name: 'Tệp cảnh', extensions: [extension] }] };
+      const chosen = await (owner ? dialog.showSaveDialog(owner, options) : dialog.showSaveDialog(options));
+      if (chosen.canceled || !chosen.filePath) return { ok: false, canceled: true };
+      await fs.promises.copyFile(actual, chosen.filePath);
+      return { ok: true, path: chosen.filePath };
+    } catch {
+      return { ok: false, error: 'Không lưu được bản sao tệp của cảnh.' };
+    }
+  });
   protocol.handle('nexus-media', (request) => {
     try {
       const u = new URL(request.url);

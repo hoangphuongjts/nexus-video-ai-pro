@@ -3,6 +3,7 @@ import { Film, Music, Image as ImageIcon, Play, FolderOpen, Download, Upload, Sp
 import { useApp, type CompletedVideoItem, type MergeConfig, type ScriptConfig } from '../../core/AppContext';
 import { getMergeClipSelection, getQuickMergeVariants, getQuickRunExportVariants } from './mergeClipSelection';
 import { fitVoiceToScene, probeMergeInput } from './mergeMedia';
+import { makeStudioCover, type StudioCoverStyle, type StudioCoverLayout } from './studioCover';
 import { canUseAutomaticVoice, getVideoExportChecks } from './videoExportChecks';
 import { CIT_DEFAULT_ENDPOINT, DEFAULT_VOICE_ID, VIENEU_DEFAULT_ENDPOINT } from '../../../shared/voiceNameMap';
 import { hasSceneVideo } from '../../../shared/projectState';
@@ -80,7 +81,12 @@ export async function generateSocialCaption(
   api: any,
   ctx: CaptionGenerationContext
 ): Promise<{ ok: boolean; text: string; via: 'muse-agent' | 'openai' | 'fallback'; reason?: string }> {
-  const prompt = buildCaptionPrompt(ctx);
+  return generateStudioText(api, buildCaptionPrompt(ctx), () => buildLocalCaptionFallback(ctx));
+}
+
+async function generateStudioText(
+  api: any, prompt: string, fallback: () => string
+): Promise<{ ok: boolean; text: string; via: 'muse-agent' | 'openai' | 'fallback'; reason?: string }> {
   const preference = await getProviderPreference(api);
   const failures: string[] = [];
 
@@ -103,7 +109,7 @@ export async function generateSocialCaption(
     if (preference === 'muse') {
       return {
         ok: false,
-        text: buildLocalCaptionFallback(ctx),
+        text: fallback(),
         via: 'fallback',
         reason: failures.join(' ')
       };
@@ -124,7 +130,7 @@ export async function generateSocialCaption(
       if (res?.ok && text) {
         return { ok: true, text, via: 'openai' };
       }
-      failures.push(res?.error || 'OpenAI chưa trả về caption.');
+      failures.push(res?.error || 'OpenAI chưa trả về nội dung.');
     } catch (err: any) {
       failures.push(err?.message || 'Không gọi được OpenAI.');
     }
@@ -134,7 +140,7 @@ export async function generateSocialCaption(
 
   return {
     ok: false,
-    text: buildLocalCaptionFallback(ctx),
+    text: fallback(),
     via: 'fallback',
     reason: failures.filter(Boolean).join(' ') || 'Chưa cấu hình AI.'
   };
@@ -142,6 +148,18 @@ export async function generateSocialCaption(
 
 type MergeVariant = ReturnType<typeof getQuickMergeVariants>[number];
 type BatchResult = { key: string; label: string; status: 'queued' | 'exporting' | 'saved' | 'failed' | 'skipped'; detail?: string };
+
+function mergePreviewSignature(config: MergeConfig, clips: ReturnType<typeof getMergeClipSelection>['clips'], aspectRatio: string) {
+  return JSON.stringify([
+    aspectRatio, config.outputProfile ?? 'full-hd',
+    clips.map((clip) => [clip.mediaId || clip.workName, Boolean(clip.muteOnMerge)]),
+    config.trimSilence, config.playbackSpeed, config.audioProfile, config.voiceSource ?? 'auto',
+    config.subEnabled ? [config.subStyle, config.subColor, config.subSize ?? 'medium', config.subPosition ?? 'bottom'] : null,
+    config.logoMediaId || config.logoWorkName, config.logoPos,
+    config.bgmMediaId || config.bgmFileName, config.bgmVolume, config.originalAudioVolume ?? 1,
+    config.manualVoiceMediaId || config.manualVoiceFile, config.endCardText
+  ]);
+}
 const busyMergeProjects = new Set<string>();
 const mergeActivityEvent = 'nexus:merge-activity';
 
@@ -230,7 +248,8 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
       const shared = { ...patch };
       const specific = { ...previous };
       for (const field of Object.keys(patch) as (keyof MergeConfig)[]) {
-        if (editOnlyVariant || ['manualVoiceFile', 'manualVoiceMediaId', 'caption', 'coverImageUrl', 'endCardText', 'voiceSource', 'originalAudioVolume', 'lut'].includes(field)) {
+        if (editOnlyVariant || ['manualVoiceFile', 'manualVoiceMediaId', 'caption', 'coverImageUrl', 'coverStyle',
+          'coverLayout', 'coverHeadline', 'coverSubtitle', 'endCardText', 'voiceSource', 'originalAudioVolume', 'lut'].includes(field)) {
           Object.assign(specific, { [field]: patch[field] });
           delete shared[field];
         } else {
@@ -282,6 +301,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
   }, [projectId]);
   const renderingJobId = useRef<string | null>(null);
   const [loadingCover, setLoadingCover] = useState(false);
+  const [generatingCoverHeadline, setGeneratingCoverHeadline] = useState(false);
   const [generatingCaption, setGeneratingCaption] = useState(false);
   const [captionStatus, setCaptionStatus] = useState('');
   const [renderProgress, setRenderProgress] = useState('');
@@ -321,6 +341,9 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
     cloneJobId ? [] : scenes, outputClips, cloneSceneIds ?? scopedSceneIds, excludedSceneIds
   );
   const missingCloneClips = cloneSceneIds ? cloneSceneIds.length - orderedClips.length : 0;
+  const currentMergePreview = mergePreviewSignature(mCfg, orderedClips, scriptCfg.aspectRatio);
+  const mergePreviewOutdated = Boolean(exportItem?.mergePreviewSignature &&
+    exportItem.mergePreviewSignature !== currentMergePreview);
   const exportChecks = getVideoExportChecks(mCfg, orderedClips, Math.max(missingScenes.length, missingCloneClips),
     scriptCfg.hasDialogue, Boolean(selectedVariant || cloneSceneIds));
   const preflightSignature = JSON.stringify([orderedClips, exportChecks.source, mCfg.playbackSpeed, mCfg.manualVoiceFile,
@@ -496,6 +519,73 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
       }
     } finally {
       setGeneratingCaption(false);
+    }
+  };
+
+  const coverProductTitle = (selectedVariant?.productTitle ||
+    (cloneJob && activeProject.cloneProducts.find(({ id }) => id === cloneJob.productId)?.title) ||
+    product.title).trim();
+  const handleSuggestCoverHeadline = async () => {
+    if (!coverProductTitle) {
+      setRenderError('Bổ sung tên sản phẩm trước khi nhờ AI viết tiêu đề bìa.');
+      return;
+    }
+    setRenderError('');
+    setGeneratingCoverHeadline(true);
+    try {
+      const result = await generateStudioText(api, [
+        'Viết một tiêu đề ảnh bìa tiếng Việt, tối đa 8 từ. Chỉ trả về một dòng, không hashtag, không giải thích.',
+        'Dựa vào tên sản phẩm và nội dung cảnh. Không thêm công dụng, giá hay cam kết chưa có trong dữ liệu.',
+        `Tên sản phẩm: ${coverProductTitle}`,
+        `Nội dung cảnh: ${scopedScenes.slice(0, 4).map(({ visualPrompt }) => visualPrompt).filter(Boolean).join(' / ').slice(0, 700)}`
+      ].join('\n'), () => coverProductTitle);
+      const headline = result.text.split('\n')[0]?.trim().slice(0, 100) || coverProductTitle.slice(0, 100);
+      patchMerge({ coverHeadline: headline });
+      if (!result.ok) addLog('AI chưa sẵn sàng. Đã dùng tên sản phẩm làm tiêu đề ảnh bìa.', 'warning');
+    } catch {
+      setRenderError('Chưa tạo được tiêu đề ảnh bìa. Anh có thể nhập tiêu đề trực tiếp.');
+    } finally {
+      setGeneratingCoverHeadline(false);
+    }
+  };
+
+  const handleCreateCover = async () => {
+    const style = mCfg.coverStyle ?? 'product';
+    const layout = mCfg.coverLayout ?? 'auto';
+    const cloneProduct = cloneJob && activeProject.cloneProducts.find(({ id }) => id === cloneJob.productId);
+    const selectedProductImages = variantProduct ? variantProduct.selectedImages
+      : cloneProduct ? cloneProduct.selectedImages : product.lockedImages;
+    const otherProductImages = variantProduct ? variantProduct.images : cloneProduct ? cloneProduct.images : product.images;
+    const castImages = (activeProject.castCharacterIds || []).flatMap((id) =>
+      characters.find((character) => character.id === id)?.faceImages || []);
+    const headline = mCfg.coverHeadline?.trim() || coverProductTitle;
+    if (!headline) {
+      setRenderError('Nhập tiêu đề ảnh bìa hoặc bổ sung tên sản phẩm.');
+      return;
+    }
+    setRenderError('');
+    setLoadingCover(true);
+    try {
+      const images = [...new Set((style === 'portrait' ? castImages : [...selectedProductImages, ...otherProductImages]).filter(Boolean))];
+      const png = await makeStudioCover({
+        style, layout, images, headline, subtitle: mCfg.coverSubtitle || '', aspectRatio: scriptCfg.aspectRatio,
+        resolveImage: async (url) => {
+          if (url.startsWith('nexus-media://media/')) {
+            return await api.media.readImage(decodeURIComponent(url.slice('nexus-media://media/'.length)));
+          }
+          if (/^https?:\/\//i.test(url)) {
+            return (await api.shopImage(url))?.dataUrl || '';
+          }
+          return url;
+        }
+      });
+      const saved = await api.media.save(activeProject.id, 'cover', 'anh-bia.png', png);
+      if (!saved?.ok || !saved.mediaUrl) throw new Error('Không lưu được ảnh bìa vào dự án.');
+      patchMerge({ coverImageUrl: saved.mediaUrl });
+    } catch (error) {
+      setRenderError(error instanceof Error ? error.message : 'Không tạo được ảnh bìa.');
+    } finally {
+      setLoadingCover(false);
     }
   };
 
@@ -699,6 +789,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
       const { args } = buildMergeFfmpegArgs({
         clips: clipSpecs,
         aspectRatio: exportScript.aspectRatio,
+        outputProfile: config.outputProfile,
         playbackSpeed: speedFactor,
         voiceWorkName: voiceSegments.length === 0 ? (voiceFile || undefined) : undefined,
         voiceInputPath,
@@ -751,9 +842,11 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
         projectSubfolder: (config.useProjectSubfolder ?? true) ? (productTitle || activeProject.name) : undefined,
         caption: exportCaption.trim() || undefined,
         coverBase64: coverMediaId ? undefined : coverImageUrl || undefined,
-        coverMediaId
+        coverMediaId,
+        sceneClips: config.saveSceneClips ? clips.map(({ mediaId, workName }) => ({ mediaId, workName })) : undefined
       });
       if (!exportRes?.ok) throw new Error(exportRes?.error || 'Lỗi ghi tệp MP4 ra thư mục đích');
+      if (exportRes.sceneClipWarning) addLog(exportRes.sceneClipWarning, 'warning');
       const savedPath = exportRes.path;
       const doneVideoItem: CompletedVideoItem = {
         id: jobId,
@@ -761,6 +854,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
         mergeVariantKey: variant?.key,
         studioRunId,
         cloneJobId,
+        mergePreviewSignature: mergePreviewSignature(config, clips, exportScript.aspectRatio),
         captionPath: exportRes.captionPath,
         coverPath: exportRes.coverPath,
         title: title || outName,
@@ -814,7 +908,10 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
   const handleMergeExport = () => runMerge(async () => {
     if (missingCloneClips || (selectedVariant && missingScenes.length)) return addLog('Biến thể chưa đủ clip để xuất.', 'warning');
     if (!orderedClips.length) return addLog('Chưa có clip được chọn để ghép.', 'warning');
-    const video = await renderMerge(orderedClips, selectedVariant, mCfg);
+    const runSceneIds = activeProject.studioAutoRun?.sceneIds;
+    const runId = selectedVariant && runSceneIds && selectedVariant.sceneIds.every((id) => runSceneIds.includes(id))
+      ? activeProject.studioAutoRun?.id : undefined;
+    const video = await renderMerge(orderedClips, selectedVariant, mCfg, runId);
     onExport?.(video.path);
   });
 
@@ -1004,6 +1101,7 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
 
       {exportedPath && (
         <div className="card" style={{ borderColor: 'var(--success)' }}>
+          {mergePreviewOutdated && <p role="status">Đây là bản ghép trước khi đổi clip hoặc thiết lập. Chọn Ghép lại & Xuất MP4 để cập nhật.</p>}
           <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
             <span>Đã lưu MP4: <strong>{exportedPath}</strong></span>
             <div className="row">
@@ -1221,6 +1319,52 @@ export default function Step4MergeExportTab({ onExport, sceneIds, cloneJobId, au
           <input type="checkbox" checked={useProjectSubfolder} disabled={rendering} onChange={(e) => patchMerge({ useProjectSubfolder: e.target.checked })} />
           Lưu vào thư mục con của dự án
         </label>
+        <label className="row">
+          <input type="checkbox" checked={mCfg.saveSceneClips === true} disabled={rendering}
+            onChange={(e) => patchMerge({ saveSceneClips: e.target.checked })} />
+          Lưu thêm clip gốc theo thứ tự ghép
+        </label>
+        <label className="label" htmlFor="studio-mp4-profile">Chất lượng tệp MP4</label>
+        <select id="studio-mp4-profile" className="select" disabled={rendering}
+          value={mCfg.outputProfile ?? 'full-hd'} onChange={(event) => {
+            patchMerge({ outputProfile: event.target.value === 'compact' ? 'compact' : 'full-hd' });
+          }}>
+          <option value="full-hd">Full HD · 1080p · Âm thanh 48 kHz</option>
+          <option value="compact">Gọn nhẹ · 720p · Âm thanh 44,1 kHz</option>
+        </select>
+        <fieldset disabled={rendering || loadingCover || generatingCoverHeadline} style={{ margin: '12px 0', minWidth: 0 }}>
+          <legend>Thiết kế ảnh bìa</legend>
+          <label className="label" htmlFor="studio-cover-style">Kiểu bìa</label>
+          <select id="studio-cover-style" className="select" value={mCfg.coverStyle ?? 'product'}
+            onChange={(event) => patchMerge({ coverStyle: event.target.value as StudioCoverStyle })}>
+            <option value="product">Poster sản phẩm</option>
+            <option value="portrait">Poster nhân vật</option>
+            <option value="simple">Đơn giản</option>
+          </select>
+          <label className="label" htmlFor="studio-cover-layout">Bố cục</label>
+          <select id="studio-cover-layout" className="select" value={mCfg.coverLayout ?? 'auto'}
+            disabled={mCfg.coverStyle === 'simple'} onChange={(event) => patchMerge({ coverLayout: event.target.value as StudioCoverLayout })}>
+            <option value="auto">Tự chọn</option>
+            <option value="focus">Nổi bật chủ thể</option>
+            <option value="contrast">Đối lập</option>
+            <option value="before-after">Trước – sau</option>
+            <option value="cause-effect">Nguyên nhân – kết quả</option>
+          </select>
+          <label className="label" htmlFor="studio-cover-headline">Tiêu đề ảnh bìa</label>
+          <div className="row">
+            <input id="studio-cover-headline" className="input" maxLength={100} placeholder={coverProductTitle || 'Nhập tiêu đề'}
+              value={mCfg.coverHeadline ?? ''} onChange={(event) => patchMerge({ coverHeadline: event.target.value })} />
+            <button className="btn" type="button" onClick={() => void handleSuggestCoverHeadline()}>
+              {generatingCoverHeadline ? 'Đang viết…' : 'AI viết tiêu đề'}
+            </button>
+          </div>
+          <label className="label" htmlFor="studio-cover-subtitle">Nhãn phụ</label>
+          <input id="studio-cover-subtitle" className="input" maxLength={120} value={mCfg.coverSubtitle ?? ''}
+            onChange={(event) => patchMerge({ coverSubtitle: event.target.value })} />
+          <button className="btn" type="button" style={{ marginTop: 8 }} onClick={() => void handleCreateCover()}>
+            {loadingCover ? 'Đang tạo ảnh bìa…' : 'Tạo ảnh bìa'}
+          </button>
+        </fieldset>
         <div className="row" style={{ flexWrap: 'wrap' }}>
           <label className="btn">
             <Upload size={14} /> {loadingCover ? 'Đang đọc ảnh bìa...' : mCfg.coverImageUrl ? 'Đổi ảnh bìa' : 'Chọn ảnh bìa'}

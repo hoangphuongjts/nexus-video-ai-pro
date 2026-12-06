@@ -4,6 +4,7 @@ Bộ tài liệu này là điểm vào chung cho Muse, Antigravity và Codex. M�
 
 | Tài liệu | Dùng khi |
 | --- | --- |
+| [Đối chiếu tính năng ngày 06/12](doi-chieu-tinh-nang-20261206.md) | Tra các cụm tính năng đã rà, cập nhật Nexus và ca thử còn mở |
 | [Kiểm kê mới Vanzo 1.4.29](vanzo-1.4.29-kiem-ke-moi-20261204.md) | Hồ sơ hiện hành dựa trên bản giải nén và khảo sát bằng REA, LeanREA và Self-Learning Loop |
 | [Đối chiếu ba ứng dụng tham chiếu cho Nexus](doi-chieu-ba-app-video-20261204.md) | Kết quả phân tích Auto WorkFlow, Muse Studio và NovaVideo Studio, kèm ưu tiên và ca nghiệm thu |
 | [Đối chiếu Nexus và Vanzo 1.4.29](doi-chieu-nexus-vanzo-1.4.29.md) | Tra khác biệt từng tính năng và luồng thao tác |

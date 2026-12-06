@@ -84,6 +84,7 @@ const QUICK_VOICES_BY_REGION: Record<string, string[]> = {
 export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => void }) {
   const {
     activeProject,
+    completedVideos,
     setProduct,
     updateProjectById,
     characters,
@@ -185,10 +186,21 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const [showCharModal, setShowCharModal] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState('');
+  const [showBatchPrompt, setShowBatchPrompt] = useState(false);
+  const [batchPromptMode, setBatchPromptMode] = useState<'line' | 'block'>('line');
+  const [batchPromptPlatform, setBatchPromptPlatform] = useState<'muse' | 'flow'>('muse');
+  const [batchPromptText, setBatchPromptText] = useState('');
   // Lỗi đọc link hiện ngay trên tab (link nào, lỗi gì) — không chỉ nằm trong
   // Logs (P1-3): mỗi mục {url, title, error, kind} — kind 'error' (đỏ) hoặc
   // 'warning' (vàng, VD thiếu giá/ảnh nhưng vẫn tạo được sản phẩm).
   const [readErrors, setReadErrors] = useState<Array<{ url: string; title: string; error: string; kind: 'error' | 'warning' }>>([]);
+  const failedReadUrls = [...new Map(readErrors
+    .filter(({ kind, url }) => kind === 'error' && url)
+    .map(({ url }) => [retryLinkKey(url), url])).values()];
+  const retryFailedLink = (url: string) => {
+    const original = linksText.split(/\r?\n/).find((line) => parseProductLine(line).url === url);
+    return handleReadLinks(original || url, url);
+  };
   // Sản phẩm đang chọn trong mục kiểm tra — nút "Mở trang sàn" mở đúng sản
   // phẩm này thay vì luôn mở sản phẩm đầu tiên (P2-1).
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
@@ -1140,7 +1152,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const draftProductCount = new Set(draftVideos.map(({ quickProductId }) => quickProductId)).size;
   const draftVideoCount = new Set(draftVideos.map(({ quickProductId, quickVariantIndex }) =>
     JSON.stringify([quickProductId, quickVariantIndex]))).size;
-  const videoCount = quickDraft ? draftVideoCount : validProducts.length * variantsPerProd;
+  const videoProducts = selectedVideoProducts.length ? selectedVideoProducts : validProducts;
+  const videoCount = quickDraft ? draftVideoCount : videoProducts.length * variantsPerProd;
+  const savedRunVideos = completedVideos.filter((video) =>
+    autoRun && video.projectId === activeProject.id && video.studioRunId === autoRun.id);
   const canQuickMerge = (activeProject.capturedClips || []).length > 0 || jobs.some((job) => job.status === 'done');
 
   const handleOpenQuickMerge = () => {
@@ -1343,6 +1358,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             <select className="select" value={scriptCfg.aspectRatio} onChange={(e) => setScriptCfg((s) => ({ ...s, aspectRatio: e.target.value as any }))}>
               <option value="9:16">9:16</option>
               <option value="16:9">16:9 YouTube</option>
+              <option value="1:1">1:1 Vuông</option>
+              <option value="4:3">4:3 Ngang</option>
+              <option value="3:4">3:4 Dọc</option>
             </select>
           </div>
         </div>
@@ -1670,6 +1688,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             <div className="row">
               <button className="btn btn-yellow" disabled={reading || retrying} onClick={() => void handleReadLinks()}><Search size={14} /> {reading ? 'Đang đọc link…' : 'Đọc link'}</button>
               {visibleLinkRead?.kind === 'batch' && <button className="btn btn-danger" disabled={visibleLinkRead.stage === 'stopping'} onClick={stopReadingLinks}><Square size={14} /> Dừng đọc link</button>}
+              {failedReadUrls.length > 0 && <button className="btn" type="button" disabled={reading || retrying}
+                onClick={() => void Promise.allSettled(failedReadUrls.map(retryFailedLink))}>
+                Đọc lại {failedReadUrls.length} link lỗi
+              </button>}
               <button className="btn" onClick={handleAddManual}><Plus size={14} /> Nhập tay 1 sản phẩm</button>
               <button
                 className="btn"
@@ -1688,10 +1710,8 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                 <div key={i} style={{ fontSize: 12, color: e.kind === 'error' ? '#fca5a5' : '#facc15', marginBottom: 4 }}>
                   {e.kind === 'error' ? '✕ ' : '⚠ '}{e.title ? `${e.title} — ` : ''}{e.url ? `${e.url}: ` : ''}{e.error}
                   {e.kind === 'error' && e.url && <button type="button" className="btn" style={{ marginLeft: 6 }}
-                    disabled={reading || Boolean(retryStages[retryLinkKey(e.url)])} onClick={() => {
-                      const original = linksText.split(/\r?\n/).find((line) => parseProductLine(line).url === e.url);
-                      void handleReadLinks(original || e.url, e.url);
-                    }}>Đọc lại link</button>}
+                    disabled={reading || Boolean(retryStages[retryLinkKey(e.url)])}
+                    onClick={() => void retryFailedLink(e.url)}>Đọc lại link</button>}
                 </div>
               ))}
               <button className="btn" style={{ fontSize: 11, marginTop: 4 }} onClick={() => setReadErrors([])}>Ẩn thông báo</button>
@@ -1849,11 +1869,19 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             type="button"
             style={{ width: '100%', marginTop: 12 }}
             disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
-            onClick={() => quickDraft ? handleApplyQuickDraft() : void handleDraftBatch(true)}
+            onClick={() => quickDraft ? handleApplyQuickDraft() : void handleDraftBatch(true, videoProducts)}
           >
             <Play size={15} /> {autoRun?.status === 'running' ? 'Đang tạo video…'
-              : `3. Tạo ${videoCount} video cho ${quickDraft ? draftProductCount : validProducts.length} sản phẩm · ${requestedSceneCount || '—'} cảnh/video`}
+              : videoCount ? `Tạo ${videoCount} video · ${quickDraft ? draftProductCount : videoProducts.length} sản phẩm`
+              : 'Tạo video'}
           </button>
+          <p className="muted">
+            {!videoCount ? 'Thêm sản phẩm có tên và chọn ảnh để bắt đầu.'
+              : quickDraft ? 'Dùng bản nháp đang xem để dựng video.'
+              : selectedVideoProducts.length ? 'Phạm vi: sản phẩm đã đánh dấu.'
+              : 'Phạm vi: tất cả sản phẩm đủ tên và ảnh đã chọn.'}
+            {videoCount > 0 && requestedSceneCount ? ` ${requestedSceneCount} cảnh mỗi video.` : ''}
+          </p>
           {draftForVideo && draftingProjectId === activeProject.id && (
             <div className="row" style={{ marginTop: 8 }}>
               <span role="status">Đang chuẩn bị cảnh để tạo video. {draftProgress}</span>
@@ -1875,12 +1903,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             }} />
             Cho phép tạo giọng cục bộ khi tự xuất
           </label>}
-          {selectedVideoProducts.length > 0 && (
-            <button className="btn" type="button"
-              disabled={!canStartVideo || Boolean(quickDraft) || Boolean(draftingProjectId)}
-              onClick={() => void handleDraftBatch(true, selectedVideoProducts)}>
-              Tạo video cho {selectedVideoProducts.length} sản phẩm đã chọn
-            </button>
+          {activeProject.autoExportQuick && scriptCfg.hasDialogue && (
+            <p className="muted">{activeProject.autoExportLocalVoice
+              ? 'Tự xuất dùng bộ đọc cục bộ. Nếu bộ đọc chưa sẵn sàng, mở Ghép và xuất trên kết quả để xử lý giọng.'
+              : 'Video cần tạo giọng sẽ chờ ở bước Ghép và xuất.'}</p>
           )}
           {requestedSceneCount === 1 && selectedVideoProducts.length > 0 && (
             <button className="btn" type="button" style={{ marginTop: 8 }}
@@ -1889,6 +1915,92 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               Tạo clip trực tiếp cho sản phẩm đã chọn ({selectedVideoProducts.length * variantsPerProd} video)
             </button>
           )}
+          <div style={{ marginTop: 10, borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+            <button
+              type="button"
+              className="btn"
+              style={{ width: '100%', justifyContent: 'space-between', fontSize: 12 }}
+              onClick={() => setShowBatchPrompt((v) => !v)}
+            >
+              <span>Tạo hàng loạt từ danh sách Prompt (1 dòng / prompt)</span>
+              {showBatchPrompt ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+            {showBatchPrompt && (
+              <div style={{ marginTop: 8, display: 'grid', gap: 8 }}>
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <div className="seg-group">
+                    <button type="button" className={`seg-btn ${batchPromptMode === 'line' ? 'active' : ''}`} onClick={() => setBatchPromptMode('line')}>
+                      1 dòng / prompt
+                    </button>
+                    <button type="button" className={`seg-btn ${batchPromptMode === 'block' ? 'active' : ''}`} onClick={() => setBatchPromptMode('block')}>
+                      Nhiều dòng / 1 prompt
+                    </button>
+                  </div>
+                  <select className="select" style={{ width: 'auto', fontSize: 12 }} value={batchPromptPlatform} onChange={(e) => setBatchPromptPlatform(e.target.value as 'muse' | 'flow')}>
+                    <option value="muse">Nền tảng: Muse AI</option>
+                    <option value="flow">Nền tảng: Google Flow (Veo 3.1)</option>
+                  </select>
+                </div>
+                <textarea
+                  className="textarea"
+                  style={{ minHeight: 84, fontSize: 12 }}
+                  placeholder={batchPromptMode === 'line'
+                    ? 'Mỗi dòng 1 prompt tạo clip/ảnh riêng...'
+                    : 'Mỗi prompt cách nhau bằng 1 dòng trống...'}
+                  value={batchPromptText}
+                  onChange={(e) => setBatchPromptText(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!batchPromptText.trim() || submitting}
+                  onClick={async () => {
+                    const prompts = (batchPromptMode === 'line'
+                      ? batchPromptText.split(/\r?\n/)
+                      : batchPromptText.split(/\r?\n\s*\r?\n/))
+                      .map((p) => p.trim())
+                      .filter(Boolean);
+                    if (!prompts.length) return;
+                    if (batchPromptPlatform === 'flow') {
+                      await api?.flowEnsure?.();
+                      await api?.flowShow?.(true);
+                      addLog(`Đã mở Google Flow cho ${prompts.length} prompt. Gửi/chạy trực tiếp trên cửa sổ Flow vừa mở.`);
+                      return;
+                    }
+                    const batchEntries = prompts.map((pText, idx) => {
+                      const dummyProduct: QuickProduct = {
+                        id: `prompt-batch-${Date.now()}-${idx}`,
+                        url: '',
+                        title: pText.slice(0, 48),
+                        price: '',
+                        description: pText,
+                        images: [],
+                        selectedImages: [],
+                        note: ''
+                      };
+                      const job: QuickJob = {
+                        id: crypto.randomUUID(),
+                        productId: dummyProduct.id,
+                        sceneId: crypto.randomUUID(),
+                        variantIndex: 1,
+                        title: `Prompt #${idx + 1}: ${pText.slice(0, 40)}`,
+                        prompt: `${pText}\nTỷ lệ ${scriptCfg.aspectRatio}. Tạo và gửi FILE VIDEO ngay.`,
+                        status: 'queued',
+                        progress: 0,
+                        eta: 'Đang chờ tài khoản Muse',
+                        stepText: 'Đang gửi vào hàng đợi'
+                      };
+                      return { job, product: dummyProduct };
+                    });
+                    await submitJobs(batchEntries, true);
+                    setBatchPromptText('');
+                  }}
+                >
+                  <Play size={14} /> Tạo &amp; chạy ngay ({(batchPromptMode === 'line' ? batchPromptText.split(/\r?\n/) : batchPromptText.split(/\r?\n\s*\r?\n/)).map((x) => x.trim()).filter(Boolean).length} task)
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {videoGroups.length > 0 && (
@@ -1903,6 +2015,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             </div>
             {autoRun?.sceneIds && <p role="status">{studioAutoStatus(activeProject, autoRun)}</p>}
             {videoGroups.map((group) => {
+              const savedVideo = savedRunVideos.find((video) => video.mergeVariantKey === group.key);
               const scenes = group.sceneIds.map((id) => sceneById.get(id)!);
               const images = scenes.filter((scene) => scene.imageMediaId || scene.imageUrl || hasSceneVideo(scene)).length;
               const clips = scenes.filter(hasSceneVideo).length;
@@ -1913,7 +2026,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                 <div className="row" key={group.key} style={{ justifyContent: 'space-between', flexWrap: 'wrap', padding: '8px 0', borderTop: '1px solid var(--border)' }}>
                   <div>
                     <strong>{group.productTitle} · Bản {group.variantIndex}</strong>
-                    <div className="muted">Ảnh {images}/{scenes.length} · Clip {clips}/{scenes.length}{group.ready ? ' · Sẵn sàng ghép' : ''}</div>
+                    <div className="muted">Ảnh {images}/{scenes.length} · Clip {clips}/{scenes.length}{savedVideo ? ' · Đã lưu MP4' : group.ready ? ' · Sẵn sàng ghép' : ''}</div>
                     {!group.ready && issue && <div role="status">{issue.error || issue.stepText || 'Có cảnh cần xử lý'}</div>}
                     <details>
                       <summary>Xem {scenes.length} cảnh</summary>
@@ -1926,7 +2039,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                       </ol>
                     </details>
                   </div>
-                  {group.ready && onOpenStudio && (
+                  {savedVideo ? <button className="btn" type="button" onClick={() => api.openPath(savedVideo.path)}>Mở MP4</button> : group.ready && onOpenStudio && (
                     <button className="btn" type="button" onClick={() => {
                       updateProjectById(activeProject.id, (project) => ({
                         ...project, studioView: 'merge', studioStep: 'step4', quickMergeVariantKey: group.key

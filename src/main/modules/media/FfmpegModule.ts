@@ -12,6 +12,7 @@ interface ExportExtras {
   caption?: string;
   coverBase64?: string;
   coverMediaId?: string;
+  sceneClips?: Array<{ mediaId?: string; workName?: string }>;
 }
 
 export function getFfmpegPath(): string {
@@ -55,6 +56,7 @@ export class FfmpegModule implements AppModule {
     ipcMain.handle('ffmpeg:measureLoudness', (_e, target: string, targetLufs?: number) =>
       this.measureLoudness(target, targetLufs)
     );
+    ipcMain.handle('ffmpeg:extractLastFrame', (_e, target: string) => this.extractLastFrame(target));
     ipcMain.handle('ffmpeg:exportToFolder', (_e, workName: string, folder: string, outName: string, extras?: ExportExtras) =>
       this.exportToFolder(workName, folder, outName, extras)
     );
@@ -102,6 +104,46 @@ export class FfmpegModule implements AppModule {
     const target = this.resolveSafe(name);
     if (fs.existsSync(target)) fs.unlinkSync(target);
     return { ok: true };
+  }
+
+  async extractLastFrame(target: string): Promise<{ ok: boolean; dataUrl?: string; error?: string }> {
+    const ffmpegBin = getFfmpegPath();
+    if (!ffmpegBin || !fs.existsSync(ffmpegBin)) {
+      return { ok: false, error: 'Không tìm thấy ffmpeg.exe' };
+    }
+    let inputPath = '';
+    try {
+      if (target.includes('/') && this.mediaStore?.resolveMedia) {
+        const resolved = this.mediaStore.resolveMedia(target);
+        if (resolved.exists) inputPath = resolved.path;
+      }
+      if (!inputPath) {
+        const clean = target.startsWith('@work/') ? target.slice(6) : target;
+        const candidate = this.resolveSafe(clean);
+        if (fs.existsSync(candidate)) inputPath = candidate;
+      }
+    } catch {}
+    if (!inputPath) return { ok: false, error: 'Không tìm thấy tệp video nguồn.' };
+
+    const outName = `lastframe-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`;
+    const outPath = this.resolveSafe(outName);
+    try {
+      const runExtract = (seekArgs: string[]) =>
+        new Promise<boolean>((resolve) => {
+          const proc = spawn(ffmpegBin, [...seekArgs, '-i', inputPath, '-frames:v', '1', '-q:v', '2', '-y', outPath], {
+            windowsHide: true
+          });
+          proc.on('close', (code) => resolve(code === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0));
+          proc.on('error', () => resolve(false));
+        });
+      let ok = await runExtract(['-sseof', '-0.15']);
+      if (!ok) ok = await runExtract(['-ss', '0']);
+      if (!ok) return { ok: false, error: 'Không trích xuất được khung hình cuối.' };
+      const buf = fs.readFileSync(outPath);
+      return { ok: true, dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}` };
+    } finally {
+      try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
+    }
   }
 
   run(args: string[] = [], jobId = 'default'): Promise<{ ok: boolean; jobId: string; workDir?: string; code?: number; error?: string }> {
@@ -308,7 +350,7 @@ export class FfmpegModule implements AppModule {
     folder: string,
     outName: string,
     extras?: ExportExtras
-  ): { ok: boolean; path?: string; captionPath?: string; coverPath?: string; error?: string } {
+  ): { ok: boolean; path?: string; captionPath?: string; coverPath?: string; sceneClipWarning?: string; error?: string } {
     try {
       const src = this.resolveSafe(workName);
       if (!fs.existsSync(src)) return { ok: false, error: `Không tìm thấy file nguồn: ${workName}` };
@@ -345,7 +387,23 @@ export class FfmpegModule implements AppModule {
         coverPath = path.join(destDir, `${baseNoExt}-cover.png`);
         fs.writeFileSync(coverPath, coverBytes);
       }
-      return { ok: true, path: dest, captionPath, coverPath };
+      const failedScenes: number[] = [];
+      for (const [index, clip] of (extras?.sceneClips ?? []).entries()) {
+        try {
+          const media = clip.mediaId && /^[\w-]+\/[\w.-]+\.(mp4|mov|webm|mkv|m4v)$/i.test(clip.mediaId)
+            ? this.mediaStore.resolveMedia(clip.mediaId) : undefined;
+          const source = media?.exists ? media.path : this.resolveSafe(clip.workName || '');
+          const extension = path.extname(source).toLowerCase();
+          if (!/^\.(mp4|mov|webm|mkv|m4v)$/.test(extension)) throw new Error('Định dạng clip không hợp lệ.');
+          fs.copyFileSync(source, path.join(destDir, `${baseNoExt}-canh-${index + 1}${extension}`));
+        } catch {
+          failedScenes.push(index + 1);
+        }
+      }
+      const sceneClipWarning = failedScenes.length
+        ? `Đã lưu MP4. Chưa sao lưu được các clip ở vị trí ghép ${failedScenes.join(', ')}.`
+        : undefined;
+      return { ok: true, path: dest, captionPath, coverPath, sceneClipWarning };
     } catch (err: any) {
       return { ok: false, error: err.message };
     }
