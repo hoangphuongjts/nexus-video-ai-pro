@@ -114,7 +114,8 @@ body {
 @media (max-width: 800px) {
   .quick-production-layout { grid-template-columns: minmax(0, 1fr); }
 }
-.production-nav { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 12px; border-bottom: 1px solid var(--border); background: #090d16; }
+.production-nav { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 146px 5px 12px; min-height: 38px; border-bottom: 1px solid var(--border); background: #090d16; -webkit-app-region: drag; }
+.production-nav button { -webkit-app-region: no-drag; }
 .production-nav-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
 .page-title { font-size: 22px; font-weight: 700; margin: 0; }
