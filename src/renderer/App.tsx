@@ -28,7 +28,7 @@ import ProductionWorkspace from './modules/workflow/ProductionWorkspace';
 import AutoVideoTab from './modules/autovideo/AutoVideoTab';
 import AutoPublishTab from './modules/publisher/AutoPublishTab';
 import AiHubTab from './modules/ai/AiHubTab';
-import MuseAccountDrawer, { MuseAccountTrigger } from './components/MuseAccountDrawer';
+import { MuseAccountTrigger } from './components/MuseAccountDrawer';
 
 function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp, onOpenDrive, onCloseProject }: { onOpenWizard: () => void; onOpenUpdate: () => void; onOpenQuickHelp: () => void; onOpenDrive: () => void; onCloseProject: (id: string) => void }) {
   const {
@@ -306,7 +306,7 @@ function QuickHelpModal({ open, onClose, onOpenWizard }: { open: boolean; onClos
 }
 
 function ShellContent() {
-  const { activeTab, showMuseAccountDrawer, showNewProjectModal, projects, closeProject } = useApp();
+  const { activeTab, showNewProjectModal, projects, closeProject } = useApp();
   const [closingProjectId, setClosingProjectId] = React.useState<string | null>(null);
   const closingProject = projects.find(({ id }) => id === closingProjectId);
   const [showWizard, setShowWizard] = React.useState(false);
@@ -325,7 +325,7 @@ function ShellContent() {
     return () => { unsub?.(); };
   }, []);
 
-  const hasModalBlockingDock = Boolean(closingProject) || showNewProjectModal || showMuseAccountDrawer || showWizard || showDrive || showUpdateModal || showQuickHelp;
+  const hasModalBlockingDock = Boolean(closingProject) || showNewProjectModal || showWizard || showDrive || showUpdateModal || showQuickHelp;
 
   React.useEffect(() => {
     const api = (window as any).api;
@@ -439,7 +439,6 @@ function ShellContent() {
         </div>
       )}
       <NewProjectModal />
-      <MuseAccountDrawer />
       <QuickHelpModal open={showQuickHelp} onClose={() => setShowQuickHelp(false)} onOpenWizard={() => { setShowQuickHelp(false); setShowWizard(true); }} />
       <OnboardingWizard open={showWizard} onClose={() => setShowWizard(false)} />
       <DriveLinkModal open={showDrive} onClose={() => setShowDrive(false)} />

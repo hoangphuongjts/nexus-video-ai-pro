@@ -1,4 +1,4 @@
-import { MuseAccountTrigger } from '../../components/MuseAccountDrawer';
+import MuseAccountDrawer from '../../components/MuseAccountDrawer';
 import { useState } from 'react';
 import { useApp } from '../../core/AppContext';
 import CharacterLibraryModal from '../../components/CharacterLibraryModal';
@@ -14,6 +14,7 @@ import Step4MergeExportTab from './Step4MergeExportTab';
 const workspaceTabs = [
   ['step1', 'Dự án'],
   ['agent', 'AI Agent'],
+  ['accounts', 'Tài khoản Muse'],
   ['archive', 'Video đã làm'],
   ['proxy', 'Cài đặt'],
   ['logs', 'Nhật ký']
@@ -30,6 +31,7 @@ export default function ProductionWorkspace() {
   const renderBody = () => {
     switch (section) {
       case 'agent': return <AgentWorkspace key={projectId} />;
+      case 'accounts': return <div className="main-content"><MuseAccountDrawer /></div>;
       case 'archive': return <div className="main-content"><ArchiveStatsTab /></div>;
       case 'proxy': return <div className="main-content"><ProxySettingsTab /></div>;
       case 'logs': return <div className="main-content"><LogsTab /></div>;
@@ -57,7 +59,6 @@ export default function ProductionWorkspace() {
       <span className="production-nav-tools">
         <button type="button" className="btn" onClick={() => setLibrary('characters')}>Nhân vật</button>
         <button type="button" className="btn" onClick={() => setLibrary('voices')}>Giọng đọc</button>
-        <MuseAccountTrigger className="btn">Tài khoản Muse</MuseAccountTrigger>
       </span>
     </nav>
     {renderBody()}
