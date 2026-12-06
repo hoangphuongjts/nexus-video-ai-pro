@@ -41,11 +41,136 @@ const WORKSPACE_TABS = [
   ['logs', 'Nhật ký']
 ] as const;
 
-function MainWorkspaceNav({ onOpenLibrary }: { onOpenLibrary: (kind: 'characters' | 'voices') => void }) {
+function MainWorkspaceNav({
+  onOpenLibrary,
+  onNewProject,
+  onOpenQuickHelp,
+  onOpenUpdate
+}: {
+  onOpenLibrary: (kind: 'characters' | 'voices') => void;
+  onNewProject: () => void;
+  onOpenQuickHelp: () => void;
+  onOpenUpdate: () => void;
+}) {
   const { activeTab, setActiveTab } = useApp();
+  const [openMenu, setOpenMenu] = React.useState<string | null>(null);
+  const menuRef = React.useRef<HTMLDivElement>(null);
   const section = WORKSPACE_TABS.find(([id]) => id === activeTab)?.[0] ?? (['autovideo', 'publisher', 'aihub'].includes(activeTab) ? '' : 'step1');
+
+  React.useEffect(() => {
+    if (!openMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setOpenMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openMenu]);
+
+  const runMenu = (action: string) => {
+    setOpenMenu(null);
+    void (window as any).api?.menuAction?.(action);
+  };
+
+  const menus: Record<string, { label: string; onClick: () => void }[]> = {
+    File: [
+      { label: 'Dự án mới', onClick: () => { setOpenMenu(null); onNewProject(); } },
+      { label: 'Cài đặt Proxy & Key', onClick: () => { setOpenMenu(null); setActiveTab('proxy'); } },
+      { label: 'Đóng cửa sổ', onClick: () => runMenu('close') }
+    ],
+    Edit: [
+      { label: 'Hoàn tác (Ctrl+Z)', onClick: () => runMenu('undo') },
+      { label: 'Làm lại (Ctrl+Y)', onClick: () => runMenu('redo') },
+      { label: 'Cắt (Ctrl+X)', onClick: () => runMenu('cut') },
+      { label: 'Sao chép (Ctrl+C)', onClick: () => runMenu('copy') },
+      { label: 'Dán (Ctrl+V)', onClick: () => runMenu('paste') },
+      { label: 'Chọn tất cả (Ctrl+A)', onClick: () => runMenu('selectAll') }
+    ],
+    View: [
+      { label: 'Tải lại (Ctrl+R)', onClick: () => runMenu('reload') },
+      { label: 'Tải lại sạch Cache', onClick: () => runMenu('forceReload') },
+      { label: 'Mở DevTools (F12)', onClick: () => runMenu('toggleDevTools') },
+      { label: 'Toàn màn hình (F11)', onClick: () => runMenu('toggleFullScreen') }
+    ],
+    Window: [
+      { label: 'Thu nhỏ', onClick: () => runMenu('minimize') },
+      { label: 'Phóng to / Khôi phục', onClick: () => runMenu('toggleMaximize') },
+      { label: 'Đóng', onClick: () => runMenu('close') }
+    ],
+    Help: [
+      { label: 'Hướng dẫn nhanh', onClick: () => { setOpenMenu(null); onOpenQuickHelp(); } },
+      { label: 'Kiểm tra cập nhật', onClick: () => { setOpenMenu(null); onOpenUpdate(); } }
+    ]
+  };
+
   return (
     <nav className={section === 'agent' ? 'production-nav production-nav-compact' : 'production-nav'} aria-label="Sản xuất video">
+      <div ref={menuRef} className="row" style={{ gap: 2, position: 'relative', marginRight: 4 }}>
+        {Object.entries(menus).map(([name, items]) => (
+          <div key={name} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className="btn"
+              style={{
+                padding: '3px 7px',
+                fontSize: 12,
+                background: openMenu === name ? 'rgba(255,255,255,0.1)' : 'transparent',
+                borderColor: 'transparent',
+                color: '#cbd5e1'
+              }}
+              onClick={() => setOpenMenu((cur) => (cur === name ? null : name))}
+              onMouseEnter={() => { if (openMenu) setOpenMenu(name); }}
+            >
+              {name}
+            </button>
+            {openMenu === name && (
+              <div
+                className="card"
+                style={{
+                  position: 'absolute',
+                  top: '100%',
+                  left: 0,
+                  marginTop: 2,
+                  minWidth: 180,
+                  padding: 4,
+                  zIndex: 60,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  background: '#111827',
+                  boxShadow: '0 8px 24px #000a'
+                }}
+              >
+                {items.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="btn"
+                    style={{
+                      justifyContent: 'flex-start',
+                      textAlign: 'left',
+                      fontSize: 12,
+                      padding: '5px 10px',
+                      background: 'transparent',
+                      borderColor: 'transparent'
+                    }}
+                    onClick={item.onClick}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+        <span style={{ width: 1, height: 18, background: 'var(--border)', margin: '0 4px' }} />
+      </div>
       {WORKSPACE_TABS.map(([id, label]) => (
         <button key={id} type="button" className={section === id ? 'btn btn-yellow' : 'btn'}
           aria-current={section === id ? 'page' : undefined} onClick={() => setActiveTab(id)}>
@@ -336,7 +461,7 @@ function QuickHelpModal({ open, onClose, onOpenWizard }: { open: boolean; onClos
 }
 
 function ShellContent() {
-  const { activeTab, showNewProjectModal, projects, closeProject } = useApp();
+  const { activeTab, showNewProjectModal, setShowNewProjectModal, projects, closeProject } = useApp();
   const [closingProjectId, setClosingProjectId] = React.useState<string | null>(null);
   const [library, setLibrary] = React.useState<'characters' | 'voices'>();
   const closingProject = projects.find(({ id }) => id === closingProjectId);
@@ -414,7 +539,12 @@ function ShellContent() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      <MainWorkspaceNav onOpenLibrary={setLibrary} />
+      <MainWorkspaceNav
+        onOpenLibrary={setLibrary}
+        onNewProject={() => setShowNewProjectModal(true)}
+        onOpenQuickHelp={() => setShowQuickHelp(true)}
+        onOpenUpdate={() => setShowUpdateModal(true)}
+      />
       <TopBar onOpenWizard={() => setShowWizard(true)} onOpenUpdate={() => setShowUpdateModal(true)} onOpenQuickHelp={() => setShowQuickHelp(true)}
         onOpenDrive={() => setShowDrive(true)} onCloseProject={setClosingProjectId} />
       <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative' }}>

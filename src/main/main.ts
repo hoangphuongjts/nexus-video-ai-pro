@@ -67,12 +67,6 @@ function createMainWindow() {
     minHeight: 720,
     title: 'Nexus Video AI Pro — Studio Sản xuất & Xuất bản Video AI',
     autoHideMenuBar: true,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#090d16',
-      symbolColor: '#cbd5e1',
-      height: 38
-    },
     // On Windows, the installed app uses the executable's icon.
     icon: process.platform === 'linux' ? path.join(app.getAppPath(), 'resources', 'icon.png') : undefined,
     backgroundColor: '#05070e',
@@ -108,6 +102,27 @@ function registerCoreIpc(
   muse: MuseLaneModule
 ) {
   secrets.registerIpc(ipcMain);
+  ipcMain.handle('app:menuAction', (event, action: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (!win || win.isDestroyed()) return false;
+    const wc = win.webContents;
+    switch (action) {
+      case 'undo': wc.undo(); return true;
+      case 'redo': wc.redo(); return true;
+      case 'cut': wc.cut(); return true;
+      case 'copy': wc.copy(); return true;
+      case 'paste': wc.paste(); return true;
+      case 'selectAll': wc.selectAll(); return true;
+      case 'reload': wc.reload(); return true;
+      case 'forceReload': wc.reloadIgnoringCache(); return true;
+      case 'toggleDevTools': wc.toggleDevTools(); return true;
+      case 'toggleFullScreen': win.setFullScreen(!win.isFullScreen()); return true;
+      case 'minimize': win.minimize(); return true;
+      case 'toggleMaximize': if (win.isMaximized()) win.unmaximize(); else win.maximize(); return true;
+      case 'close': win.close(); return true;
+      default: return false;
+    }
+  });
   ipcMain.handle('media:save', (_e, projectId: string, kind: string, fileName: string, data: any) =>
     mediaStore.saveMedia(projectId, kind, fileName, data)
   );

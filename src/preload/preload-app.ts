@@ -7,6 +7,7 @@ function subscribe(channel: string, cb: (payload: any) => void) {
 }
 
 contextBridge.exposeInMainWorld('api', {
+  menuAction: (action: string) => ipcRenderer.invoke('app:menuAction', action),
   reloadProject: (id: string) => ipcRenderer.invoke('projects:reload', id),
   store: {
     get: (key: string) => ipcRenderer.invoke('store:get', key),
