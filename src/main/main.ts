@@ -66,6 +66,7 @@ function createMainWindow() {
     minWidth: 1100,
     minHeight: 720,
     title: 'Nexus Video AI Pro — Studio Sản xuất & Xuất bản Video AI',
+    autoHideMenuBar: true,
     // On Windows, the installed app uses the executable's icon.
     icon: process.platform === 'linux' ? path.join(app.getAppPath(), 'resources', 'icon.png') : undefined,
     backgroundColor: '#05070e',
@@ -75,6 +76,7 @@ function createMainWindow() {
       nodeIntegration: false
     }
   });
+  mainWindow.setMenuBarVisibility(false);
 
   const devUrl = process.env.VITE_DEV_SERVER_URL || (!app.isPackaged ? 'http://localhost:5173' : null);
   if (devUrl && process.env.NODE_ENV !== 'production') {

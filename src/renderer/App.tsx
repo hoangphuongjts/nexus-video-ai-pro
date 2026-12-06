@@ -24,11 +24,41 @@ import { ONBOARDING_STORE_KEY, shouldShowOnboarding } from '../shared/onboarding
 import OnboardingWizard from './components/OnboardingWizard';
 import UpdateCheckModal from './components/UpdateCheckModal';
 import DriveLinkModal from './components/DriveLinkModal';
+import CharacterLibraryModal from './components/CharacterLibraryModal';
+import VoiceLibraryModal from './components/VoiceLibraryModal';
 import ProductionWorkspace from './modules/workflow/ProductionWorkspace';
 import AutoVideoTab from './modules/autovideo/AutoVideoTab';
 import AutoPublishTab from './modules/publisher/AutoPublishTab';
 import AiHubTab from './modules/ai/AiHubTab';
 import { MuseAccountTrigger } from './components/MuseAccountDrawer';
+
+const WORKSPACE_TABS = [
+  ['step1', 'Dự án'],
+  ['agent', 'AI Agent'],
+  ['accounts', 'Tài khoản Muse'],
+  ['archive', 'Video đã làm'],
+  ['proxy', 'Cài đặt'],
+  ['logs', 'Nhật ký']
+] as const;
+
+function MainWorkspaceNav({ onOpenLibrary }: { onOpenLibrary: (kind: 'characters' | 'voices') => void }) {
+  const { activeTab, setActiveTab } = useApp();
+  const section = WORKSPACE_TABS.find(([id]) => id === activeTab)?.[0] ?? (['autovideo', 'publisher', 'aihub'].includes(activeTab) ? '' : 'step1');
+  return (
+    <nav className={section === 'agent' ? 'production-nav production-nav-compact' : 'production-nav'} aria-label="Sản xuất video">
+      {WORKSPACE_TABS.map(([id, label]) => (
+        <button key={id} type="button" className={section === id ? 'btn btn-yellow' : 'btn'}
+          aria-current={section === id ? 'page' : undefined} onClick={() => setActiveTab(id)}>
+          {label}
+        </button>
+      ))}
+      <span className="production-nav-tools">
+        <button type="button" className="btn" onClick={() => onOpenLibrary('characters')}>Nhân vật</button>
+        <button type="button" className="btn" onClick={() => onOpenLibrary('voices')}>Giọng đọc</button>
+      </span>
+    </nav>
+  );
+}
 
 function TopBar({ onOpenWizard, onOpenUpdate, onOpenQuickHelp, onOpenDrive, onCloseProject }: { onOpenWizard: () => void; onOpenUpdate: () => void; onOpenQuickHelp: () => void; onOpenDrive: () => void; onCloseProject: (id: string) => void }) {
   const {
@@ -308,6 +338,7 @@ function QuickHelpModal({ open, onClose, onOpenWizard }: { open: boolean; onClos
 function ShellContent() {
   const { activeTab, showNewProjectModal, projects, closeProject } = useApp();
   const [closingProjectId, setClosingProjectId] = React.useState<string | null>(null);
+  const [library, setLibrary] = React.useState<'characters' | 'voices'>();
   const closingProject = projects.find(({ id }) => id === closingProjectId);
   const [showWizard, setShowWizard] = React.useState(false);
   const [showUpdateModal, setShowUpdateModal] = React.useState(false);
@@ -383,6 +414,7 @@ function ShellContent() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+      <MainWorkspaceNav onOpenLibrary={setLibrary} />
       <TopBar onOpenWizard={() => setShowWizard(true)} onOpenUpdate={() => setShowUpdateModal(true)} onOpenQuickHelp={() => setShowQuickHelp(true)}
         onOpenDrive={() => setShowDrive(true)} onCloseProject={setClosingProjectId} />
       <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative' }}>
@@ -390,8 +422,8 @@ function ShellContent() {
         {dockedMuseLaneId && !hasModalBlockingDock && (
           <div
             style={{
-              position: 'fixed',
-              top: 48,
+              position: 'absolute',
+              top: 0,
               left: 344,
               right: 0,
               bottom: 0,
@@ -443,6 +475,8 @@ function ShellContent() {
       <OnboardingWizard open={showWizard} onClose={() => setShowWizard(false)} />
       <DriveLinkModal open={showDrive} onClose={() => setShowDrive(false)} />
       <UpdateCheckModal open={showUpdateModal} onClose={() => setShowUpdateModal(false)} />
+      {library === 'characters' && <CharacterLibraryModal open onClose={() => setLibrary(undefined)} />}
+      {library === 'voices' && <VoiceLibraryModal open onClose={() => setLibrary(undefined)} />}
     </div>
   );
 }

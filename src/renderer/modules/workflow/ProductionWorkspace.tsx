@@ -1,8 +1,6 @@
-import MuseAccountDrawer from '../../components/MuseAccountDrawer';
 import { useState } from 'react';
 import { useApp } from '../../core/AppContext';
-import CharacterLibraryModal from '../../components/CharacterLibraryModal';
-import VoiceLibraryModal from '../../components/VoiceLibraryModal';
+import MuseAccountDrawer from '../../components/MuseAccountDrawer';
 import AgentWorkspace from '../ai/AgentWorkspace';
 import ArchiveStatsTab from '../archive/ArchiveStatsTab';
 import LogsTab from '../logs/LogsTab';
@@ -21,9 +19,8 @@ const workspaceTabs = [
 ] as const;
 
 export default function ProductionWorkspace() {
-  const { activeProject, activeTab, setActiveTab } = useApp();
+  const { activeProject, activeTab } = useApp();
   const [quickStudioProjects, setQuickStudioProjects] = useState<ReadonlySet<string>>(() => new Set());
-  const [library, setLibrary] = useState<'characters' | 'voices'>();
   const projectId = activeProject.id;
   const quickStudioOpen = quickStudioProjects.has(projectId);
   const section = workspaceTabs.find(([id]) => id === activeTab)?.[0] ?? 'step1';
@@ -49,23 +46,9 @@ export default function ProductionWorkspace() {
   };
 
   return <>
-    <nav className={section === 'agent' ? 'production-nav production-nav-compact' : 'production-nav'} aria-label="Sản xuất video">
-      {workspaceTabs.map(([id, label]) => (
-        <button key={id} type="button" className={section === id ? 'btn btn-yellow' : 'btn'}
-          aria-current={section === id ? 'page' : undefined} onClick={() => setActiveTab(id)}>
-          {label}
-        </button>
-      ))}
-      <span className="production-nav-tools">
-        <button type="button" className="btn" onClick={() => setLibrary('characters')}>Nhân vật</button>
-        <button type="button" className="btn" onClick={() => setLibrary('voices')}>Giọng đọc</button>
-      </span>
-    </nav>
     {renderBody()}
     {activeProject.mode === 'quick' && activeProject.autoExportQuick && (
       <Step4MergeExportTab key={projectId + '-auto-export'} automaticOnly />
     )}
-    {library === 'characters' && <CharacterLibraryModal open onClose={() => setLibrary(undefined)} />}
-    {library === 'voices' && <VoiceLibraryModal open onClose={() => setLibrary(undefined)} />}
   </>;
 }
