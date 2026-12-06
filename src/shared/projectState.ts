@@ -217,6 +217,7 @@ export function restoreProjectsState<T extends ProjectRecordLike>(
     const quickJobsRaw = Array.isArray(p.quickJobs) ? p.quickJobs : [];
     const recoveredJobs = quickJobsRaw.map((j: any) => {
       if (j?.status !== 'queued' && j?.status !== 'running') return j;
+      if (j.status === 'queued' && j.heldForStart === true && !j.runId) return j;
       const pending = j.status === 'queued' && restoredQueue.find((item) =>
         item.projectId === p.id && item.jobId === j.id && (!j.runId || item.runId === j.runId));
       return pending

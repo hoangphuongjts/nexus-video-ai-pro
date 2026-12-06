@@ -188,6 +188,8 @@ interface MuseQueueWait {
 type MuseQueueSnapshot = { waitingJobs?: MuseQueueWait[] };
 
 export interface QuickJob {
+  promptBatch?: { images: string[]; aspectRatio: ScriptConfig['aspectRatio']; preferredAccountId: string };
+  heldForStart?: boolean;
   id: string;
   awaitingReconcile?: boolean;
   portraitCharacterId?: string;

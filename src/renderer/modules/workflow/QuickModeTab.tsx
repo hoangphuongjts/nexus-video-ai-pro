@@ -15,6 +15,7 @@ import { loadShopProductImages } from './shopProductImages';
 import { abortable } from '../../../shared/abortable';
 import { isShopInterfaceImage, shopProductKey } from '../../../shared/shopScrape';
 import { parseProductLine, pickProductTitle } from '../../../shared/quickProductLine';
+import { parseBatchPrompts } from '../../../shared/promptBatch';
 import { DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, isOfflinePresetName, resolvePresetForVoiceName } from '../../../shared/voiceNameMap';
 import { KOKORO_VOICES, kokoroVoiceByVoiceName, kokoroVoiceLabel } from '../../../shared/kokoroVoices';
 
@@ -190,6 +191,17 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const [batchPromptMode, setBatchPromptMode] = useState<'line' | 'block'>('line');
   const [batchPromptPlatform, setBatchPromptPlatform] = useState<'muse' | 'flow'>('muse');
   const [batchPromptText, setBatchPromptText] = useState('');
+  const [batchImageMode, setBatchImageMode] = useState<'shared' | 'pair'>('shared');
+  const [batchImages, setBatchImages] = useState<{ name: string; url: string }[]>([]);
+  const [batchInputBusy, setBatchInputBusy] = useState(false);
+  const [batchInputError, setBatchInputError] = useState('');
+  useEffect(() => {
+    setBatchPromptText('');
+    setBatchImages([]);
+    setBatchImageMode('shared');
+    setBatchInputError('');
+    setBatchInputBusy(false);
+  }, [activeProject.id]);
   // Lỗi đọc link hiện ngay trên tab (link nào, lỗi gì) — không chỉ nằm trong
   // Logs (P1-3): mỗi mục {url, title, error, kind} — kind 'error' (đỏ) hoặc
   // 'warning' (vàng, VD thiếu giá/ảnh nhưng vẫn tạo được sản phẩm).
@@ -626,6 +638,21 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const canStartVideo = Boolean(requestedSceneCount && !reading && !retrying && !submitting && autoRun?.status !== 'running');
 
   const buildQueueEntry = (job: QuickJob, product: QuickProduct) => {
+    if (job.promptBatch) {
+      return {
+        jobId: job.id,
+        sceneId: job.sceneId,
+        projectId: activeProject.id,
+        productId: product.id,
+        variantIndex: 1,
+        title: job.title,
+        slotId: product.id,
+        aspectRatio: job.promptBatch.aspectRatio,
+        preferredAccountId: job.promptBatch.preferredAccountId,
+        prompt: `${job.prompt}\nTỷ lệ ${job.promptBatch.aspectRatio}. Tạo và gửi tệp video ngay.`,
+        lockedProductImages: job.promptBatch.images
+      };
+    }
     const prodBg = product.backgroundId ? backgrounds.find((b) => b.id === product.backgroundId) : undefined;
     const resolvedBgRef = prodBg
       ? { image: prodBg.imageUrl, mediaId: prodBg.mediaId }
@@ -686,12 +713,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     };
   };
 
-  const submitJobs = async (entries: { job: QuickJob; product: QuickProduct }[], fresh: boolean) => {
+  const submitJobs = async (entries: { job: QuickJob; product: QuickProduct }[], fresh: boolean, defer = false) => {
     const targetProjectId = activeProject.id;
     if (!entries.length || submittingProjects.current.has(targetProjectId)) return;
     submittingProjects.current.add(targetProjectId);
     setSubmitting(true);
-    const submittedJobs = entries.map(({ job }) => job);
+    const submittedJobs = entries.map(({ job }) => !defer && job.heldForStart
+      ? { ...job, heldForStart: false, stepText: 'Đang gửi vào hàng đợi Muse' }
+      : job);
     const submittedIds = submittedJobs.map((job) => job.id);
     const submittedIdSet = new Set(submittedIds);
     try {
@@ -701,6 +730,17 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           quickJobs: [...submittedJobs, ...project.quickJobs.filter((job) => !submittedIdSet.has(job.id))],
           scenes: syncQuickScenes(project.scenes || [], entries),
           ...migrateQuickMergeSettings(project, entries)
+        }));
+      }
+      if (defer) {
+        addLog(`[Làm nhanh] Đã lưu ${submittedJobs.length} tác vụ. Chọn “Chạy tiếp” để gửi sang Muse.`);
+        return;
+      }
+      if (!fresh && entries.some(({ job }) => job.heldForStart)) {
+        const jobsById = new Map(submittedJobs.map((job) => [job.id, job]));
+        updateProjectById(targetProjectId, (project) => ({
+          ...project,
+          quickJobs: project.quickJobs.map((job) => jobsById.get(job.id) || job)
         }));
       }
       const receipt = await api.museEnqueueBatch(entries.map(({ job, product }) => buildQueueEntry(job, product)));
@@ -979,6 +1019,113 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     }
   };
 
+  const findJobProduct = (job: QuickJob): QuickProduct | undefined => job.promptBatch && job.productId
+    ? {
+      id: job.productId,
+      url: '',
+      title: job.title,
+      price: '',
+      description: job.prompt || '',
+      images: job.promptBatch.images,
+      selectedImages: job.promptBatch.images,
+      note: ''
+    }
+    : products.find((item) => item.id === job.productId);
+
+  const batchPrompts = parseBatchPrompts(batchPromptText, batchPromptMode);
+  const orderedBatchImages = [...batchImages].sort((a, b) => a.name.localeCompare(b.name, 'vi', { numeric: true }));
+  const invalidBatchImages = batchImageMode === 'pair'
+    ? batchImages.length !== batchPrompts.length
+    : batchImages.length > 6;
+  const canSubmitPromptBatch = batchPrompts.length > 0 && !submitting && !batchInputBusy
+    && (batchPromptPlatform === 'flow' || !invalidBatchImages);
+
+  const importBatchFile = async (file: File) => {
+    const projectId = activeProject.id;
+    setBatchInputBusy(true);
+    setBatchInputError('');
+    try {
+      const bytes = await file.arrayBuffer();
+      const text = new TextDecoder(bytes.byteLength >= 2 && new DataView(bytes).getUint16(0) === 0xfffe
+        ? 'utf-16le' : bytes.byteLength >= 2 && new DataView(bytes).getUint16(0) === 0xfeff ? 'utf-16be' : 'utf-8',
+      { fatal: true }).decode(bytes);
+      if (latestQuickProjectId.current !== projectId) return;
+      setBatchPromptText(text);
+      if (/^[ \t]*===[ \t]*\r?$/m.test(text) || /\r?\n[ \t]*\r?\n/.test(text)) setBatchPromptMode('block');
+    } catch {
+      if (latestQuickProjectId.current === projectId) setBatchInputError('Không đọc được tệp TXT. Hãy lưu tệp dưới dạng UTF-8 hoặc UTF-16 có BOM.');
+    } finally {
+      if (latestQuickProjectId.current === projectId) setBatchInputBusy(false);
+    }
+  };
+
+  const importBatchImages = async (files: File[]) => {
+    const projectId = activeProject.id;
+    setBatchInputError('');
+    if (batchImageMode === 'shared' && files.length + batchImages.length > 6) {
+      setBatchInputError('Chế độ dùng chung nhận tối đa 6 ảnh.');
+      return;
+    }
+    setBatchInputBusy(true);
+    try {
+      const added: typeof batchImages = [];
+      for (const file of files) {
+        if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error('Hãy chọn ảnh PNG, JPG hoặc WebP.');
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+        const saved = await api.media.save(projectId, 'image', `${crypto.randomUUID()}-${file.name}`, data);
+        if (!saved?.ok || !saved.mediaUrl) throw new Error(`Không lưu được ảnh ${file.name}.`);
+        added.push({ name: file.name, url: saved.mediaUrl });
+      }
+      if (latestQuickProjectId.current === projectId) setBatchImages((previous) => [...previous, ...added]);
+    } catch (error) {
+      if (latestQuickProjectId.current === projectId) setBatchInputError(error instanceof Error ? error.message : 'Không nhập được ảnh.');
+    } finally {
+      if (latestQuickProjectId.current === projectId) setBatchInputBusy(false);
+    }
+  };
+
+  const startPromptBatch = async (defer: boolean) => {
+    if (!canSubmitPromptBatch) return;
+    if (batchPromptPlatform === 'flow') {
+      await api?.flowEnsure?.();
+      await api?.flowShow?.(true);
+      addLog(`Đã mở Google Flow cho ${batchPrompts.length} prompt. Gửi prompt trực tiếp trên cửa sổ Flow.`);
+      return;
+    }
+    const projectId = activeProject.id;
+    const entries = batchPrompts.flatMap((prompt, index) => {
+      const job: QuickJob = {
+        id: crypto.randomUUID(),
+        productId: `prompt-batch-${crypto.randomUUID()}`,
+        sceneId: crypto.randomUUID(),
+        variantIndex: 1,
+        title: `Prompt ${index + 1} · ${prompt.slice(0, 40)}`,
+        prompt,
+        promptBatch: {
+          images: (batchImageMode === 'pair' ? orderedBatchImages.slice(index, index + 1) : batchImages).map(({ url }) => url),
+          aspectRatio: scriptCfg.aspectRatio,
+          preferredAccountId: scriptCfg.preferredAccountId || 'auto'
+        },
+        heldForStart: defer,
+        status: 'queued',
+        progress: 0,
+        eta: defer ? '' : 'Đang chờ tài khoản Muse',
+        stepText: defer ? 'Chờ chạy' : 'Đang gửi vào hàng đợi'
+      };
+      const product = findJobProduct(job);
+      return product ? [{ job, product }] : [];
+    });
+    await submitJobs(entries, true, defer);
+    if (latestQuickProjectId.current !== projectId) return;
+    setBatchPromptText('');
+    setBatchImages([]);
+  };
+
   const handleRetryJob = async (job: QuickJob) => {
     if (retryingMuseJobs.current.has(job.id)) return;
     retryingMuseJobs.current.add(job.id);
@@ -1009,7 +1156,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         catch (error) { addLog(error instanceof Error ? error.message : 'Không thử lại được tác vụ cảnh.', 'error'); }
         return;
       }
-      const product = products.find((item) => item.id === job.productId);
+      const product = findJobProduct(job);
       if (!product) {
         addLog('Không tìm thấy sản phẩm nguồn để thử lại.', 'warning');
         return;
@@ -1054,7 +1201,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const handleResumeQueued = async () => {
     const queued = jobs.filter((job) => job.status === 'queued' && !activeProject.scenes.some((scene) => scene.id === job.sceneId && scene.quickProductId && job.kind));
     const entries = queued.flatMap((job) => {
-      const product = products.find((item) => item.id === job.productId);
+      const product = findJobProduct(job);
       return product ? [{ job, product }] : [];
     });
     if (entries.length < queued.length) addLog('[Làm nhanh] Bỏ qua việc có sản phẩm nguồn đã bị xóa.', 'warning');
@@ -1089,7 +1236,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           quickProductId: product.id,
           quickProductTitle: product.title,
           quickVariantIndex: variantIndex,
-          hasProduct: true,
+          hasProduct: !job.promptBatch,
           imageApproved: true
         };
       } else {
@@ -1099,9 +1246,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           quickProductId: product.id,
           quickProductTitle: product.title,
           quickVariantIndex: variantIndex,
-          visualPrompt: basePrompt,
-          dialogue: scriptCfg.hasDialogue ? `Hôm nay mình giới thiệu ${product.title}.` : '',
-          hasProduct: true,
+          visualPrompt: job.promptBatch ? job.prompt || '' : basePrompt,
+          dialogue: !job.promptBatch && scriptCfg.hasDialogue ? `Hôm nay mình giới thiệu ${product.title}.` : '',
+          hasProduct: !job.promptBatch,
           muteOnMerge: false,
           imageApproved: true,
           status: 'pending'
@@ -1941,63 +2088,76 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                     <option value="flow">Nền tảng: Google Flow (Veo 3.1)</option>
                   </select>
                 </div>
+                <label className="muted">
+                  Nhập tệp TXT
+                  <input type="file" accept=".txt,text/plain" disabled={batchInputBusy || submitting} onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = '';
+                    if (file) void importBatchFile(file);
+                  }} />
+                </label>
                 <textarea
+                  aria-label="Danh sách prompt"
                   className="textarea"
                   style={{ minHeight: 84, fontSize: 12 }}
                   placeholder={batchPromptMode === 'line'
-                    ? 'Mỗi dòng 1 prompt tạo clip/ảnh riêng...'
-                    : 'Mỗi prompt cách nhau bằng 1 dòng trống...'}
+                    ? 'Mỗi dòng một prompt tạo video…'
+                    : 'Tách các prompt bằng dòng === hoặc dòng trống…'}
                   value={batchPromptText}
-                  onChange={(e) => setBatchPromptText(e.target.value)}
+                  onChange={(event) => setBatchPromptText(event.target.value)}
                 />
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!batchPromptText.trim() || submitting}
-                  onClick={async () => {
-                    const prompts = (batchPromptMode === 'line'
-                      ? batchPromptText.split(/\r?\n/)
-                      : batchPromptText.split(/\r?\n\s*\r?\n/))
-                      .map((p) => p.trim())
-                      .filter(Boolean);
-                    if (!prompts.length) return;
-                    if (batchPromptPlatform === 'flow') {
-                      await api?.flowEnsure?.();
-                      await api?.flowShow?.(true);
-                      addLog(`Đã mở Google Flow cho ${prompts.length} prompt. Gửi/chạy trực tiếp trên cửa sổ Flow vừa mở.`);
-                      return;
-                    }
-                    const batchEntries = prompts.map((pText, idx) => {
-                      const dummyProduct: QuickProduct = {
-                        id: `prompt-batch-${Date.now()}-${idx}`,
-                        url: '',
-                        title: pText.slice(0, 48),
-                        price: '',
-                        description: pText,
-                        images: [],
-                        selectedImages: [],
-                        note: ''
-                      };
-                      const job: QuickJob = {
-                        id: crypto.randomUUID(),
-                        productId: dummyProduct.id,
-                        sceneId: crypto.randomUUID(),
-                        variantIndex: 1,
-                        title: `Prompt #${idx + 1}: ${pText.slice(0, 40)}`,
-                        prompt: `${pText}\nTỷ lệ ${scriptCfg.aspectRatio}. Tạo và gửi FILE VIDEO ngay.`,
-                        status: 'queued',
-                        progress: 0,
-                        eta: 'Đang chờ tài khoản Muse',
-                        stepText: 'Đang gửi vào hàng đợi'
-                      };
-                      return { job, product: dummyProduct };
-                    });
-                    await submitJobs(batchEntries, true);
-                    setBatchPromptText('');
-                  }}
-                >
-                  <Play size={14} /> Tạo &amp; chạy ngay ({(batchPromptMode === 'line' ? batchPromptText.split(/\r?\n/) : batchPromptText.split(/\r?\n\s*\r?\n/)).map((x) => x.trim()).filter(Boolean).length} task)
-                </button>
+                {batchPromptPlatform === 'muse' ? (
+                  <>
+                    <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                      <select className="select" aria-label="Cách gán ảnh" style={{ width: 'auto' }} value={batchImageMode}
+                        disabled={batchInputBusy} onChange={(event) => {
+                          setBatchImageMode(event.target.value === 'pair' ? 'pair' : 'shared');
+                          setBatchInputError('');
+                        }}>
+                        <option value="shared">Ảnh dùng chung (tối đa 6)</option>
+                        <option value="pair">Ghép ảnh 1–1 theo tên tệp</option>
+                      </select>
+                      <label className="muted">
+                        Thêm ảnh tham chiếu
+                        <input type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={batchInputBusy || submitting}
+                          onChange={(event) => {
+                            const files = Array.from(event.currentTarget.files || []);
+                            event.currentTarget.value = '';
+                            if (files.length) void importBatchImages(files);
+                          }} />
+                      </label>
+                    </div>
+                    {orderedBatchImages.length > 0 && (
+                      <ol>
+                        {orderedBatchImages.map(({ name, url }, index) => (
+                          <li key={url}>
+                            {batchImageMode === 'pair' && batchPrompts[index] ? `Prompt ${index + 1} · ` : ''}{name}{' '}
+                            <button type="button" className="btn" disabled={batchInputBusy} aria-label={`Bỏ ảnh ${name}`}
+                              onClick={() => {
+                                setBatchImages((previous) => previous.filter((image) => image.url !== url));
+                                setBatchInputError('');
+                              }}><Trash2 size={12} /></button>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                    {batchImageMode === 'pair' && invalidBatchImages && (
+                      <small role="status">Cần đúng một ảnh cho mỗi prompt. Hiện có {batchImages.length} ảnh và {batchPrompts.length} prompt.</small>
+                    )}
+                    {batchImageMode === 'shared' && batchImages.length > 6 && <small role="status">Hãy bỏ bớt ảnh để còn tối đa 6 ảnh dùng chung.</small>}
+                  </>
+                ) : <small>Mở Google Flow để gửi prompt và thêm ảnh trực tiếp.</small>}
+                {batchInputError && <small role="alert">{batchInputError}</small>}
+                <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <button type="button" className="btn btn-primary" disabled={!canSubmitPromptBatch} onClick={() => void startPromptBatch(false)}>
+                    <Play size={14} /> {batchPromptPlatform === 'flow' ? 'Mở Google Flow' : `Tạo và chạy ngay (${batchPrompts.length})`}
+                  </button>
+                  {batchPromptPlatform === 'muse' && (
+                    <button type="button" className="btn" disabled={!canSubmitPromptBatch} onClick={() => void startPromptBatch(true)}>
+                      Chỉ xếp hàng ({batchPrompts.length})
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -2079,8 +2239,11 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                   className="btn btn-danger"
                   disabled={submitting}
                   onClick={async () => {
+                    setJobs((previous) => previous.map((job) => job.status === 'queued' && job.heldForStart
+                      ? { ...job, status: 'canceled', heldForStart: false, stepText: 'Đã hủy' }
+                      : job));
                     try {
-                      await Promise.all(jobs.filter((job) => job.status === 'queued' || job.status === 'running')
+                      await Promise.all(jobs.filter((job) => !job.heldForStart && (job.status === 'queued' || job.status === 'running'))
                         .map((job) => api.museCancelJob(job.id)));
                     } catch {
                       addLog('[Làm nhanh] Không gửi được yêu cầu hủy hàng đợi.', 'error');
@@ -2121,7 +2284,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                   <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
                     <div className="row">
                       <span className={`badge ${badgeClass}`} style={j.status === 'running' ? { background: '#eab308', color: '#000' } : undefined}>
-                        {labelMap[j.status] || j.status}
+                        {j.heldForStart ? 'Chờ chạy' : labelMap[j.status] || j.status}
                       </span>
                       <strong>{j.title}</strong>
                       {j.laneId && <span className="badge">{j.laneId}</span>}
@@ -2131,7 +2294,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                       {(j.status === 'failed' || j.status === 'interrupted') && (
                         <button className="btn btn-warning" disabled={retryingJobIds.includes(j.id)} onClick={() => void handleRetryJob(j)}><RotateCw size={13} /> Thử lại</button>
                       )}
-                      {(j.status === 'interrupted' || j.status === 'queued') && <MuseJobActions job={j} />}
+                      {!j.heldForStart && (j.status === 'interrupted' || j.status === 'queued') && <MuseJobActions job={j} />}
                       {j.status === 'running' && <MuseJobClipReview job={j} />}
                       {j.status === 'running' && (
                         <button className="btn" onClick={() => api.museCancelJob(j.id)}>Hủy</button>
