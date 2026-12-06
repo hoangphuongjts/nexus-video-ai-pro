@@ -191,6 +191,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const [batchPromptMode, setBatchPromptMode] = useState<'line' | 'block'>('line');
   const [batchPromptPlatform, setBatchPromptPlatform] = useState<'muse' | 'flow'>('muse');
   const [batchPromptText, setBatchPromptText] = useState('');
+  const [confirmedSceneScope, setConfirmedSceneScope] = useState('');
   const [batchImageMode, setBatchImageMode] = useState<'shared' | 'pair'>('shared');
   const [batchImages, setBatchImages] = useState<{ name: string; url: string }[]>([]);
   const [batchInputBusy, setBatchInputBusy] = useState(false);
@@ -820,14 +821,25 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     };
   };
 
-  const handleDraftBatch = async (startVideo = false, batchProducts = validProducts) => {
+  const confirmSceneReplacement = (scenes: SceneItem[], confirmed = false) => {
+    if (!scenes.length) return true;
+    const scope = JSON.stringify([activeProject.id, scenes.map(({ id }) => id)]);
+    if (!confirmed || scope !== confirmedSceneScope) {
+      setConfirmedSceneScope(scope);
+      return false;
+    }
+    setConfirmedSceneScope('');
+    return true;
+  };
+
+  const handleDraftBatch = async (startVideo = false, batchProducts = validProducts, confirmed = false) => {
     if (!requestedSceneCount || draftController.current || !batchProducts.length || quickDraft || autoRun?.status === 'running') return;
     const variantCount = Math.min(3, Math.max(1, variantsPerProd || 1));
     const targetProductIds = new Set(batchProducts.map(({ id }) => id));
     const targetedScene = (scene: SceneItem) => scene.quickProductId &&
       targetProductIds.has(scene.quickProductId) && (scene.quickVariantIndex || 1) <= variantCount;
     const existingScenes = startVideo ? activeProject.scenes.filter(targetedScene) : [];
-    if (existingScenes.length && !window.confirm('Tạo lại video sẽ thay các cảnh hiện có của những phiên bản được chọn. Tiếp tục?')) return;
+    if (!confirmSceneReplacement(existingScenes, confirmed)) return;
     const projectId = activeProject.id;
     const controller = new AbortController();
     draftController.current = controller;
@@ -923,7 +935,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     }
   };
 
-  const handleApplyQuickDraft = () => {
+  const handleApplyQuickDraft = (confirmed = false) => {
     if (!quickDraft || autoRun?.status === 'running') return;
     const draftProductIds = new Set(quickDraft.scenes.map((scene) => scene.quickProductId));
     if (!requestedSceneCount || (quickDraft.sceneCount !== undefined && quickDraft.sceneCount !== requestedSceneCount) ||
@@ -933,8 +945,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       return;
     }
     const affected = new Set(quickDraft.scenes.map((scene) => JSON.stringify([scene.quickProductId, scene.quickVariantIndex || 1])));
-    const replaces = activeProject.scenes.some((scene) => affected.has(JSON.stringify([scene.quickProductId, scene.quickVariantIndex || 1])));
-    if (replaces && !window.confirm('Thay toàn bộ cảnh hiện có của các phiên bản trong lô này?')) return;
+    const existingScenes = activeProject.scenes.filter((scene) => affected.has(JSON.stringify([scene.quickProductId, scene.quickVariantIndex || 1])));
+    if (!confirmSceneReplacement(existingScenes, confirmed)) return;
+    const replaces = existingScenes.length > 0;
     const id = crypto.randomUUID();
     updateProjectById(activeProject.id, (project) => {
       if (project.quickScriptDraft !== quickDraft || project.studioAutoRun?.status === 'running') return project;
@@ -1300,6 +1313,28 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const draftVideoCount = new Set(draftVideos.map(({ quickProductId, quickVariantIndex }) =>
     JSON.stringify([quickProductId, quickVariantIndex]))).size;
   const videoProducts = selectedVideoProducts.length ? selectedVideoProducts : validProducts;
+  const selectedRunScenes = activeProject.scenes.filter((scene) => videoProducts.some(({ id }) => id === scene.quickProductId)
+    && (scene.quickVariantIndex || 1) <= Math.min(3, Math.max(1, variantsPerProd || 1)));
+  const canReuseVideoScenes = !quickDraft && selectedRunScenes.length > 0
+    && selectedRunScenes.every((scene) => !hasSceneVideo(scene) && !scene.imageUrl && !scene.imageMediaId && !scene.pendingImage)
+    && videoProducts.every(({ id }) => selectedRunScenes.some((scene) => scene.quickProductId === id));
+  const runExistingVideoScenes = () => {
+    if (!canReuseVideoScenes || !canStartVideo) return;
+    const ids = new Set(selectedRunScenes.map(({ id }) => id));
+    const characterIds = scriptCfg.cameraMode === 'POV' ? [] : cast.map(({ id }) => id);
+    const runId = crypto.randomUUID();
+    setConfirmedSceneScope('');
+    updateProjectById(activeProject.id, (project) => ({
+      ...project,
+      scenes: project.scenes.map((scene) => ids.has(scene.id) ? { ...scene, characterIds } : scene),
+      studioAutoRun: {
+        ...startStudioAutoRun(runId, project.quickJobs),
+        sceneIds: [...ids],
+        autoApproveImages: true,
+        exportSnapshot: { scriptCfg: project.scriptCfg, mergeCfg: project.mergeCfg, quickMergeContent: project.quickMergeContent }
+      }
+    }));
+  };
   const videoCount = quickDraft ? draftVideoCount : videoProducts.length * variantsPerProd;
   const savedRunVideos = completedVideos.filter((video) =>
     autoRun && video.projectId === activeProject.id && video.studioRunId === autoRun.id);
@@ -1319,9 +1354,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     <>
       {onOpenStudio && (
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-          <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-            Tạo video theo lô sản phẩm
-          </span>
+          <strong>Làm nhanh</strong>
           <div className="row" style={{ gap: 6 }}>
             {canQuickMerge && (
               <button className="btn btn-ruby" onClick={handleOpenQuickMerge}>
@@ -1335,14 +1368,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(250px, 300px) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
       {/* Cột trái Làm nhanh */}
       <div className="card" style={{ marginBottom: 0 }}>
-        <div style={{ textAlign: 'center', fontWeight: 800, color: '#f472b6', fontSize: 16, marginBottom: 4 }}>LÀM NHANH</div>
-        <div style={{ textAlign: 'center', fontSize: 11.5, color: 'var(--muted)', marginBottom: 14 }}>
-          Cài đặt chung cho lô video
-        </div>
-
-        <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>TRANG SÀN</div>
+        <details style={{ marginBottom: 12 }}>
+        <summary>Trang sàn</summary>
         <ShopLoginButtons disabled={reading || retrying} />
-        <div className="row" style={{ marginBottom: 14 }}>
+        <div className="row">
           <button
             className="btn"
             style={{ flex: 1, fontSize: 11.5 }}
@@ -1354,27 +1383,37 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           </button>
           {shopError && <div role="alert" style={{ width: '100%', fontSize: 11.5 }}>{shopError}</div>}
         </div>
+        </details>
 
-        <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>CƠ BẢN • NHÂN VẬT</div>
+        <label className="label">KIỂU QUAY</label>
         <div className="seg-group" style={{ marginBottom: 8 }}>
           <button className={`seg-btn ${scriptCfg.cameraMode === 'Lộ mặt' ? 'active' : ''}`} onClick={() => setScriptCfg((s) => ({ ...s, cameraMode: 'Lộ mặt' }))}>Có người review</button>
           <button className={`seg-btn ${scriptCfg.cameraMode === 'POV' ? 'active' : ''}`} onClick={() => setScriptCfg((s) => ({ ...s, cameraMode: 'POV' }))}>POV (chỉ tay)</button>
         </div>
 
-        <div style={{ marginBottom: 10 }}>
-          <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>NHÂN VẬT (CHỌN NHIỀU, KHÔNG GIỚI HẠN)</div>
-          {characters.length === 0 ? (
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>Chưa có nhân vật — bấm Thư viện để thêm. Không chọn ai = AI tự chọn / POV.</div>
-          ) : (
-            characters.map((c) => (
-              <label key={c.id} className="row" style={{ gap: 6, fontSize: 12.5, marginBottom: 4, cursor: 'pointer' }}>
-                <input type="checkbox" checked={castCharacterIds.includes(c.id)} onChange={(e) => (e.target.checked ? addCharacterToCast(c.id) : removeCharacterFromCast(c.id))} />
-                <span>{c.name}</span>
-              </label>
-            ))
-          )}
-          <button className="btn" onClick={() => setShowCharModal(true)}>Thư viện</button>
-        </div>
+        {scriptCfg.cameraMode !== 'POV' && (
+          <div style={{ marginBottom: 12 }}>
+            <label className="label" htmlFor="quick-cast-picker">NHÂN VẬT</label>
+            <div className="row" style={{ gap: 6 }}>
+              <select id="quick-cast-picker" className="select" style={{ flex: 1 }} value=""
+                onChange={(event) => { if (event.target.value) addCharacterToCast(event.target.value); }}>
+                <option value="">{castCharacterIds.length ? '+ Thêm nhân vật' : 'AI tự chọn'}</option>
+                {characters.filter(({ id }) => !castCharacterIds.includes(id)).map(({ id, name }) => (
+                  <option key={id} value={id}>{name}</option>
+                ))}
+              </select>
+              <button className="btn" type="button" onClick={() => setShowCharModal(true)}>Thư viện</button>
+            </div>
+            <div className="row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+              {cast.map(({ id, name, faceImages }) => (
+                <button key={id} className="btn" type="button" onClick={() => removeCharacterFromCast(id)}
+                  aria-label={`Gỡ ${name} khỏi dàn`} title={`${faceImages?.length || 0} ảnh tham chiếu`}>
+                  {name} · {faceImages?.length || 0} ảnh <span aria-hidden="true">×</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div style={{ marginBottom: 10 }}>
           <div style={{ fontSize: 11.5, fontWeight: 700, color: '#facc15', marginBottom: 6 }}>BỐI CẢNH</div>
@@ -1389,14 +1428,10 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           </div>
           {bgMode === 'reference' && bgImage ? (
             <img src={bgImage} alt="Bối cảnh tham chiếu" style={{ width: '100%', maxHeight: 110, objectFit: 'cover', borderRadius: 8, marginBottom: 6 }} />
-          ) : (
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
-              Chọn "AI tự chọn" để dựng môi trường theo nội dung, hoặc tải ảnh bối cảnh để giữ không gian cố định.
-            </div>
-          )}
-          <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, background: 'var(--bg)' }}>
+          ) : null}
+          <details>
+            <summary>Thư viện bối cảnh ({backgrounds.length})</summary>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: '#facc15' }}>DANH SÁCH BỐI CẢNH ({backgrounds.length})</span>
               <label className="btn" style={{ fontSize: 11, padding: '3px 8px', cursor: 'pointer' }}>
                 + Tải ảnh
                 <input
@@ -1457,10 +1492,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                 <option key={b.id} value={b.id}>{b.name}</option>
               ))}
             </select>
-            <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-              Chọn bối cảnh cho từng video ở mỗi sản phẩm bên phải. Không chọn thì dùng bối cảnh chung ở trên.
-            </div>
-          </div>
+          </details>
         </div>
 
         <label className="label">MẪU KỊCH BẢN</label>
@@ -2022,6 +2054,23 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               : videoCount ? `Tạo ${videoCount} video · ${quickDraft ? draftProductCount : videoProducts.length} sản phẩm`
               : 'Tạo video'}
           </button>
+          {confirmedSceneScope && (
+            <div className="card" role="group" aria-label="Xác nhận thay cảnh">
+              <p>Các phiên bản đã chọn đã có cảnh. Anh có thể giữ cảnh hoặc tạo lại kịch bản.</p>
+              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setConfirmedSceneScope('')}>Hủy</button>
+                {canReuseVideoScenes && (
+                  <button type="button" className="btn btn-primary" disabled={!canStartVideo} onClick={runExistingVideoScenes}>
+                    Dùng lại {selectedRunScenes.length} cảnh với dàn nhân vật hiện tại
+                  </button>
+                )}
+                <button type="button" className="btn btn-warning" disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
+                  onClick={() => quickDraft ? handleApplyQuickDraft(true) : void handleDraftBatch(true, videoProducts, true)}>
+                  Thay cảnh và tạo video
+                </button>
+              </div>
+            </div>
+          )}
           <p className="muted">
             {!videoCount ? 'Thêm sản phẩm có tên và chọn ảnh để bắt đầu.'
               : quickDraft ? 'Dùng bản nháp đang xem để dựng video.'

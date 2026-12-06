@@ -249,9 +249,23 @@ export default function CharacterLibraryModal({ open, onClose, onUseCharacter }:
         r.onerror = () => resolve('');
         r.readAsDataURL(f);
       });
-    const newUrls = (await Promise.all(Array.from(files).slice(0, 5).map(readFile))).filter(Boolean);
+    const available = Math.max(0, 5 - (base.faceImages?.length || 0));
+    const selected = Array.from(files).slice(0, available);
+    const newUrls = (await Promise.all(selected.map(async (file) => {
+      try {
+        const data = await readFile(file);
+        if (!data) return '';
+        const saved = await muse?.media?.save?.(id, 'image', `${crypto.randomUUID()}-${file.name}`, data);
+        return saved?.ok ? saved.mediaUrl || '' : '';
+      } catch {
+        return '';
+      }
+    }))).filter(Boolean);
+    if (newUrls.length < selected.length) addLog('Không lưu được một số ảnh tham chiếu nhân vật.', 'warning');
     if (newUrls.length) {
-      setEditDraft({ ...base, faceImages: [...(base.faceImages || []), ...newUrls].slice(0, 5) });
+      setEditDraft((draft) => draft?.id === id
+        ? { ...draft, faceImages: [...(draft.faceImages || []), ...newUrls].slice(0, 5) }
+        : draft);
     }
   };
   const handleAdd = () => {
