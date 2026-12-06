@@ -122,6 +122,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     product,
     setProduct,
     characters,
+    backgrounds,
     castCharacterIds,
     setCastCharacterIds,
     addCharacterToCast,
@@ -254,6 +255,8 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const samplePlayer = useRef<HTMLVideoElement>(null);
   const cloneNewProduct = activeProject.cloneDraftProduct || '';
   const cloneNotes = activeProject.cloneNotes || '';
+  const [cloneReplaceRevision, setCloneReplaceRevision] = useState('');
+  const cloneSceneRevision = JSON.stringify([activeProject.id, scenes.map(({ id }) => id)]);
   const [sampleJobs, setSampleJobs] = useState<Record<string, 'loading' | 'inspecting' | 'transcribing' | undefined>>({});
   const [samplePreview, setSamplePreview] = useState<{ mediaId: string; url: string }>();
   const [sampleErrors, setSampleErrors] = useState<Record<string, string | undefined>>({});
@@ -842,12 +845,17 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
     }
   };
 
-  const handleClonePushDraft = () => {
+  const handleClonePushDraft = (confirmed = false) => {
     const parts = cloneNotes.split(/[•\n]/).map((line) => line.trim()).filter(Boolean).slice(0, 20);
     const useSampleDialogue = scriptCfg.hasDialogue && activeProject.cloneUseTranscript && Boolean(sampleTranscript?.segments.length);
     const bounds = getCloneSampleBounds(sampleInspection, useSampleDialogue ? sampleTranscript?.scannedSec : undefined);
     const count = parts.length || bounds.length - 1;
-    if (count <= 0 || (scenes.length && !window.confirm('Thay toàn bộ cảnh hiện tại bằng bản nháp mới?'))) return;
+    if (count <= 0) return;
+    if (scenes.length && (!confirmed || cloneReplaceRevision !== cloneSceneRevision)) {
+      setCloneReplaceRevision(cloneSceneRevision);
+      return;
+    }
+    setCloneReplaceRevision('');
     const prod = cloneNewProduct.trim() || product.title.trim() || 'Sản phẩm mới';
     const list: SceneItem[] = Array.from({ length: count }, (_, i) => ({
       id: crypto.randomUUID(),
@@ -1245,7 +1253,7 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
 
   const enqueueScenes = async (selected: SceneItem[], kind: 'image' | 'video') => {
     try {
-      const { count } = await queueMuseScenes(api, activeProject, characters, selected, kind, updateProjectById);
+      const { count } = await queueMuseScenes(api, activeProject, characters, selected, kind, updateProjectById, undefined, backgrounds);
       addLog(count ? 'Đã xếp hàng ' + count + ' tác vụ Muse.' : 'Các cảnh đã có tác vụ đang xử lý.');
     } catch (error) {
       addLog(error instanceof Error ? error.message : 'Không xếp được hàng đợi Muse.', 'error');
@@ -1544,9 +1552,18 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                   updateProjectById(activeProject.id, (current) => ({ ...current, cloneNotes }));
                 }}
               />
-              <button className="btn btn-yellow" style={{ width: '100%', fontSize: 11.5 }} disabled={Boolean(sampleJob) || (!cloneNotes.trim() && !sampleInspection && !(scriptCfg.hasDialogue && activeProject.cloneUseTranscript && sampleTranscript?.segments.length))} onClick={handleClonePushDraft}>
+              <button className="btn btn-yellow" style={{ width: '100%', fontSize: 11.5 }} disabled={Boolean(sampleJob) || (!cloneNotes.trim() && !sampleInspection && !(scriptCfg.hasDialogue && activeProject.cloneUseTranscript && sampleTranscript?.segments.length))} onClick={() => handleClonePushDraft()}>
                 Đưa bản nháp vào Studio
               </button>
+              {cloneReplaceRevision === cloneSceneRevision && (
+                <div className="card" role="group" aria-label="Xác nhận thay cảnh bằng bản nháp">
+                  <p>Bản nháp sẽ thay {scenes.length} cảnh đang có trong Studio.</p>
+                  <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                    <button type="button" className="btn" onClick={() => setCloneReplaceRevision('')}>Giữ cảnh hiện có</button>
+                    <button type="button" className="btn btn-warning" disabled={Boolean(sampleJob)} onClick={() => handleClonePushDraft(true)}>Thay bằng bản nháp</button>
+                  </div>
+                </div>
+              )}
 
               <button className="btn" style={{ marginTop: 6 }} disabled={!cloneNewProduct.trim()} onClick={() => {
                 const title = cloneNewProduct.trim();
@@ -2613,12 +2630,10 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                         }
                         const saved = await api?.media?.save?.(activeProject.id, 'image', `lastframe-c${scene.index}-${Date.now()}.jpg`, res.dataUrl);
                         const nextScene = scenes[scenes.findIndex((s) => s.id === scene.id) + 1] || scene;
-                        updateScene(nextScene.id, {
+                        changeSceneMedia(activeProject.id, nextScene.id, (current) => stageSceneImage(current, {
                           imageUrl: saved?.ok ? (saved.mediaUrl || res.dataUrl) : res.dataUrl,
-                          imageMediaId: saved?.ok ? saved.mediaId : undefined,
-                          imageApproved: true,
-                          status: hasSceneVideo(nextScene) ? 'video_done' : 'image_done'
-                        });
+                          mediaId: saved?.ok ? saved.mediaId : undefined
+                        }));
                         setSelectedSceneId(nextScene.id);
                         addLog(nextScene.id === scene.id
                           ? `Đã lấy khung hình cuối Cảnh ${scene.index} làm ảnh tham chiếu.`

@@ -1,5 +1,15 @@
 # Khảo sát trực tiếp nút bấm và quy trình dựng video
 
+## Kiểm thử cuối trên Nexus
+
+| Luồng | Thao tác trực tiếp | Kết quả |
+| --- | --- | --- |
+| Làm nhanh | Dự án 2, chọn một sản phẩm, mở xác nhận dựng với 6 cảnh rồi đổi sang 7 cảnh. | Nút dùng lại hiện khi đủ 6 cảnh và ẩn khi chỉ còn phương án tạo lại. Đã trả cấu hình về 6 cảnh. Kiểm thử mô phỏng xác nhận hàng đợi dùng bối cảnh riêng của sản phẩm nếu có. |
+| Chi tiết | Tạo cảnh thử, nạp clip tổng hợp có âm thanh, ghép và xuất MP4, sau đó lấy khung cuối. | MP4 giải mã được, 1080×1920, H.264, AAC 48 kHz, 2 giây. Khung cuối vào trạng thái **Chờ duyệt**. |
+| Sao chép ý tưởng | Thêm bối cảnh chữ, nhập hai dòng ghi chú, đưa bản nháp vào Studio, bấm đưa bản nháp lần nữa rồi giữ cảnh hiện có. | Bối cảnh tăng lên 1/10. Hai cảnh được tạo. Xác nhận thay cảnh hiện ngay trong Studio và có thể hủy. |
+
+Lượt này chưa nghiệm thu tạo ảnh và video bằng tài khoản Muse thật. Các vấn đề còn mở gồm ô soạn nền, tác vụ đã gửi nhưng không trả kết quả và số lượng khi tạo lại cặp sản phẩm–bối cảnh của Sao chép ý tưởng. Những kết quả phát hiện qua mã và mô phỏng được ghi riêng với các ca đã bấm trên ứng dụng.
+
 ## Đối chiếu bố cục sau cập nhật
 
 | Phạm vi | Đã đưa vào Nexus | Kiểm tra trên Nexus |

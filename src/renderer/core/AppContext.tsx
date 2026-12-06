@@ -692,14 +692,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       studioAutoSubmissions.current.add(project.id);
       updateRun({ studioView: 'scenes', studioStep: step.kind === 'image' ? 'step2' : 'step3' });
-      void queueMuseScenes(api, project, characters, step.scenes, step.kind, updateProjectById)
+      void queueMuseScenes(api, project, characters, step.scenes, step.kind, updateProjectById, undefined, backgrounds)
         .catch((error) => pause(error instanceof Error ? error.message : 'Không xếp được hàng đợi Muse.'))
         .finally(() => {
           studioAutoSubmissions.current.delete(project.id);
           setStudioAutoSubmissionVersion((version) => version + 1);
         });
     }
-  }, [projects, characters, updateProjectById, addLog, studioAutoSubmissionVersion]);
+  }, [projects, characters, backgrounds, updateProjectById, addLog, studioAutoSubmissionVersion]);
 
   // --- Phòng Marketing chung (1 phòng, 10 agent, mọi dự án) ---
   const [marketingRoom, setMarketingRoomState] = useState<MarketingRoomState>(() => createEmptyRoom());

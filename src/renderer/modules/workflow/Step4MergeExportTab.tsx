@@ -157,7 +157,7 @@ function mergePreviewSignature(config: MergeConfig, clips: ReturnType<typeof get
     config.subEnabled ? [config.subStyle, config.subColor, config.subSize ?? 'medium', config.subPosition ?? 'bottom'] : null,
     config.logoMediaId || config.logoWorkName, config.logoPos,
     config.bgmMediaId || config.bgmFileName, config.bgmVolume, config.originalAudioVolume ?? 1,
-    config.manualVoiceMediaId || config.manualVoiceFile, config.endCardText
+    config.manualVoiceMediaId || config.manualVoiceFile, config.endCardText, config.lut?.mediaId
   ]);
 }
 const busyMergeProjects = new Set<string>();

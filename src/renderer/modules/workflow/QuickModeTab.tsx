@@ -1021,14 +1021,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     const scenes = kind === 'image' ? imageTargets : videoTargets;
     if (!scenes.length || autoRun?.status === 'running') return;
     try {
-      const { count } = await queueMuseScenes(api, activeProject, characters, scenes, kind, updateProjectById);
+      const { count } = await queueMuseScenes(api, activeProject, characters, scenes, kind, updateProjectById, undefined, backgrounds);
       updateProjectById(activeProject.id, (project) => ({
         ...project, studioView: 'scenes', studioStep: kind === 'image' ? 'step2' : 'step3'
       }));
       addLog(count ? 'Đã xếp hàng ' + count + ' tác vụ Muse.' : 'Các cảnh đang có tác vụ xử lý.');
       if (latestQuickProjectId.current === activeProject.id) onOpenStudio?.();
     } catch (error) {
-      setDraftError({ projectId: activeProject.id, message: error instanceof Error ? error.message : 'Không xếp được tác vụ Muse.' });
+      setDraftError({ projectId: activeProject.id, forVideo: true, message: error instanceof Error ? error.message : 'Không xếp được tác vụ Muse.' });
     }
   };
 
@@ -1158,7 +1158,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
             ...activeProject,
             quickJobs: activeProject.quickJobs.filter((item) => item.id !== job.id)
           };
-          const { count } = await queueMuseScenes(api, projectForRetry, characters, [scene], job.kind, updateProjectById);
+          const { count } = await queueMuseScenes(api, projectForRetry, characters, [scene], job.kind, updateProjectById, undefined, backgrounds);
           if (count) {
             updateProjectById(activeProject.id, (project) => ({
               ...project,
@@ -1313,11 +1313,16 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
   const draftVideoCount = new Set(draftVideos.map(({ quickProductId, quickVariantIndex }) =>
     JSON.stringify([quickProductId, quickVariantIndex]))).size;
   const videoProducts = selectedVideoProducts.length ? selectedVideoProducts : validProducts;
+  const runVariantCount = Math.min(3, Math.max(1, variantsPerProd || 1));
   const selectedRunScenes = activeProject.scenes.filter((scene) => videoProducts.some(({ id }) => id === scene.quickProductId)
-    && (scene.quickVariantIndex || 1) <= Math.min(3, Math.max(1, variantsPerProd || 1)));
+    && (scene.quickVariantIndex || 1) <= runVariantCount);
   const canReuseVideoScenes = !quickDraft && selectedRunScenes.length > 0
     && selectedRunScenes.every((scene) => !hasSceneVideo(scene) && !scene.imageUrl && !scene.imageMediaId && !scene.pendingImage)
-    && videoProducts.every(({ id }) => selectedRunScenes.some((scene) => scene.quickProductId === id));
+    && !activeProject.quickJobs.some((job) => (job.status === 'queued' || job.status === 'running')
+      && selectedRunScenes.some(({ id }) => id === job.sceneId))
+    && videoProducts.every(({ id }) => Array.from({ length: runVariantCount }, (_, index) => index + 1).every((variant) =>
+      selectedRunScenes.filter((scene) => scene.quickProductId === id && (scene.quickVariantIndex || 1) === variant).length === requestedSceneCount
+    ));
   const runExistingVideoScenes = () => {
     if (!canReuseVideoScenes || !canStartVideo) return;
     const ids = new Set(selectedRunScenes.map(({ id }) => id));

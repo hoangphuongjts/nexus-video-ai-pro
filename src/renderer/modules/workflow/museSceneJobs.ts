@@ -1,4 +1,4 @@
-import type { CharacterRef, ProjectData, QuickJob, SceneItem } from '../../core/AppContext';
+import type { BackgroundRef, CharacterRef, ProjectData, QuickJob, SceneItem } from '../../core/AppContext';
 import { markUnacknowledgedQuickJobs, resolveCastIds } from '../../../shared/projectState';
 
 type UpdateProject = (id: string, update: (project: ProjectData) => ProjectData) => void;
@@ -14,7 +14,8 @@ export async function queueMuseScenes(
   scenes: SceneItem[],
   kind: Kind,
   update: UpdateProject,
-  commonStyle = project.commonStylePrompt || ''
+  commonStyle = project.commonStylePrompt || '',
+  backgrounds: BackgroundRef[] = []
 ): Promise<{ count: number; jobIds: string[] }> {
   const keyFor = (id: string) => JSON.stringify([project.id, id, kind]);
   const payloads = scenes.filter((scene) => !submitting.has(keyFor(scene.id)) && !project.quickJobs.some((job) =>
@@ -38,6 +39,13 @@ export async function queueMuseScenes(
     const quickProduct = scene.quickProductId
       ? project.quickProducts?.find((item) => item.id === scene.quickProductId)
       : project.quickProducts?.find((item) => item.title.trim() === scene.quickProductTitle);
+    const productBackground = backgrounds.find(({ id }) => id === quickProduct?.backgroundId);
+    const backgroundRef = productBackground
+      ? { image: productBackground.imageUrl, mediaId: productBackground.mediaId }
+      : project.bgMode === 'reference' ? { image: project.bgImage, mediaId: project.bgMediaId } : undefined;
+    const backgroundDescription = productBackground
+      ? productBackground.description || productBackground.name
+      : project.bgMode === 'reference' ? project.bgDescription || project.bgName : '';
     const scriptedClip = Boolean(quickProduct || project.cloneProduction);
     const lockedProductImages = !scene.hasProduct ? []
       : quickProduct ? quickProduct.selectedImages
@@ -69,7 +77,7 @@ export async function queueMuseScenes(
             ? `Lời thoại (${project.scriptCfg.language}): ${scene.dialogueLines?.length ? scene.dialogueLines.map(({ text }) => text).join(' ') : scene.dialogue}`
             : `Dùng lời thoại ngắn bằng ${project.scriptCfg.language} từ tư liệu của cảnh, không tự thêm công dụng hoặc ưu đãi.`
           : '',
-        project.bgMode === 'reference' ? project.bgDescription || project.bgName : '',
+        backgroundDescription,
         // Clip dùng đúng ảnh cảnh đã duyệt: nhắc Muse dùng ảnh đính kèm làm ảnh đầu cảnh.
         // (Ảnh tham chiếu không tự đính kèm — người dùng vẫn đính kèm tay trong cửa sổ Muse.)
         kind === 'video' && scene.imageApproved ? 'Dùng ảnh tham chiếu đã đính kèm làm ảnh đầu cảnh này, giữ đúng nhân vật và bối cảnh trong ảnh.' : ''
@@ -78,7 +86,7 @@ export async function queueMuseScenes(
       referenceImageMediaId: kind === 'video' && scene.imageApproved ? scene.imageMediaId : undefined,
       lockedCharacters: cast,
       lockedProductImages,
-      backgroundRef: project.bgMode === 'reference' ? { image: project.bgImage, mediaId: project.bgMediaId } : undefined
+      backgroundRef
     };
   });
   if (!payloads.length) return { count: 0, jobIds: [] };

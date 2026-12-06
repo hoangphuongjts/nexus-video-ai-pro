@@ -2391,13 +2391,19 @@ test('17. Dàn nhân vật không giới hạn: resolveCastIds (legacy 2 slot ->
     ];
     project = {
       ...project, product: { title: 'Sản phẩm A', lockedImages: ['project-a-image'] },
-      quickProducts: [{ title: 'Sản phẩm B', selectedImages: ['product-b-image'] }]
+      bgMode: 'reference', bgImage: 'common.png', bgDescription: 'Bối cảnh chung',
+      quickProducts: [{ title: 'Sản phẩm B', selectedImages: ['product-b-image'], backgroundId: 'desk' }]
     };
     const partialApi = { museEnqueueBatch: async (payloads) => {
       assert.deepEqual(payloads.map((payload) => payload.lockedProductImages), [['project-a-image'], ['product-b-image'], []]);
+      assert.deepEqual(payloads.map((payload) => payload.backgroundRef?.image), ['common.png', 'desk.png', 'common.png']);
+      assert.match(payloads[1].prompt, /Bàn riêng cho sản phẩm/);
+      assert.doesNotMatch(payloads[1].prompt, /Bối cảnh chung/);
       return { ok: true, queuedCount: 2, acknowledgedJobIds: [payloads[0].jobId, payloads[1].jobId] };
     } };
-    await assert.rejects(queueMuseScenes(partialApi, project, characters, batch, 'image', update), /2\/3/);
+    await assert.rejects(queueMuseScenes(partialApi, project, characters, batch, 'image', update, undefined, [
+      { id: 'desk', name: 'Bàn riêng', description: 'Bàn riêng cho sản phẩm', imageUrl: 'desk.png' }
+    ]), /2\/3/);
     assert.deepEqual(project.quickJobs.slice(-3).map((job) => job.status), ['queued', 'queued', 'failed']);
     const restored = require(psOut).restoreProjectsState([
       { ...project, mode: 'quick', quickDraft: { productLines: 'Sản phẩm A\nSản phẩm B', variants: 2 }, scenes: batch },
