@@ -2,7 +2,7 @@ import fs from 'fs';
 import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { app, BrowserWindow, dialog, ipcMain, net, protocol } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol } from 'electron';
 import { Container } from './core/Container';
 import { EventBus } from './core/EventBus';
 import { ModuleRegistry } from './core/ModuleRegistry';
@@ -67,6 +67,12 @@ function createMainWindow() {
     minHeight: 720,
     title: 'Nexus Video AI Pro — Studio Sản xuất & Xuất bản Video AI',
     autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#090d16',
+      symbolColor: '#cbd5e1',
+      height: 38
+    },
     // On Windows, the installed app uses the executable's icon.
     icon: process.platform === 'linux' ? path.join(app.getAppPath(), 'resources', 'icon.png') : undefined,
     backgroundColor: '#05070e',
@@ -76,6 +82,7 @@ function createMainWindow() {
       nodeIntegration: false
     }
   });
+  Menu.setApplicationMenu(null);
   mainWindow.setMenuBarVisibility(false);
 
   const devUrl = process.env.VITE_DEV_SERVER_URL || (!app.isPackaged ? 'http://localhost:5173' : null);
