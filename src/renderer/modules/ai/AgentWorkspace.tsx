@@ -116,6 +116,11 @@ function readStoredFlag(key: string, fallback: boolean) {
   } catch { return fallback; }
 }
 
+function requestedVideoDiagnosis(text: string): string | undefined {
+  if (!/\bkiểm tra\b/iu.test(text) || !/lỗi.*(?:dựng|tạo).*video/iu.test(text)) return undefined;
+  return /dự án\s+(\d+)\b/iu.exec(text)?.[1];
+}
+
 export default function AgentWorkspace() {
   const {
     activeProject: project, projects, characters, navigateToStep, setActiveProjectId,
@@ -578,7 +583,26 @@ export default function AgentWorkspace() {
     opts?: { signal?: AbortSignal; fromVoice?: boolean }
   ): Promise<string> {
     const brief = text.trim();
-    if (!brief || busy) return '';
+    if (!brief) return '';
+    const diagnosis = mode === 'reply' ? requestedVideoDiagnosis(brief) : undefined;
+    if (diagnosis) {
+      const target = projects.find(({ name }) => name.trim().toLowerCase() === `dự án ${diagnosis}`);
+      const failure = target?.quickJobs.find(({ status }) => status === 'failed' || status === 'interrupted');
+      const reason = target?.studioAutoRun?.reason || failure?.error;
+      const reply = target
+        ? `${target.name} có ${target.scenes.filter(hasSceneVideo).length}/${target.scenes.length} cảnh đã có clip.${
+          reason ? ` Vấn đề gần nhất: ${reason}` : ' Nexus chưa ghi nhận lỗi dựng video trong dự án này.'}`
+        : `Em không tìm thấy Dự án ${diagnosis} trong danh sách dự án đang mở.`;
+      if (!opts?.fromVoice) setInput('');
+      if (!busy) setNotice('');
+      updateProjectById(project.id, (current) => ({
+        ...current,
+        agentMessages: [...(current.agentMessages || []), { role: 'user' as const, text: brief },
+          { role: 'assistant' as const, text: reply }].slice(-100)
+      }));
+      return reply;
+    }
+    if (busy) return '';
     setBusy(true);
     setNotice(mode === 'reply' ? 'Đang chuyển yêu cầu cho Trưởng phòng…' : '');
     if (!opts?.fromVoice) setInput('');
@@ -1149,7 +1173,7 @@ export default function AgentWorkspace() {
               }
             }} />
           <div className="row">
-            <button className="btn" disabled={busy || !input.trim() || voice.active} onClick={() => sendManager(input, 'reply')}>Gửi</button>
+            <button className="btn" disabled={(busy && !requestedVideoDiagnosis(input)) || !input.trim() || voice.active} onClick={() => sendManager(input, 'reply')}>Gửi</button>
             <button className="btn btn-ruby" disabled={busy || !input.trim() || voice.active} onClick={() => { void sendManager(input, 'plan'); }}>Giao chiến dịch</button>
             {voice.active
               ? <><button className="btn" onClick={voice.toggleMute}>{voice.muted ? 'Bật mic' : 'Tắt mic'}</button><button className="btn btn-danger" onClick={voice.stop}>Kết thúc gọi</button></>
