@@ -139,7 +139,7 @@ function MainWorkspaceNav({
                   marginTop: 2,
                   minWidth: 180,
                   padding: 4,
-                  zIndex: 60,
+                  zIndex: 200,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 2,
