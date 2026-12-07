@@ -114,9 +114,10 @@ body {
 @media (max-width: 800px) {
   .quick-production-layout { grid-template-columns: minmax(0, 1fr); }
 }
-.production-nav { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 146px 5px 12px; min-height: 38px; border-bottom: 1px solid var(--border); background: #090d16; -webkit-app-region: drag; }
-.production-nav button { -webkit-app-region: no-drag; }
-.production-nav-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
+.production-nav { display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: 4px; padding: 3px 142px 3px 10px; min-height: 36px; height: 36px; border-bottom: 1px solid var(--border); background: #090d16; -webkit-app-region: drag; overflow-x: auto; }
+.production-nav button { -webkit-app-region: no-drag; white-space: nowrap; }
+.production-nav .btn { padding: 3px 9px; font-size: 11.5px; line-height: 1.25; border-radius: 6px; }
+.production-nav-tools { display: flex; flex-wrap: nowrap; gap: 4px; margin-inline-start: auto; }
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
 .page-title { font-size: 22px; font-weight: 700; margin: 0; }
 .page-sub { font-size: 13px; color: var(--muted); margin-top: 4px; }

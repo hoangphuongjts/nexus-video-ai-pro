@@ -119,7 +119,7 @@ function MainWorkspaceNav({
               className="btn"
               style={{
                 padding: '3px 7px',
-                fontSize: 12,
+                fontSize: 11.5,
                 background: openMenu === name ? 'rgba(255,255,255,0.1)' : 'transparent',
                 borderColor: 'transparent',
                 color: '#cbd5e1'

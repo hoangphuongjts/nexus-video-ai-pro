@@ -71,7 +71,7 @@ function createMainWindow() {
     titleBarOverlay: {
       color: '#090d16',
       symbolColor: '#cbd5e1',
-      height: 38
+      height: 36
     },
     // On Windows, the installed app uses the executable's icon.
     icon: process.platform === 'linux' ? path.join(app.getAppPath(), 'resources', 'icon.png') : undefined,
