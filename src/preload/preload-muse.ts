@@ -360,18 +360,30 @@ async function handleMuseCommand(req: any) {
   currentCommand = runId;
   const report = (type: string, details: Record<string, unknown> = {}) =>
     ipcRenderer.send('muse:webviewEvent', { type, jobId, runId, ...details });
-  const input = await waitForComposer();
+  const input = await waitForComposer(18000);
   if (currentCommand !== runId) return;
   if (!input || !isComposerUsable(input)) {
-    const loginPage = /(^|\/)(login|sign-?in|auth)(\/|$)/i.test(location.pathname || '') ||
+    const hatchLogin = document.documentElement?.getAttribute('data-hatch-initial-trace-policy') === 'hatch.login';
+    const hasLoginBtn = Array.from(document.querySelectorAll('button, a[role="button"]')).some((el) =>
+      /\b(?:log in|sign in|continue with (?:meta|facebook|google)|đăng nhập)\b/i.test((el.textContent || '').trim()) &&
+      el.getClientRects().length > 0
+    );
+    const loginPage = /(^|\/)(login|sign-?in|auth|oidc\/logged-out)(\/|$)/i.test(location.pathname || '') ||
       location.hostname === 'accounts.google.com' ||
+      location.hostname === 'auth.meta.com' ||
+      hatchLogin ||
+      hasLoginBtn ||
+      Boolean(document.querySelector('input[type="password"]')) ||
       Array.from(document.querySelectorAll('h1, h2, [role="heading"]')).some((heading) =>
         /log in or create an account|đăng nhập hoặc tạo tài khoản/i.test(heading.textContent || '') &&
         heading.getClientRects().length > 0
       );
+    const isBlank = (document.body?.innerText || '').trim().length === 0;
     report('manual_required', { needsLogin: loginPage, reason: loginPage
       ? 'Phiên Muse cần đăng nhập lại trước khi thử lại.'
-      : 'Không thấy ô soạn sau khi chờ Muse tải. Mở phiên Muse để kiểm tra trang đang hiển thị.' });
+      : isBlank
+        ? 'Trang Muse tải xong nhưng nội dung trống (nền trắng). Mở phiên Muse và bấm Tải lại / kiểm tra mạng.'
+        : 'Không thấy ô soạn sau khi chờ Muse tải. Mở phiên Muse để kiểm tra trang đang hiển thị.' });
     return;
   }
   if (composerText(input) || countComposerImages(input)) {

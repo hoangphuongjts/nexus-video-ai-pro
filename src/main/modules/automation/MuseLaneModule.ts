@@ -15,6 +15,7 @@ import { museComposerSelector } from '../../../preload/museComposerSend';
 
 const DEFAULT_MUSE_URL = 'https://muse.ai/';
 const DEFAULT_VEO_URL = 'https://labs.google/fx/tools/flow';
+const CHROME_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 // Khóa ConfigStore chỉ định tài khoản Muse RIÊNG cho agent (xem
 // MuseAgentModule): tài khoản này KHÔNG được lane video dùng để tạo
@@ -1845,8 +1846,8 @@ export class MuseLaneModule implements AppModule {
     const page = new URL(url || 'about:blank');
     const museOrigin = new URL(DEFAULT_MUSE_URL).origin;
     const isMuse = page.origin === museOrigin;
-    const loginPath = /(?:^|\/)(?:login|sign-?in|auth)(?:\/|$)/i.test(page.pathname);
-    if (page.origin === 'https://accounts.google.com' || (isMuse && loginPath)) {
+    const loginPath = /(?:^|\/)(?:login|sign-?in|auth|oidc\/logged-out)(?:\/|$)/i.test(page.pathname);
+    if (page.origin === 'https://accounts.google.com' || page.origin === 'https://auth.meta.com' || (isMuse && loginPath)) {
       return { status: 'need_login', error: 'Cần đăng nhập tài khoản Muse.' };
     }
     if (!isMuse || wc.isLoadingMainFrame() || wc.isCrashed()) {
@@ -1860,13 +1861,19 @@ export class MuseLaneModule implements AppModule {
           const visible = (selector) => Array.from(document.querySelectorAll(selector)).some(
             (element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible'
           );
+          const hasComposer = visible(${JSON.stringify(museComposerSelector)});
+          const hatchLogin = document.documentElement?.getAttribute('data-hatch-initial-trace-policy') === 'hatch.login';
+          const loginText = /\\b(?:log in|sign in|continue with (?:meta|facebook|google)|đăng nhập)\\b/i;
+          const hasLoginBtn = !hasComposer && Array.from(document.querySelectorAll('button, a[role="button"]')).some((el) =>
+            loginText.test((el.textContent || '').trim()) && el.getClientRects().length > 0
+          );
           return {
-            login: visible('input[type="password"]') ||
+            login: visible('input[type="password"]') || hatchLogin || hasLoginBtn ||
               Array.from(document.querySelectorAll('h1, h2, [role="heading"]')).some((heading) =>
                 /log in or create an account|đăng nhập hoặc tạo tài khoản/i.test(heading.textContent || '') &&
                 heading.getClientRects().length > 0
               ),
-            composer: visible(${JSON.stringify(museComposerSelector)})
+            composer: hasComposer
           };
         })()`) as Promise<{ login: boolean; composer: boolean }>,
         new Promise<never>((_resolve, reject) => {
@@ -1917,6 +1924,9 @@ export class MuseLaneModule implements AppModule {
   private async openLane(laneId: string, signal: AbortSignal) {
     const partition = this._partition(laneId);
     const ses = session.fromPartition(partition);
+    if (typeof (ses as any).setUserAgent === 'function') {
+      (ses as any).setUserAgent(CHROME_USER_AGENT);
+    }
     await this.proxyModule.applyToSession(ses, this.proxyModule.getProxy(this.accountForWorker(laneId)));
     if (signal.aborted) return { ok: false, laneId, canceled: true };
 
@@ -1948,6 +1958,9 @@ export class MuseLaneModule implements AppModule {
       markUnavailable(`Tiến trình Muse đã đóng (${details?.reason || 'unknown'}).`)
     );
     this.attachWindowDiagnostics(laneId, win);
+    if (typeof (win.webContents as any)?.setUserAgent === 'function') {
+      (win.webContents as any).setUserAgent(CHROME_USER_AGENT);
+    }
     win.on('show', () => this.emitToRenderer('muse:visibility', { laneId, visible: true }));
     win.on('hide', () => {
       this.stopLoginWatch(laneId);
@@ -2069,6 +2082,11 @@ export class MuseLaneModule implements AppModule {
               const msg = `Trang Muse tải xong nhưng nội dung trống (nền trắng) tại ${currentUrl}. Kiểm tra Proxy, mạng hoặc bấm Tải lại.`;
               this.updateAccount(accountId, { lastError: msg });
               this.emitToRenderer('muse:event', { laneId, type: 'blank_screen', error: msg, url: currentUrl });
+            } else if (info && info.textLen > 0) {
+              const acc = this.accounts.find((a) => a.id === accountId);
+              if (acc?.lastError?.includes('nội dung trống (nền trắng)')) {
+                this.updateAccount(accountId, { lastError: '' });
+              }
             }
           })
           .catch(() => {});
@@ -2138,6 +2156,7 @@ export class MuseLaneModule implements AppModule {
     let attached = false;
     let visible = false;
     let destroyed = false;
+    let backgroundViewport = false;
 
     const applyBounds = () => {
       if (destroyed || hostWin.isDestroyed()) return;
@@ -2161,6 +2180,19 @@ export class MuseLaneModule implements AppModule {
       }
       if (next) applyBounds();
       view.setVisible(next);
+      // Windows can report a 0 × 0 viewport for a hidden WebContentsView even
+      // after setBounds. Keep the desktop layout active for the Muse composer.
+      if (!next && !backgroundViewport) {
+        const viewSize = { width: 1180, height: 780 };
+        view.webContents.enableDeviceEmulation({
+          screenPosition: 'desktop', screenSize: viewSize, viewSize,
+          viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 0, scale: 1
+        });
+        backgroundViewport = true;
+      } else if (next && backgroundViewport) {
+        view.webContents.disableDeviceEmulation();
+        backgroundViewport = false;
+      }
     };
 
     setDockVisible(false);
