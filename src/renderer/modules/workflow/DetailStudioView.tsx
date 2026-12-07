@@ -25,7 +25,8 @@ import Step4MergeExportTab from './Step4MergeExportTab';
 import { queueMuseScenes } from './museSceneJobs';
 import { startStudioAutoRun, studioAutoStatus } from './studioAutoCreate';
 import { getCloneSampleBounds } from './cloneSampleRhythm';
-import { canQueueCloneProduct, getCloneVideoCount, queueCloneProducts } from './cloneMuseJobs';
+import { canQueueCloneProduct, queueCloneProducts } from './cloneMuseJobs';
+import { hasCloneProduction } from './cloneProductions';
 import CloneBackgroundPicker from './CloneBackgroundPicker';
 import { SCRIPT_TEMPLATES, scriptTemplateInstruction, scriptTemplateScene } from './scriptTemplates';
 import MuseJobActions from './MuseJobActions';
@@ -262,6 +263,10 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
   const [sampleErrors, setSampleErrors] = useState<Record<string, string | undefined>>({});
   const sampleJob = sampleJobs[activeProject.id];
   const cloneProducts = activeProject.cloneProducts || [];
+  const cloneBackgrounds = activeProject.cloneBackgrounds?.length ? activeProject.cloneBackgrounds : [undefined];
+  const pendingCloneCount = cloneProducts.filter(canQueueCloneProduct).reduce((count, item) =>
+    count + cloneBackgrounds.filter((background) => !hasCloneProduction(projects, activeProject.id, item.id, background?.id)).length, 0);
+  const [cloneProductionError, setCloneProductionError] = useState<{ projectId: string; message: string }>();
   const [cloneExportJobId, setCloneExportJobId] = useState<string>();
   const [cloneSending, setCloneSending] = useState(false);
   const [detailReadingShop, setDetailReadingShop] = useState(false);
@@ -1671,14 +1676,16 @@ export default function DetailStudioView({ onBackToQuick }: { onBackToQuick?: ()
                   }} />
               </div>)}
               <CloneBackgroundPicker key={activeProject.id} />
-              <button className="btn btn-ruby" disabled={cloneSending || !cloneProducts.some(canQueueCloneProduct)} onClick={() => {
+              {cloneProductionError?.projectId === activeProject.id && <p role="alert">{cloneProductionError.message}</p>}
+              <button className="btn btn-ruby" disabled={cloneSending || !pendingCloneCount} onClick={() => {
                 try {
+                  setCloneProductionError(undefined);
                   queueCloneProductions(activeProject);
                 } catch (error) {
-                  addLog(error instanceof Error ? error.message : 'Kịch bản chưa hợp lệ.', 'warning');
+                  setCloneProductionError({ projectId: activeProject.id, message: error instanceof Error ? error.message : 'Kịch bản chưa hợp lệ.' });
                 }
               }}>
-                Tạo {getCloneVideoCount(activeProject, cloneProducts)} video
+                Tạo {pendingCloneCount} video
               </button>
               {projects.filter((item) => item.cloneProduction?.parentId === activeProject.id).map((item) => (
                 <button key={item.id} className="btn" onClick={() => setActiveProjectId(item.id)}>

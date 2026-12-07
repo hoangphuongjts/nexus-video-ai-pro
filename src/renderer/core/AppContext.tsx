@@ -809,7 +809,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const queueCloneProductions = (source: ProjectData) => {
-    const children = buildCloneProductions(source, createEmptyProject);
+    const children = buildCloneProductions(source, createEmptyProject, projects);
     setProjects((current) => {
       if (!current.some(({ id }) => id === source.id)) return current;
       const additions = children.filter((child) => !current.some(({ cloneProduction }) =>

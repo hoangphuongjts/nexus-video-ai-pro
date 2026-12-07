@@ -157,3 +157,23 @@ test('Anti-spam: config persistence, cooldown skip & timer re-dispatch, autoRota
     h.cleanup();
   }
 });
+
+test('Muse timeout holds sent images and videos for reconciliation without requeueing', () => {
+  const { mod, events, cleanup } = createMuseHarness();
+  try {
+    for (const [kind, workerId] of [['image', 'lane-1'], ['video', 'lane-2']]) {
+      const task = { kind, workerId, jobId: kind, projectId: 'project', runId: 'run-' + kind, submitRequested: true };
+      mod.activeTaskByLane.set(workerId, task);
+      mod.runsByRunId.set(task.runId, task);
+      mod.activeRunIdByJobId.set(task.jobId, task.runId);
+      mod.jobInputByJobId.set(task.jobId, { jobId: task.jobId });
+      mod.onImageWatchTimeout(task.runId);
+      assert.equal(task.awaitingReconcile, true);
+      assert.equal(mod.activeTaskByLane.get(workerId), task);
+      assert.equal(mod.batchQueue.length, 0);
+      assert.equal(events.findLast((event) => event.ch === 'muse:jobStatus').p.awaitingReconcile, true);
+    }
+  } finally {
+    cleanup();
+  }
+});

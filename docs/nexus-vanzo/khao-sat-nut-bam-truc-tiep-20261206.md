@@ -1,5 +1,13 @@
 # Khảo sát trực tiếp nút bấm và quy trình dựng video
 
+## Đối chiếu ngày 07/12/2026
+
+- Quan sát trực tiếp màn **Làm nhanh** trên Vanzo. Vanzo đặt nút tạo ngay dưới danh sách sản phẩm và nhóm tiến độ theo từng video, có tỷ lệ hoàn thành, nút mở và trạng thái từng cảnh.
+- Đọc danh mục gói `app.asar` theo LeanREA. Gói Vanzo có `build/main.js`, `preload-muse.js` và renderer riêng. Graphify xác định ở Nexus đường đi qua `queueMuseScenes`, `MuseLaneModule` và `StudioAutoRun`. Đồ thị Vanzo chỉ cho thấy các hàm có tên đã bị làm rối quanh preload, nên chưa đủ để xác định điều kiện Muse xác nhận gửi.
+- Nexus dùng cùng thứ tự thao tác trên màn **Làm nhanh**. Đã thêm nút **Mở phiên Muse** ngay tại video cần xử lý. Các tác vụ đã bắt đầu gửi nhưng hết thời gian chờ kết quả chuyển sang đối soát. Lỗi cần thao tác với ô soạn hoặc đăng nhập dừng để người dùng kiểm tra phiên.
+- **Sao chép ý tưởng** chỉ đếm cặp sản phẩm và bối cảnh chưa có dự án con. Đã nhập kịch bản sai định dạng trong hồ sơ thử trên Nexus và thấy lỗi ngay cạnh nút tạo, chỉ rõ sản phẩm và mẫu cần nhập.
+- Bản sửa hàng đợi có ca mô phỏng cho ảnh và video. Lượt này chưa xác nhận Muse tạo ra clip thật. Mốc xuất MP4 đã xác minh dùng clip nạp tay.
+
 ## Kiểm thử cuối trên Nexus
 
 | Luồng | Thao tác trực tiếp | Kết quả |

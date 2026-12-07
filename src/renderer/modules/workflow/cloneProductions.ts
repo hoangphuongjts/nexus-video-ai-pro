@@ -42,10 +42,14 @@ function readScenes(script: string): Pick<SceneItem, 'visualPrompt' | 'dialogue'
 
 export function buildCloneProductions(
   source: ProjectData,
-  createProject: (id: string, name: string, mode: 'detail') => ProjectData
+  createProject: (id: string, name: string, mode: 'detail') => ProjectData,
+  existingProjects: ProjectData[] = []
 ): ProjectData[] {
   const backgrounds = source.cloneBackgrounds?.length ? source.cloneBackgrounds : [undefined];
   return source.cloneProducts.filter((product) => product.title.trim() && product.scriptText.trim()).flatMap((product) => {
+    const pendingBackgrounds = backgrounds.filter((background) =>
+      !hasCloneProduction(existingProjects, source.id, product.id, background?.id));
+    if (!pendingBackgrounds.length) return [];
     let drafts: ReturnType<typeof readScenes>;
     try {
       drafts = readScenes(product.scriptText);
@@ -55,7 +59,7 @@ export function buildCloneProductions(
     if (!drafts.length) throw new Error(
       'Kịch bản của ' + product.title + ' cần ít nhất một mô tả theo mẫu “Cảnh 1 (hình): …”.'
     );
-    return backgrounds.map((background) => {
+    return pendingBackgrounds.map((background) => {
       const id = 'proj-' + crypto.randomUUID();
       const title = product.title.trim();
       const project = createProject(id, background ? title + ' · ' + background.description : title, 'detail');
@@ -91,4 +95,10 @@ export function buildCloneProductions(
       };
     });
   });
+}
+
+export function hasCloneProduction(projects: ProjectData[], parentId: string, productId: string, backgroundId?: string): boolean {
+  return projects.some(({ cloneProduction }) =>
+    cloneProduction?.parentId === parentId && cloneProduction.productId === productId &&
+    cloneProduction.backgroundId === backgroundId);
 }

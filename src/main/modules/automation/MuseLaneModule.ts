@@ -200,6 +200,7 @@ export class MuseLaneModule implements AppModule {
   // câu lệnh mạnh hơn (tối đa imageWatchdogMaxAttempts lần gửi), rồi đánh dấu
   // job lỗi rõ ràng thay vì treo. Test có thể hạ imageWatchdogMs xuống.
   imageWatchdogMs = 300_000;
+  videoWatchdogMs = 900_000;
   imageWatchdogMaxAttempts = 3;
   private imageWatchTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private imageWatchAttempts = new Map<string, number>();
@@ -368,7 +369,7 @@ export class MuseLaneModule implements AppModule {
           });
         }
         this.handleJobError(laneId, task.jobId,
-          ev.reason || 'Nexus chưa gửi được yêu cầu. Kiểm tra ô soạn Muse trước khi thử lại.', task.runId);
+          ev.reason || 'Nexus chưa gửi được yêu cầu. Kiểm tra ô soạn Muse trước khi thử lại.', task.runId, false);
       } else if (ev.type === 'attachments_attached') {
         const methodLabel = ev.method === 'input' ? 'ô nhập tệp' : ev.method === 'paste' ? 'dán' : ev.method === 'drop' ? 'kéo-thả' : '';
         this.emitToRenderer('muse:jobStatus', {
@@ -1011,9 +1012,10 @@ export class MuseLaneModule implements AppModule {
     return { ...metadata, prompt, jobId, runId, attachments, lockedCharacters: chars, lockedProductImages: products };
   }
 
-  private armImageWatch(task: TaskTriple) {
+  private armResultWatch(task: TaskTriple) {
     this.clearImageWatch(task.runId);
-    const timer = setTimeout(() => this.onImageWatchTimeout(task.runId), this.imageWatchdogMs);
+    const timer = setTimeout(() => this.onImageWatchTimeout(task.runId),
+      task.kind === 'image' ? this.imageWatchdogMs : this.videoWatchdogMs);
     if (typeof (timer as unknown as { unref?: unknown }).unref === 'function') {
       (timer as unknown as { unref: () => void }).unref();
     }
@@ -1033,13 +1035,18 @@ export class MuseLaneModule implements AppModule {
   private onImageWatchTimeout(runId: string) {
     this.imageWatchTimers.delete(runId);
     const task = this.runsByRunId.get(runId);
-    if (!task || task.kind !== 'image' || task.awaitingReconcile) return;
+    if (!task || task.awaitingReconcile) return;
     if (this.activeRunIdByJobId.get(task.jobId) !== runId) return;
     if (this.canceledRunIds.has(runId) || this.failedRunIds.has(runId) || this.completedRunIds.has(runId)) return;
     const laneId = task.workerId;
     if (!laneId || this.activeTaskByLane.get(laneId)?.runId !== runId) return;
     if (task.submitRequested || task.promptFilled) {
-      this.handleJobError(laneId, task.jobId, 'Hết thời gian chờ ảnh của prompt Muse. Kiểm tra cửa sổ Muse hoặc khay Ảnh chờ gán trước khi thử lại.', runId);
+      this.holdWorkerTask(laneId, 'Hết thời gian chờ kết quả Muse. Kiểm tra phiên đang chạy trước khi gửi lại.');
+      void this._dispatchAvailableLanes();
+      return;
+    }
+    if (task.kind === 'video') {
+      this.handleJobError(laneId, task.jobId, 'Muse chưa điền được prompt video trong thời gian chờ.', runId);
       return;
     }
     const attempts = (this.imageWatchAttempts.get(task.jobId) || 0) + 1;
@@ -1083,7 +1090,7 @@ export class MuseLaneModule implements AppModule {
     }
   }
 
-  handleJobError(sourceLane: string, jobId?: string, errorMsg = 'Lỗi tạo video', runId?: string): void {
+  handleJobError(sourceLane: string, jobId?: string, errorMsg = 'Lỗi tạo video', runId?: string, allowRetry = true): void {
     let task: TaskTriple | undefined;
     if (runId) task = this.runsByRunId.get(runId);
     else if (jobId) {
@@ -1101,6 +1108,7 @@ export class MuseLaneModule implements AppModule {
     const sourceJob = task?.jobId ? this.jobInputByJobId.get(task.jobId) : undefined;
     const retryCount = task?.jobId ? (this.autoRetryCountByJobId.get(task.jobId) ?? 0) : 0;
     if (
+      allowRetry &&
       task?.jobId &&
       sourceJob &&
       !this.canceledJobIds.has(task.jobId) &&
@@ -2287,7 +2295,7 @@ export class MuseLaneModule implements AppModule {
     this.activeRunIdByJobId.set(jobId, runId);
     this.runCountByJobId.set(jobId, (this.runCountByJobId.get(jobId) || 0) + 1);
     this.activeTaskByLane.set(laneId, triple);
-    if (kind === 'image') this.armImageWatch(triple);
+    this.armResultWatch(triple);
     // Ảnh tham chiếu đính kèm: dùng lại danh sách đã resolve ở lần gửi trước
     // (đường gửi lại của vòng canh) hoặc resolve mới từ payload. Byte ảnh
     // được gửi 1 lần trong `attachments`; lockedCharacters/lockedProductImages

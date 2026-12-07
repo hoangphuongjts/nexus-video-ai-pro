@@ -2269,7 +2269,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               const clips = scenes.filter(hasSceneVideo).length;
               const pct = scenes.length > 0 ? Math.round((clips / scenes.length) * 100) : 0;
               const issue = group.sceneIds.map((id) => jobByScene.get(id)).find((job) =>
-                job?.status === 'failed' || job?.status === 'interrupted'
+                job?.status === 'failed' || job?.status === 'interrupted' || job?.awaitingReconcile
               );
               const isDone = Boolean(savedVideo || group.ready);
               return (
@@ -2283,6 +2283,12 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                     </div>
                     <div className="row" style={{ gap: 6 }}>
                       <span style={{ fontSize: 12, fontWeight: 700, color: isDone ? '#4ade80' : '#facc15' }}>{pct}%</span>
+                      {!isDone && issue?.laneId && (
+                        <button className="btn" type="button" style={{ padding: '3px 9px', fontSize: 11.5 }}
+                          onClick={() => void api.museShow(issue.laneId, true)}>
+                          Mở phiên Muse
+                        </button>
+                      )}
                       {savedVideo ? (
                         <button className="btn" type="button" style={{ padding: '3px 9px', fontSize: 11.5 }} onClick={() => api.openPath(savedVideo.path)}>
                           Mở
