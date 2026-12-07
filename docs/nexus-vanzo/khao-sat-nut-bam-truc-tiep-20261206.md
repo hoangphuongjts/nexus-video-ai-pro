@@ -2,6 +2,10 @@
 
 ## Đối chiếu ngày 07/12/2026
 
+- Với ca Dự án 2 có cảnh lỗi nút **Gửi**, Graphify và mã Nexus dẫn tới `findMuseComposerSendButton`. Trước bản sửa, bước tìm ô soạn đã duyệt Shadow DOM nhưng bước tìm Gửi chỉ leo theo cây DOM thông thường. Ca kiểm thử mới tái hiện một nút Gửi nằm ngoài nhánh chứa ô soạn, đồng thời xác nhận Nexus không tự chọn khi có hai nút Gửi phù hợp. Chưa đọc được cấu trúc nút trên phiên Muse đã đăng nhập của Anh, nên đây là lỗi đã tái hiện ở cấu trúc thử.
+- Kiểm kê LeanREA xác nhận giao diện MINA nối với cầu PyWebView qua `create_tasks_mapped`, `start_queue`, `retry_task` và `merge_task_videos`. Vanzo có preload Muse riêng và màn tiến độ từng cảnh đã quan sát. Tên hàm Vanzo bị làm rối, nên chưa xác nhận được cách Vanzo hoặc MINA chọn nút Gửi Muse nội bộ.
+- Nexus ghi **Đã gửi · chờ kết quả** ở mốc 25% và **Chờ đối soát** nếu hết thời gian chờ. Các trạng thái này khác với trường hợp chưa chọn được nút Gửi.
+
 - Với ca báo màn **Muse trực tiếp** trống, bản Nexus mới mở Muse trong cửa sổ riêng, vẫn dùng hồ sơ của từng tài khoản. Đã kiểm tra trên hồ sơ thử: trang Meta tải được, ô email hoặc số điện thoại có hiển thị, kiểm tra tài khoản trả về **Cần đăng nhập**, mở cửa sổ không tạo thêm khung trống trong Nexus và đóng phiên trả về thành công. Chưa kiểm thử đăng nhập trên hồ sơ của người dùng hoặc tạo video thật trong ca này.
 
 - Đã đo lại phiên Muse nền trên Electron/Windows. Trước bản sửa, trang báo khung hiển thị 0×0. Sau bản sửa, cùng đường mở phiên nền báo 1180×780 và vẫn ở trạng thái ẩn. Trong trang thử có giao diện co giãn, cả ô soạn và nút Gửi đều có vùng hiển thị. Khi mở phiên để thao tác, Nexus bỏ kích thước mô phỏng và dùng kích thước panel thực.

@@ -6146,3 +6146,29 @@ test('Quick thumbnails exclude almost-transparent sale frames and preserve dark 
     fs.rmSync(sharedDir, { recursive: true, force: true });
   }
 });
+test('Muse finds the unique Send control across a composer shadow boundary', () => {
+  const { outFile, tmpDir } = compileTsToTemp('src/preload/museComposerSend.ts', 'MuseComposerShadow');
+  const prior = global.document;
+  try {
+    const body = {};
+    global.document = { body };
+    const { findMuseComposerSendButton } = require(outFile);
+    const control = (label) => ({
+      getAttribute: (name) => name === 'aria-label' ? label : null,
+      getClientRects: () => [{}], querySelector: () => null, closest: () => null
+    });
+    const send = control('Send your message');
+    const attach = control('Attach files');
+    let controls = [attach, send];
+    const host = { parentElement: body, querySelectorAll: () => controls, querySelector: () => null };
+    const root = { host, querySelectorAll: () => [], querySelector: () => null };
+    const composer = { closest: () => null, parentElement: null, getRootNode: () => root };
+    assert.equal(findMuseComposerSendButton(composer), send);
+    controls = [attach, send, control('Send message')];
+    assert.equal(findMuseComposerSendButton(composer), undefined);
+  } finally {
+    if (prior === undefined) delete global.document;
+    else global.document = prior;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

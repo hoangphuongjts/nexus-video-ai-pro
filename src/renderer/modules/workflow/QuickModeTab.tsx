@@ -2339,15 +2339,13 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                       const sceneImg = !sceneDone && Boolean(scene.imageMediaId || scene.imageUrl);
                       const sceneErr = sceneJob?.status === 'failed' || sceneJob?.status === 'interrupted';
                       const sceneRunning = sceneJob?.status === 'running';
-                      const label = sceneDone
-                        ? 'xong'
-                        : sceneErr
-                          ? 'lỗi'
-                          : sceneRunning
-                            ? `${sceneJob?.progress || 0}%`
-                            : sceneImg
-                              ? 'đã có ảnh'
-                              : 'chờ';
+                      const label = sceneDone ? 'xong'
+                        : sceneErr ? 'lỗi'
+                        : sceneJob?.awaitingReconcile ? 'chờ đối soát'
+                        : sceneRunning && sceneJob.progress === 25 ? 'đã gửi · chờ kết quả'
+                        : sceneRunning ? `${sceneJob.progress || 0}%`
+                        : sceneImg ? 'đã có ảnh'
+                        : 'chờ';
                       const cls = sceneDone ? 'badge-green' : sceneErr ? 'badge-red' : (sceneRunning || sceneImg) ? 'badge-amber' : '';
                       return (
                         <span key={scene.id} className={`badge ${cls}`} style={{ fontSize: 11 }}>

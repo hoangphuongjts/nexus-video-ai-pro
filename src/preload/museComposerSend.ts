@@ -1,17 +1,25 @@
-const sendLabel = /^(?:gửi(?: tin nhắn| yêu cầu)?|send(?: message| prompt)?|submit)(?:\s*\([^)]*\))?$/i;
+const sendLabel = /^(?:gửi(?: tin nhắn| yêu cầu)?|send(?: (?:your |a )?(?:message|prompt))?|submit)(?:\s*\([^)]*\))?$/i;
 
-export function findMuseComposerSendButton(composer: HTMLElement): HTMLButtonElement | undefined {
+type ComposerScope = ParentNode & { tagName?: string; parentElement?: HTMLElement | null; host?: Element };
+
+export function findMuseComposerSendButton(composer: HTMLElement): HTMLElement | undefined {
   const form = composer.closest('form');
-  let scope = form || composer.parentElement;
-  for (let level = 0; scope && scope !== document.body && level < 7; level++, scope = scope.parentElement) {
+  const root = composer.getRootNode?.() as ComposerScope | undefined;
+  let scope: ComposerScope | null | undefined = form || composer.parentElement || (root?.host ? root : undefined);
+  for (let level = 0; scope && scope !== document.body && level < 7; level++) {
     if (!form && (scope.tagName === 'MAIN' || scope.querySelector?.('article, [data-message-author-role]'))) return;
-    const buttons = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).filter((button) =>
-      !button.disabled && button.getAttribute('aria-disabled') !== 'true' && button.getClientRects().length
+    const controls = new Set([
+      ...Array.from(scope.querySelectorAll<HTMLButtonElement>('button')),
+      ...Array.from(scope.querySelectorAll<HTMLButtonElement>('[role="button"], input[type="submit"]'))
+    ]);
+    const buttons = Array.from(controls).filter((button) =>
+      !button.disabled && button.getAttribute('aria-disabled') !== 'true' &&
+      !button.closest?.('[aria-hidden="true"], [hidden], [inert]') && button.getClientRects().length
     );
     const named = buttons.filter((button) =>
       [button.getAttribute('aria-label'), button.title, button.textContent, button.getAttribute('data-tooltip'), button.getAttribute('data-tooltip-content'),
         button.querySelector?.('svg title')?.textContent].some((label) => label && sendLabel.test(label.trim())) ||
-      /^(?:composer[-_]?)?(?:send|submit)(?:[-_](?:button|message|prompt))*$/i.test(button.getAttribute('data-testid') || '')
+      /^(?:chat[-_]|composer[-_])*(?:send|submit)(?:[-_](?:button|message|prompt|icon))*$/i.test(button.getAttribute('data-testid') || '')
     );
     if (named.length) return named.length === 1 ? named[0] : undefined;
     const icon = buttons.filter((button) => button.querySelector?.(
@@ -21,6 +29,8 @@ export function findMuseComposerSendButton(composer: HTMLElement): HTMLButtonEle
     const submit = buttons.filter((button) => form && button.form === form && button.getAttribute('type') === 'submit' &&
       !button.getAttribute('aria-label')?.trim() && !button.title?.trim() && !button.textContent?.trim());
     if (submit.length) return submit.length === 1 ? submit[0] : undefined;
+    const parentRoot = (scope as Element).getRootNode?.() as ComposerScope | undefined;
+    scope = scope.parentElement || scope.host || (parentRoot?.host && parentRoot !== scope ? parentRoot : undefined);
   }
 }
 export const museComposerSelector = [
