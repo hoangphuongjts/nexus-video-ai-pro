@@ -1831,62 +1831,6 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         </div>
 
         </div>
-        <section className="quick-production-actions" aria-label="Dựng video">
-          <button
-            className="btn btn-ruby"
-            type="button"
-            disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
-            onClick={() => quickDraft ? handleApplyQuickDraft() : void handleDraftBatch(true, videoProducts)}
-          >
-            <Play size={15} /> {autoRun?.status === 'running' ? 'Đang tạo video…'
-              : videoCount ? `Tạo ${videoCount} video · ${quickDraft ? draftProductCount : videoProducts.length} sản phẩm`
-              : 'Tạo video'}
-          </button>
-          {confirmedSceneScope && (
-            <div className="card" role="group" aria-label="Xác nhận thay cảnh">
-              <p>Các phiên bản đã chọn đã có cảnh. Anh có thể giữ cảnh hoặc tạo lại kịch bản.</p>
-              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-                <button type="button" className="btn" onClick={() => setConfirmedSceneScope('')}>Hủy</button>
-                {canReuseVideoScenes && (
-                  <button type="button" className="btn btn-primary" disabled={!canStartVideo} onClick={runExistingVideoScenes}>
-                    Dùng lại {selectedRunScenes.length} cảnh với dàn nhân vật hiện tại
-                  </button>
-                )}
-                <button type="button" className="btn btn-warning" disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
-                  onClick={() => quickDraft ? handleApplyQuickDraft(true) : void handleDraftBatch(true, videoProducts, true)}>
-                  Thay cảnh và tạo video
-                </button>
-              </div>
-            </div>
-          )}
-          <p className="muted">
-            {!videoCount ? 'Thêm sản phẩm có tên và chọn ảnh để bắt đầu.'
-              : quickDraft ? 'Dùng bản nháp đang xem để dựng video.'
-              : selectedVideoProducts.length ? 'Phạm vi: sản phẩm đã đánh dấu.'
-              : 'Phạm vi: tất cả sản phẩm đủ tên và ảnh đã chọn.'}
-            {videoCount > 0 && requestedSceneCount ? ` ${requestedSceneCount} cảnh mỗi video.` : ''}
-          </p>
-          {draftForVideo && draftingProjectId === activeProject.id && (
-            <div className="row" style={{ marginTop: 8 }}>
-              <span role="status">Đang chuẩn bị cảnh để tạo video. {draftProgress}</span>
-              <button className="btn" type="button" onClick={() => draftController.current?.abort()}>Dừng chuẩn bị</button>
-            </div>
-          )}
-          {draftError?.projectId === activeProject.id && draftError.forVideo && <p role="alert">{draftError.message}</p>}
-        <div className="quick-production-steps">
-          <button className="btn" type="button" disabled={!canDraft && !quickDraft}
-            onClick={quickDraft ? openDraftPreview : () => void handleDraftBatch()}>1. Tạo bản nháp</button>
-          <button className="btn" type="button" disabled={!imageTargets.length || autoRun?.status === 'running'}
-            onClick={() => void sendQuickScenes('image')}>2. Tạo ảnh tất cả cảnh</button>
-          <button className="btn" type="button" disabled={!videoTargets.length || autoRun?.status === 'running'}
-            onClick={() => void sendQuickScenes('video')}>3. Tạo video tất cả cảnh</button>
-          <button className="btn" type="button" disabled={!hasMergeClip} onClick={() => {
-            const result = navigateToStep('step4', activeProject.id);
-            if (result.ok) onOpenStudio?.();
-            else setDraftError({ projectId: activeProject.id, message: result.reason || 'Chưa mở được bước Ghép phim.' });
-          }}>4. Ghép phim</button>
-        </div>
-        </section>
       </aside>
 
       {/* Cột phải Làm nhanh */}
@@ -2090,8 +2034,80 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           {products.length > validProducts.length && (
             <p className="muted">{products.length - validProducts.length} sản phẩm chưa có tên hoặc ảnh đã chọn.</p>
           )}
+        </div>
+
+        {/* Nút chính to, rõ ngay dưới bước Kiểm tra sản phẩm (giống Vanzo) */}
+        <section className="card" aria-label="Dựng video" style={{ padding: 12 }}>
+          <button
+            className="btn btn-yellow"
+            type="button"
+            style={{
+              width: '100%',
+              justifyContent: 'center',
+              padding: '13px 16px',
+              fontSize: 15,
+              fontWeight: 800,
+              letterSpacing: 0.3
+            }}
+            disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
+            onClick={() => quickDraft ? handleApplyQuickDraft() : void handleDraftBatch(true, videoProducts)}
+          >
+            <Play size={16} />{' '}
+            {autoRun?.status === 'running'
+              ? 'ĐANG TẠO VIDEO…'
+              : videoCount
+                ? `3. TẠO ${videoCount} VIDEO CHO ${quickDraft ? draftProductCount : videoProducts.length} SẢN PHẨM`
+                : '3. TẠO VIDEO'}
+          </button>
+          <div style={{ textAlign: 'center', fontSize: 11.5, color: 'var(--muted)', marginTop: 6 }}>
+            {!videoCount
+              ? 'Sản phẩm chưa có tên hoặc chưa chọn ảnh sẽ bị bỏ qua.'
+              : `${requestedSceneCount || scriptCfg.sceneCount} cảnh/video · ${selectedVideoProducts.length ? 'Sản phẩm đã đánh dấu' : 'Tất cả sản phẩm đủ tên & ảnh'}`}
+          </div>
+          {confirmedSceneScope && (
+            <div className="card" role="group" aria-label="Xác nhận thay cảnh" style={{ marginTop: 10, marginBottom: 0 }}>
+              <p style={{ marginBottom: 8 }}>Các phiên bản đã chọn đã có cảnh. Anh có thể giữ cảnh hoặc tạo lại kịch bản.</p>
+              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setConfirmedSceneScope('')}>Hủy</button>
+                {canReuseVideoScenes && (
+                  <button type="button" className="btn btn-primary" disabled={!canStartVideo} onClick={runExistingVideoScenes}>
+                    Dùng lại {selectedRunScenes.length} cảnh với dàn nhân vật hiện tại
+                  </button>
+                )}
+                <button type="button" className="btn btn-warning" disabled={!canStartVideo || !videoCount || Boolean(draftingProjectId)}
+                  onClick={() => quickDraft ? handleApplyQuickDraft(true) : void handleDraftBatch(true, videoProducts, true)}>
+                  Thay cảnh và tạo video
+                </button>
+              </div>
+            </div>
+          )}
+          {draftForVideo && draftingProjectId === activeProject.id && (
+            <div className="row" style={{ marginTop: 8, justifyContent: 'center' }}>
+              <span role="status">Đang chuẩn bị cảnh để tạo video. {draftProgress}</span>
+              <button className="btn" type="button" onClick={() => draftController.current?.abort()}>Dừng chuẩn bị</button>
+            </div>
+          )}
+          {draftError?.projectId === activeProject.id && draftError.forVideo && (
+            <p role="alert" style={{ marginTop: 8, color: '#fca5a5' }}>{draftError.message}</p>
+          )}
+        </section>
+
+        <div className="card">
           <details className="quick-production-extras">
-          <summary>Công cụ Nexus</summary>
+          <summary>Công cụ Nexus &amp; Chạy từng bước</summary>
+          <div className="row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 10, marginBottom: 10 }}>
+            <button className="btn" type="button" disabled={!canDraft && !quickDraft}
+              onClick={quickDraft ? openDraftPreview : () => void handleDraftBatch()}>1. Tạo bản nháp</button>
+            <button className="btn" type="button" disabled={!imageTargets.length || autoRun?.status === 'running'}
+              onClick={() => void sendQuickScenes('image')}>2. Tạo ảnh tất cả cảnh</button>
+            <button className="btn" type="button" disabled={!videoTargets.length || autoRun?.status === 'running'}
+              onClick={() => void sendQuickScenes('video')}>3. Tạo video tất cả cảnh</button>
+            <button className="btn" type="button" disabled={!hasMergeClip} onClick={() => {
+              const result = navigateToStep('step4', activeProject.id);
+              if (result.ok) onOpenStudio?.();
+              else setDraftError({ projectId: activeProject.id, message: result.reason || 'Chưa mở được bước Ghép phim.' });
+            }}>4. Ghép phim</button>
+          </div>
           <label className="row" style={{ marginTop: 8 }}>
             <input type="checkbox" checked={Boolean(activeProject.autoExportQuick)} onChange={(event) => {
               const autoExportQuick = event.target.checked;
@@ -2220,55 +2236,114 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
           </details>
         </div>
 
-        {videoGroups.length > 0 && (
+        {videoGroups.length > 0 && (() => {
+          const doneGroupsCount = videoGroups.filter((group) => {
+            const saved = savedRunVideos.find((v) => v.mergeVariantKey === group.key);
+            return Boolean(saved || group.ready);
+          }).length;
+          const totalScenes = videoGroups.reduce((acc, g) => acc + g.sceneIds.length, 0);
+          const doneScenes = videoGroups.reduce((acc, g) => acc + g.sceneIds.filter((id) => {
+            const s = sceneById.get(id);
+            return s ? hasSceneVideo(s) : false;
+          }).length, 0);
+          const overallPct = totalScenes > 0 ? Math.round((doneScenes / totalScenes) * 100) : 0;
+          return (
           <section className="card" aria-label="Tiến độ video theo sản phẩm">
-            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 8 }}>
-              <strong>TIẾN ĐỘ THEO SẢN PHẨM</strong>
-              {(autoRun?.status === 'running' || autoRun?.status === 'paused') && (
-                <button className="btn" type="button" disabled={Boolean(quickDraft) || Boolean(draftingProjectId)} onClick={handleQuickAuto}>
-                  {autoRun.status === 'running' ? 'Tạm dừng' : 'Chạy tiếp'}
-                </button>
-              )}
+            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 10 }}>
+              <strong style={{ color: '#facc15' }}>VIDEO ĐANG LÀM ({doneGroupsCount}/{videoGroups.length} XONG)</strong>
+              <div className="row" style={{ gap: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: overallPct === 100 ? '#4ade80' : '#facc15' }}>
+                  {overallPct}%
+                </span>
+                {(autoRun?.status === 'running' || autoRun?.status === 'paused') && (
+                  <button className="btn" type="button" disabled={Boolean(quickDraft) || Boolean(draftingProjectId)} onClick={handleQuickAuto}>
+                    {autoRun.status === 'running' ? 'Tạm dừng' : 'Chạy tiếp'}
+                  </button>
+                )}
+              </div>
             </div>
-            {autoRun?.sceneIds && <p role="status">{studioAutoStatus(activeProject, autoRun)}</p>}
+            {autoRun?.sceneIds && <p role="status" style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 8 }}>{studioAutoStatus(activeProject, autoRun)}</p>}
             {videoGroups.map((group) => {
               const savedVideo = savedRunVideos.find((video) => video.mergeVariantKey === group.key);
-              const scenes = group.sceneIds.map((id) => sceneById.get(id)!);
-              const images = scenes.filter((scene) => scene.imageMediaId || scene.imageUrl || hasSceneVideo(scene)).length;
+              const scenes = group.sceneIds.map((id) => sceneById.get(id)!).filter(Boolean);
               const clips = scenes.filter(hasSceneVideo).length;
+              const pct = scenes.length > 0 ? Math.round((clips / scenes.length) * 100) : 0;
               const issue = group.sceneIds.map((id) => jobByScene.get(id)).find((job) =>
                 job?.status === 'failed' || job?.status === 'interrupted'
               );
+              const isDone = Boolean(savedVideo || group.ready);
               return (
-                <div className="row" key={group.key} style={{ justifyContent: 'space-between', flexWrap: 'wrap', padding: '8px 0', borderTop: '1px solid var(--border)' }}>
-                  <div>
-                    <strong>{group.productTitle} · Bản {group.variantIndex}</strong>
-                    <div className="muted">Ảnh {images}/{scenes.length} · Clip {clips}/{scenes.length}{savedVideo ? ' · Đã lưu MP4' : group.ready ? ' · Sẵn sàng ghép' : ''}</div>
-                    {!group.ready && issue && <div role="status">{issue.error || issue.stepText || 'Có cảnh cần xử lý'}</div>}
-                    <details>
-                      <summary>Xem {scenes.length} cảnh</summary>
-                      <ol>
-                        {scenes.map((scene) => (
-                          <li key={scene.id}>
-                            {hasSceneVideo(scene) ? 'Đã có clip' : scene.imageMediaId || scene.imageUrl ? 'Đã có ảnh' : 'Chờ ảnh'}
-                          </li>
-                        ))}
-                      </ol>
-                    </details>
+                <div key={group.key} style={{ padding: '10px 0', borderTop: '1px solid var(--border)' }}>
+                  <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 6 }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      <span className={`badge ${isDone ? 'badge-green' : issue ? 'badge-red' : 'badge-amber'}`}>
+                        {savedVideo ? 'Xong' : group.ready ? 'Sẵn sàng ghép' : issue ? 'Cần xử lý' : 'Đang làm'}
+                      </span>
+                      <strong>{group.productTitle}{group.variantIndex > 1 ? ` · Bản ${group.variantIndex}` : ''}</strong>
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: isDone ? '#4ade80' : '#facc15' }}>{pct}%</span>
+                      {savedVideo ? (
+                        <button className="btn" type="button" style={{ padding: '3px 9px', fontSize: 11.5 }} onClick={() => api.openPath(savedVideo.path)}>
+                          Mở
+                        </button>
+                      ) : group.ready && onOpenStudio && (
+                        <button className="btn btn-primary" type="button" style={{ padding: '3px 9px', fontSize: 11.5 }} onClick={() => {
+                          updateProjectById(activeProject.id, (project) => ({
+                            ...project, studioView: 'merge', studioStep: 'step4', quickMergeVariantKey: group.key
+                          }));
+                          onOpenStudio();
+                        }}>
+                          Ghép &amp; Xuất MP4
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  {savedVideo ? <button className="btn" type="button" onClick={() => api.openPath(savedVideo.path)}>Mở MP4</button> : group.ready && onOpenStudio && (
-                    <button className="btn" type="button" onClick={() => {
-                      updateProjectById(activeProject.id, (project) => ({
-                        ...project, studioView: 'merge', studioStep: 'step4', quickMergeVariantKey: group.key
-                      }));
-                      onOpenStudio();
-                    }}>Ghép và xuất bản này</button>
+                  <div style={{ width: '100%', height: 6, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden', marginBottom: 8 }}>
+                    <div
+                      style={{
+                        width: `${pct}%`,
+                        height: '100%',
+                        background: isDone ? '#22c55e' : issue ? '#ef4444' : '#facc15',
+                        transition: 'width 0.25s ease'
+                      }}
+                    />
+                  </div>
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    {scenes.map((scene, idx) => {
+                      const sceneJob = jobByScene.get(scene.id);
+                      const sceneDone = hasSceneVideo(scene);
+                      const sceneImg = !sceneDone && Boolean(scene.imageMediaId || scene.imageUrl);
+                      const sceneErr = sceneJob?.status === 'failed' || sceneJob?.status === 'interrupted';
+                      const sceneRunning = sceneJob?.status === 'running';
+                      const label = sceneDone
+                        ? 'xong'
+                        : sceneErr
+                          ? 'lỗi'
+                          : sceneRunning
+                            ? `${sceneJob?.progress || 0}%`
+                            : sceneImg
+                              ? 'đã có ảnh'
+                              : 'chờ';
+                      const cls = sceneDone ? 'badge-green' : sceneErr ? 'badge-red' : (sceneRunning || sceneImg) ? 'badge-amber' : '';
+                      return (
+                        <span key={scene.id} className={`badge ${cls}`} style={{ fontSize: 11 }}>
+                          Cảnh {idx + 1}: {label}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  {!group.ready && issue && (
+                    <div role="status" style={{ fontSize: 11.5, color: '#fca5a5', marginTop: 6 }}>
+                      {issue.error || issue.stepText || 'Có cảnh cần xử lý'}
+                    </div>
                   )}
                 </div>
               );
             })}
           </section>
-        )}
+          );
+        })()}
 
         {jobs.length > 0 && (() => {
           const doneCount = jobs.filter((j) => j.status === 'done').length;
