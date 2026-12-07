@@ -210,8 +210,18 @@ function isComposerUsable(editor: HTMLElement): boolean {
   return style.display !== 'none' && style.visibility !== 'hidden';
 }
 
+function querySelectorAllDeep<T extends Element = HTMLElement>(root: ParentNode, selector: string): T[] {
+  const out = Array.from(root.querySelectorAll<T>(selector));
+  const all = root.querySelectorAll('*');
+  for (let i = 0; i < all.length; i++) {
+    const sr = all[i].shadowRoot;
+    if (sr) out.push(...querySelectorAllDeep<T>(sr, selector));
+  }
+  return out;
+}
+
 function findComposer(): HTMLElement | null {
-  const editors = Array.from(document.querySelectorAll<HTMLElement>(museComposerSelector));
+  const editors = querySelectorAllDeep<HTMLElement>(document, museComposerSelector);
   const rectsVisible = editors.filter((editor) =>
     editor.getClientRects().length > 0 && !editor.closest('[aria-hidden="true"], [inert]')
   );
@@ -379,11 +389,19 @@ async function handleMuseCommand(req: any) {
         heading.getClientRects().length > 0
       );
     const isBlank = (document.body?.innerText || '').trim().length === 0;
+    const sample = Array.from(document.querySelectorAll('h1, h2, button, a[role="button"]'))
+      .filter((el) => el.getClientRects().length > 0)
+      .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(' | ')
+      .slice(0, 90);
+    const pageTag = `${location.origin}${location.pathname}${sample ? ` [${sample}]` : ''}`;
     report('manual_required', { needsLogin: loginPage, reason: loginPage
-      ? 'Phiên Muse cần đăng nhập lại trước khi thử lại.'
+      ? `Phiên Muse cần đăng nhập lại trước khi thử lại (${pageTag}).`
       : isBlank
-        ? 'Trang Muse tải xong nhưng nội dung trống (nền trắng). Mở phiên Muse và bấm Tải lại / kiểm tra mạng.'
-        : 'Không thấy ô soạn sau khi chờ Muse tải. Mở phiên Muse để kiểm tra trang đang hiển thị.' });
+        ? `Trang Muse tải xong nhưng nội dung trống (nền trắng) tại ${location.origin}. Mở phiên Muse và bấm Tải lại / kiểm tra mạng.`
+        : `Không thấy ô soạn sau khi chờ Muse tải (${pageTag}). Mở phiên Muse để kiểm tra trang đang hiển thị.` });
     return;
   }
   if (composerText(input) || countComposerImages(input)) {

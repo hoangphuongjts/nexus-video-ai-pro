@@ -729,6 +729,7 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
         updateProjectById(targetProjectId, (project) => {
           const nextScenes = syncQuickScenes(project.scenes || [], entries);
           const activeSceneIds = new Set(nextScenes.map((scene) => scene.id));
+          const replacedSceneIds = new Set(entries.map(({ job }) => job.sceneId).filter(Boolean));
           const replacedProductIds = new Set(entries.map(({ product }) => product.id));
           return {
             ...project,
@@ -737,8 +738,9 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
               ...project.quickJobs.filter((job) => {
                 if (submittedIdSet.has(job.id)) return false;
                 if (job.sceneId && !activeSceneIds.has(job.sceneId)) return false;
-                if (job.productId && replacedProductIds.has(job.productId) && job.status !== 'running' && job.status !== 'queued') {
-                  return false;
+                if (job.status !== 'running' && job.status !== 'queued') {
+                  if (job.sceneId && replacedSceneIds.has(job.sceneId)) return false;
+                  if (job.productId && replacedProductIds.has(job.productId)) return false;
                 }
                 return true;
               })
@@ -2411,6 +2413,14 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
                   onClick={() => void Promise.all(retryableJobs.map(handleRetryJob))}
                 >
                   <RotateCw size={13} /> Chạy lại tất cả
+                </button>
+                <button
+                  className="btn"
+                  disabled={submitting || !jobs.some((j) => j.status !== 'queued' && j.status !== 'running')}
+                  onClick={() => setJobs((p) => p.filter((x) => x.status === 'queued' || x.status === 'running'))}
+                  title="Xóa toàn bộ tác vụ lỗi, đã hủy hoặc đã xong"
+                >
+                  <Trash2 size={13} /> Xoá việc đã dừng
                 </button>
               </div>
             </div>
