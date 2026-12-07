@@ -2,6 +2,9 @@
 
 ## Đối chiếu ngày 07/12/2026
 
+- Đã đo lại phiên Muse nền trên Electron/Windows. Trước bản sửa, trang báo khung hiển thị 0×0. Sau bản sửa, cùng đường mở phiên nền báo 1180×780 và vẫn ở trạng thái ẩn. Trong trang thử có giao diện co giãn, cả ô soạn và nút Gửi đều có vùng hiển thị. Khi mở phiên để thao tác, Nexus bỏ kích thước mô phỏng và dùng kích thước panel thực.
+- Cách thử gọi mô phỏng kích thước sớm làm Electron thoát và đã được thay bằng lệnh sau khi trang tải xong. Ca trang thử chỉ xác minh bố cục nền. Việc điền và gửi prompt bằng tài khoản Muse thật vẫn cần được xác minh.
+
 - Quan sát trực tiếp màn **Làm nhanh** trên Vanzo. Vanzo đặt nút tạo ngay dưới danh sách sản phẩm và nhóm tiến độ theo từng video, có tỷ lệ hoàn thành, nút mở và trạng thái từng cảnh.
 - Đọc danh mục gói `app.asar` theo LeanREA. Gói Vanzo có `build/main.js`, `preload-muse.js` và renderer riêng. Graphify xác định ở Nexus đường đi qua `queueMuseScenes`, `MuseLaneModule` và `StudioAutoRun`. Đồ thị Vanzo chỉ cho thấy các hàm có tên đã bị làm rối quanh preload, nên chưa đủ để xác định điều kiện Muse xác nhận gửi.
 - Nexus dùng cùng thứ tự thao tác trên màn **Làm nhanh**. Đã thêm nút **Mở phiên Muse** ngay tại video cần xử lý. Các tác vụ đã bắt đầu gửi nhưng hết thời gian chờ kết quả chuyển sang đối soát. Lỗi cần thao tác với ô soạn hoặc đăng nhập dừng để người dùng kiểm tra phiên.

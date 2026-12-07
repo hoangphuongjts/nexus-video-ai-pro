@@ -2156,7 +2156,40 @@ export class MuseLaneModule implements AppModule {
     let attached = false;
     let visible = false;
     let destroyed = false;
-    let backgroundViewport = false;
+    let dockVisible = false;
+    let ownsViewportDebugger = false;
+    let viewportUpdate = Promise.resolve();
+
+    const syncViewport = () => {
+      viewportUpdate = viewportUpdate.then(async () => {
+        if (destroyed || view.webContents.isDestroyed()) return;
+        const debuggerClient = view.webContents.debugger;
+        if (dockVisible) {
+          if (ownsViewportDebugger && debuggerClient.isAttached()) {
+            try {
+              await debuggerClient.sendCommand('Emulation.clearDeviceMetricsOverride');
+            } finally {
+              if (debuggerClient.isAttached()) debuggerClient.detach();
+            }
+          }
+          ownsViewportDebugger = false;
+          return;
+        }
+        if (!debuggerClient.isAttached()) {
+          debuggerClient.attach('1.3');
+          ownsViewportDebugger = true;
+        }
+        if (ownsViewportDebugger) {
+          await debuggerClient.sendCommand('Emulation.setDeviceMetricsOverride', {
+            width: 1180, height: 780, deviceScaleFactor: 0, mobile: false
+          });
+        }
+      }).catch(() => {
+        // DevTools may detach while a lane navigates or closes.
+      });
+    };
+    view.webContents.on('did-finish-load', syncViewport);
+    view.webContents.debugger.on('detach', () => { ownsViewportDebugger = false; });
 
     const applyBounds = () => {
       if (destroyed || hostWin.isDestroyed()) return;
@@ -2178,21 +2211,12 @@ export class MuseLaneModule implements AppModule {
         hostWin.contentView.addChildView(view);
         attached = true;
       }
+      dockVisible = next;
       if (next) applyBounds();
       view.setVisible(next);
       // Windows can report a 0 × 0 viewport for a hidden WebContentsView even
       // after setBounds. Keep the desktop layout active for the Muse composer.
-      if (!next && !backgroundViewport) {
-        const viewSize = { width: 1180, height: 780 };
-        view.webContents.enableDeviceEmulation({
-          screenPosition: 'desktop', screenSize: viewSize, viewSize,
-          viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 0, scale: 1
-        });
-        backgroundViewport = true;
-      } else if (next && backgroundViewport) {
-        view.webContents.disableDeviceEmulation();
-        backgroundViewport = false;
-      }
+      if (view.webContents.getURL()) syncViewport();
     };
 
     setDockVisible(false);
