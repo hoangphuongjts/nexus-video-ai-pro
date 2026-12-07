@@ -474,9 +474,9 @@ function ShellContent() {
 
   React.useEffect(() => {
     const api = (window as any).api;
-    const unsub = api?.onMuseVisibility?.((p: { laneId?: string; visible?: boolean }) => {
+    const unsub = api?.onMuseVisibility?.((p: { laneId?: string; visible?: boolean; docked?: boolean }) => {
       if (!p?.laneId) return;
-      setDockedMuseLaneId((cur) => (p.visible ? p.laneId! : cur === p.laneId ? null : cur));
+      setDockedMuseLaneId((cur) => (p.visible && p.docked !== false ? p.laneId! : cur === p.laneId ? null : cur));
     });
     return () => { unsub?.(); };
   }, []);

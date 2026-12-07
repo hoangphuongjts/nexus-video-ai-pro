@@ -2,6 +2,8 @@
 
 ## Đối chiếu ngày 07/12/2026
 
+- Với ca báo màn **Muse trực tiếp** trống, bản Nexus mới mở Muse trong cửa sổ riêng, vẫn dùng hồ sơ của từng tài khoản. Đã kiểm tra trên hồ sơ thử: trang Meta tải được, ô email hoặc số điện thoại có hiển thị, kiểm tra tài khoản trả về **Cần đăng nhập**, mở cửa sổ không tạo thêm khung trống trong Nexus và đóng phiên trả về thành công. Chưa kiểm thử đăng nhập trên hồ sơ của người dùng hoặc tạo video thật trong ca này.
+
 - Đã đo lại phiên Muse nền trên Electron/Windows. Trước bản sửa, trang báo khung hiển thị 0×0. Sau bản sửa, cùng đường mở phiên nền báo 1180×780 và vẫn ở trạng thái ẩn. Trong trang thử có giao diện co giãn, cả ô soạn và nút Gửi đều có vùng hiển thị. Khi mở phiên để thao tác, Nexus bỏ kích thước mô phỏng và dùng kích thước panel thực.
 - Cách thử gọi mô phỏng kích thước sớm làm Electron thoát và đã được thay bằng lệnh sau khi trang tải xong. Ca trang thử chỉ xác minh bố cục nền. Việc điền và gửi prompt bằng tài khoản Muse thật vẫn cần được xác minh.
 
