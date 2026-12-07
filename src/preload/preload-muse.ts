@@ -463,23 +463,44 @@ async function handleMuseCommand(req: any) {
     await sleep(150);
     button = findComposerSendButton(input);
   }
-  if (!button || !stillOwnDraft()) {
-    report('manual_required', { reason: !button ? 'Không nhận diện được nút Gửi trong ô soạn Muse.' : 'Nội dung ô soạn Muse đã thay đổi trước khi gửi.' });
+  if (!stillOwnDraft()) {
+    report('manual_required', { reason: 'Nội dung ô soạn Muse đã thay đổi trước khi gửi.' });
     return;
   }
   if (!await ipcRenderer.invoke('muse:claimSubmission', jobId, runId)) return;
-  if (!stillOwnDraft() || findComposerSendButton(input) !== button) {
+  if (!stillOwnDraft() || (button && findComposerSendButton(input) !== button)) {
     report('manual_required');
     return;
   }
-  button.click();
-  const confirmDeadline = Date.now() + 5000;
-  const sentIsVisible = () => (!input.isConnected || !composerText(input)) &&
-    (document.body?.innerText || '').includes(correlationTag);
+  if (button) {
+    button.click();
+  } else {
+    input.focus();
+    const enterInit: KeyboardEventInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    input.dispatchEvent(new KeyboardEvent('keydown', enterInit));
+    input.dispatchEvent(new KeyboardEvent('keypress', enterInit));
+    input.dispatchEvent(new KeyboardEvent('keyup', enterInit));
+  }
+  const clickAt = Date.now();
+  const confirmDeadline = clickAt + 7000;
+  const sentIsVisible = () => {
+    const cleared = !input.isConnected || !composerText(input);
+    if (!cleared) return false;
+    if ((document.body?.innerText || '').includes(correlationTag)) return true;
+    return Date.now() - clickAt >= 2000;
+  };
   while (currentCommand === runId && !sentIsVisible() && Date.now() < confirmDeadline) {
     await sleep(150);
   }
-  if (currentCommand === runId) report(sentIsVisible() ? 'prompt_submitted' : 'submit_unconfirmed');
+  if (currentCommand === runId) {
+    if (sentIsVisible()) {
+      report('prompt_submitted');
+    } else if (!button) {
+      report('manual_required', { reason: 'Không nhận diện được nút Gửi trong ô soạn Muse.' });
+    } else {
+      report('submit_unconfirmed');
+    }
+  }
 }
 
 ipcRenderer.on('muse:command', (_event, req) => {

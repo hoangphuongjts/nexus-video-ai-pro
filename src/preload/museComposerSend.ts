@@ -1,4 +1,5 @@
-const sendLabel = /^(?:gửi(?: tin nhắn| yêu cầu)?|send(?: (?:your |a )?(?:message|prompt))?|submit)(?:\s*\([^)]*\))?$/i;
+const sendLabel = /^(?:gửi(?: tin nhắn| yêu cầu| ngay)?|send(?: (?:your |a )?(?:message|prompt))?|submit(?: (?:your |a )?(?:message|prompt))?|ask(?: muse)?|create|generate)(?:\s*\([^)]*\))?$/i;
+const nonSendLabel = /\b(?:attach|upload|add|plus|mic|voice|record|audio|camera|image|photo|video|file|menu|model|settings|close|cancel|stop|clear|delete|remove|emoji|search|history|new chat|đính kèm|tải lên|ghi âm|ảnh|tệp|hủy|dừng|đóng|xóa)\b/i;
 
 type ComposerScope = ParentNode & { tagName?: string; parentElement?: HTMLElement | null; host?: Element };
 
@@ -27,8 +28,21 @@ export function findMuseComposerSendButton(composer: HTMLElement): HTMLElement |
     ));
     if (icon.length) return icon.length === 1 ? icon[0] : undefined;
     const submit = buttons.filter((button) => form && button.form === form && button.getAttribute('type') === 'submit' &&
-      !button.getAttribute('aria-label')?.trim() && !button.title?.trim() && !button.textContent?.trim());
+      ![button.getAttribute('aria-label'), button.title, button.textContent].some((l) => l && nonSendLabel.test(l.trim())));
     if (submit.length) return submit.length === 1 ? submit[0] : undefined;
+    const svgCandidates = buttons.filter((button) => {
+      if (!button.querySelector?.('svg')) return false;
+      const labels = [
+        button.getAttribute('aria-label'),
+        button.title,
+        button.textContent,
+        button.getAttribute('data-tooltip'),
+        button.getAttribute('data-tooltip-content'),
+        button.getAttribute('data-testid')
+      ].map((s) => (s || '').trim()).filter(Boolean);
+      return !labels.some((l) => nonSendLabel.test(l));
+    });
+    if (svgCandidates.length === 1) return svgCandidates[0];
     const parentRoot = (scope as Element).getRootNode?.() as ComposerScope | undefined;
     scope = scope.parentElement || scope.host || (parentRoot?.host && parentRoot !== scope ? parentRoot : undefined);
   }
