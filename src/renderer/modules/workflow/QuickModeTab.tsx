@@ -726,12 +726,27 @@ export default function QuickModeTab({ onOpenStudio }: { onOpenStudio?: () => vo
     const submittedIdSet = new Set(submittedIds);
     try {
       if (fresh) {
-        updateProjectById(targetProjectId, (project) => ({
-          ...project,
-          quickJobs: [...submittedJobs, ...project.quickJobs.filter((job) => !submittedIdSet.has(job.id))],
-          scenes: syncQuickScenes(project.scenes || [], entries),
-          ...migrateQuickMergeSettings(project, entries)
-        }));
+        updateProjectById(targetProjectId, (project) => {
+          const nextScenes = syncQuickScenes(project.scenes || [], entries);
+          const activeSceneIds = new Set(nextScenes.map((scene) => scene.id));
+          const replacedProductIds = new Set(entries.map(({ product }) => product.id));
+          return {
+            ...project,
+            quickJobs: [
+              ...submittedJobs,
+              ...project.quickJobs.filter((job) => {
+                if (submittedIdSet.has(job.id)) return false;
+                if (job.sceneId && !activeSceneIds.has(job.sceneId)) return false;
+                if (job.productId && replacedProductIds.has(job.productId) && job.status !== 'running' && job.status !== 'queued') {
+                  return false;
+                }
+                return true;
+              })
+            ],
+            scenes: nextScenes,
+            ...migrateQuickMergeSettings(project, entries)
+          };
+        });
       }
       if (defer) {
         addLog(`[Làm nhanh] Đã lưu ${submittedJobs.length} tác vụ. Chọn “Chạy tiếp” để gửi sang Muse.`);

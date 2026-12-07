@@ -1930,25 +1930,22 @@ export class MuseLaneModule implements AppModule {
     await this.proxyModule.applyToSession(ses, this.proxyModule.getProxy(this.accountForWorker(laneId)));
     if (signal.aborted) return { ok: false, laneId, canceled: true };
 
-    const hostWin = typeof WebContentsView === 'function'
-      ? BrowserWindow.getAllWindows?.().find((w) => w && !w.isDestroyed() && (w as any).contentView && !Array.from(this.lanes.values()).some((l) => l.win === w))
-      : undefined;
-
-    const win: BrowserWindow = hostWin
-      ? this.createDockedLaneWindow(laneId, partition, hostWin)
-      : new BrowserWindow({
-          width: 1180,
-          height: 780,
-          show: false,
-          title: `Nexus AI Studio — ${laneId}`,
-          webPreferences: {
-            partition,
-            preload: path.join(__dirname, 'preload', 'preload-muse.js'),
-            backgroundThrottling: false,
-            contextIsolation: true,
-            nodeIntegration: false
-          }
-        });
+    // Dùng BrowserWindow độc lập (paintWhenInitiallyHidden mặc định true) để
+    // Next.js/React trên muse.ai hydrate bình thường khi ẩn; tránh kẹt nền trắng
+    // như WebContentsView bị setVisible(false).
+    const win: BrowserWindow = new BrowserWindow({
+      width: 1180,
+      height: 780,
+      show: false,
+      title: `Nexus AI Studio — ${laneId}`,
+      webPreferences: {
+        partition,
+        preload: path.join(__dirname, 'preload', 'preload-muse.js'),
+        backgroundThrottling: false,
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    });
 
     const markUnavailable = (reason: string) => {
       if (this.lanes.get(laneId)?.win === win) this.flagWorkerUnavailable(laneId, reason);
@@ -1961,7 +1958,9 @@ export class MuseLaneModule implements AppModule {
     if (typeof (win.webContents as any)?.setUserAgent === 'function') {
       (win.webContents as any).setUserAgent(CHROME_USER_AGENT);
     }
-    win.on('show', () => this.emitToRenderer('muse:visibility', { laneId, visible: true }));
+    win.on('show', () => this.emitToRenderer('muse:visibility', {
+      laneId, visible: true, docked: this.dockedViews.has(laneId)
+    }));
     win.on('hide', () => {
       this.stopLoginWatch(laneId);
       this.emitToRenderer('muse:visibility', { laneId, visible: false });
@@ -2227,6 +2226,21 @@ export class MuseLaneModule implements AppModule {
     };
     hostWin.on('resize', onHostResize);
 
+    const destroy = () => {
+      if (destroyed) return;
+      destroyed = true;
+      visible = false;
+      hostWin.removeListener('resize', onHostResize);
+      this.dockedViews.delete(laneId);
+      try {
+        if (attached && !hostWin.isDestroyed()) hostWin.contentView.removeChildView(view);
+      } catch {}
+      try {
+        view.webContents.close();
+      } catch {}
+      emitter.emit('closed');
+    };
+
     const facade: any = {
       webContents: view.webContents,
       isDestroyed: () => destroyed || view.webContents.isDestroyed(),
@@ -2249,20 +2263,8 @@ export class MuseLaneModule implements AppModule {
         setDockVisible(false);
         if (wasVisible) emitter.emit('hide');
       },
-      close: () => {
-        if (destroyed) return;
-        destroyed = true;
-        visible = false;
-        hostWin.removeListener('resize', onHostResize);
-        this.dockedViews.delete(laneId);
-        try {
-          if (attached && !hostWin.isDestroyed()) hostWin.contentView.removeChildView(view);
-        } catch {}
-        try {
-          (view.webContents as any).close?.();
-        } catch {}
-        emitter.emit('closed');
-      },
+      close: destroy,
+      destroy,
       on: (ev: string, fn: (...args: any[]) => void) => { emitter.on(ev, fn); return facade; },
       once: (ev: string, fn: (...args: any[]) => void) => { emitter.once(ev, fn); return facade; },
       off: (ev: string, fn: (...args: any[]) => void) => { emitter.off(ev, fn); return facade; },
