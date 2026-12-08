@@ -243,7 +243,7 @@ export default function AgentWorkspace() {
   const openBrowserLogin = async (url: string) => {
     try {
       const result = await api?.openBrowserLogin?.(url);
-      setBrowserLoginMessage(result?.ok ? 'Hoàn tất đăng nhập trên trình duyệt.' :
+      setBrowserLoginMessage(result?.ok ? 'Đã mở trang trong trình duyệt.' :
         result?.error || 'Chưa mở được trang đăng nhập.');
     } catch {
       setBrowserLoginMessage('Không mở được trang đăng nhập.');
@@ -1195,11 +1195,11 @@ export default function AgentWorkspace() {
               <h2 style={{ margin: 0 }}>Cài đặt nhà cung cấp chữ</h2>
               <button className="btn" onClick={() => setSettingsOpen(false)}>Đóng</button>
             </div>
-            <h3>Đăng nhập qua trình duyệt</h3>
+            <h3>Mở dịch vụ trên trình duyệt</h3>
             <div className="row">
               <button className="btn" onClick={() => void openBrowserLogin(AI_BROWSER_LOGIN_LINKS.google)}>Tài khoản Google</button>
               <button className="btn" onClick={() => void openBrowserLogin(AI_BROWSER_LOGIN_LINKS.gemini)}>Google Gemini</button>
-              <button className="btn" onClick={() => void openBrowserLogin(AI_BROWSER_LOGIN_LINKS.openai)}>OpenAI / ChatGPT</button>
+              <button className="btn" onClick={() => void openBrowserLogin(AI_BROWSER_LOGIN_LINKS.openai)}>Đăng nhập ChatGPT trên web</button>
             </div>
             <div className="row" style={{ marginTop: 8 }}>
               <input className="input" style={{ flex: 1 }} type="url" aria-label="Trang đăng nhập AI khác"
@@ -1208,7 +1208,7 @@ export default function AgentWorkspace() {
               <button className="btn" disabled={!browserLoginInput.trim()} onClick={() => void openBrowserLogin(browserLoginInput)}>Mở trang AI</button>
             </div>
             {browserLoginMessage && <p role="status">{browserLoginMessage}</p>}
-            <p className="mkt-muted">Đăng nhập web mở phiên dùng trực tiếp trên trình duyệt. Chat Trưởng phòng dùng phiên Muse trong app hoặc khóa OpenAI đã kết nối bên dưới.</p>
+            <p className="mkt-muted">Phiên ChatGPT dùng trong trình duyệt. Để Chat Trưởng phòng gọi OpenAI, nhập khóa ở mục Kết nối OpenAI bên dưới.</p>
             <h3>Tài khoản Muse chạy agent (việc chữ của agent)</h3>
             <p>{agentMuse.ready
               ? `Đang dùng: ${agentMuse.accountName || 'tài khoản Muse cho agent'} — sẵn sàng nhận việc chữ.`
